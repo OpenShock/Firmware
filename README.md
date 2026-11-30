@@ -72,9 +72,8 @@ The general rules for contributing to OpenShock are in the
 
 ## Security
 
-Found a security vulnerability? **Please do not open a public issue.** Report it privately as
-described in [SECURITY.md](SECURITY.md).
+Found a security vulnerability? **Please do not open a public issue.** Report it privately as described in the [security policy](SECURITY.md).
 
-## Support
+## Sponsor
 
-You can support the openshock dev team here: [Sponsor OpenShock](https://github.com/sponsors/OpenShock)
+You can support the OpenShock dev team here: [Sponsor OpenShock](https://github.com/sponsors/OpenShock)
