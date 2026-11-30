@@ -6,10 +6,6 @@
   "automergeType": "pr",
   "automergeStrategy": "squash",
   "platformAutomerge": false,
-  "lockFileMaintenance": {
-    "enabled": true,
-    "automerge": true
-  },
   "postUpdateOptions": ["pnpmDedupe"],
   "cloneSubmodules": true,
   "cloneSubmodulesFilter": ["frontend/packages/svelte-core"],
