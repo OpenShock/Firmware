@@ -10,6 +10,7 @@
     "enabled": true,
     "automerge": true
   },
+  "postUpdateOptions": ["pnpmDedupe"],
   "cloneSubmodules": true,
   "cloneSubmodulesFilter": ["frontend/packages/svelte-core"],
   "customManagers": [
@@ -53,6 +54,11 @@
       "description": "Our own packages skip the release-age delay, as in pnpm-workspace.yaml",
       "matchPackageNames": ["@openshock/**"],
       "minimumReleaseAge": null
+    },
+    {
+      "description": "Wrangler, the Cloudflare adapter and Cloudflare's packages pin each other as peers, so a bump to one alone fails install. They move together in one PR",
+      "matchPackageNames": ["wrangler", "miniflare", "@cloudflare/**", "@sveltejs/adapter-cloudflare"],
+      "groupName": "cloudflare"
     },
     {
       "description": "Node, pnpm and the Node base image must move together, and wait for a human: Dockerfile, .nvmrc, package.json and the devcontainer",
