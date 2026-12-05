@@ -57,6 +57,12 @@ void OpenShock::MessageHandlers::HandleShockerCommandList(const OpenShock::Seria
   OS_LOGV(TAG, "Received command list (%u commands)", static_cast<unsigned>(commands->size()));
 
   for (auto command : *commands) {
+    // The verifier accepts a zero offset in a vector of tables, so an entry can be null
+    if (command == nullptr) {
+      OS_LOGE(TAG, "Received null command in command list");
+      continue;
+    }
+
     uint16_t id                   = command->id();
     uint8_t intensity             = command->intensity();
     uint16_t durationMs           = command->duration();
