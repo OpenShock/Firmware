@@ -10,8 +10,6 @@ minimumReleaseAge: 4320 # 3 days
 minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeExclude:
   - '@openshock/*'
-  # Renovate security update: vite@8.3.3
-  - vite@8.3.3
 
 onlyBuiltDependencies:
   - '@tailwindcss/oxide'
@@ -19,3 +17,10 @@ onlyBuiltDependencies:
 
 overrides:
   cookie@<0.7.0: ^0.7.0
+
+peerDependencyRules:
+  allowedVersions:
+    # Optional peer, used only by runed's useSearchParams, which bits-ui does not call.
+    runed>@sveltejs/kit: '3'
+    # Optional peer; svelte-core installs TypeScript 7 for svelte-check --tsgo, not for typescript-eslint.
+    '@typescript-eslint/typescript-estree>@typescript/native': '7'
