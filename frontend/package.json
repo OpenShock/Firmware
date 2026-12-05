@@ -59,7 +59,7 @@
 	"browserslist": [
 		"> 0.5%, last 2 versions, Firefox ESR, not dead, not op_mini all"
 	],
-	"packageManager": "pnpm@12.23.0",
+	"packageManager": "pnpm@12.25.1",
 	"imports": {
 		"#lib/*": "./src/lib/*"
 	}
