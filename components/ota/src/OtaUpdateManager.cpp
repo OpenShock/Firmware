@@ -815,6 +815,12 @@ std::optional<OtaUpdateManager::FirmwareRelease> OtaUpdateManager::TryGetFirmwar
 
 bool OtaUpdateManager::TryStartFirmwareUpdate(const OpenShock::SemVer& version)
 {
+  // The version ends up in the firmware repository URL path: only the SemVer grammar may get there
+  if (!version.isValid()) {
+    OS_LOGE(TAG, "Rejecting firmware update to an invalid version");
+    return false;
+  }
+
   OS_LOGD(TAG, "Requesting firmware version " SEMVER_FMT, SEMVER_ARG(version));
 
   return otaum_try_queue_update_request(version);
