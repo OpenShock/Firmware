@@ -50,7 +50,7 @@ OpenShock::SerialCmds::CommandGroup OpenShock::SerialCmds::CommandHandlers::RfTr
   };
 
   auto& cmd = group.addCommand("Transmit a RF command", handleRFTransmitCommand);
-  cmd.addArgument("json", "must be a JSON object with the following fields:", "{\"model\":\"caixianlin\",\"id\":12345,\"type\":\"vibrate\",\"intensity\":99,\"durationMs\":500}", kJsonFields);
+  cmd.addArgument("json", "must be a JSON object with the following fields:", "{\"model\":\"caixianlin\",\"id\":12345,\"type\":\"vibrate\",\"intensity\":99,\"durationMs\":" MIN_DURATION_STR "}", kJsonFields);
 
   return group;
 }
