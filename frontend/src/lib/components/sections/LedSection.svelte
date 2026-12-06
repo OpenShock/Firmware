@@ -26,6 +26,7 @@
   import { Label } from '@openshock/svelte-core/components/ui/label';
   import { Info, LoaderCircle, TriangleAlert } from '@lucide/svelte';
   import { onDestroy } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { toast } from 'svelte-sonner';
 
   type LedType = 'mono' | 'rgb';
@@ -115,14 +116,29 @@
   let dirty = $derived(Object.keys(edits).length > 0);
   let color = $state('ff0000');
 
-  // Requests waiting on the hub's answer, by seq
-  let commit = $state<{ seq: number; saved: Partial<Record<SettingKey, number>> } | null>(null);
+  // Requests waiting on the hub's answer, by seq. A commit the hub did not answer in time is kept as `unanswered`: it
+  // no longer blocks the controls, but a late answer is still matched to it.
+  let commit = $state<{
+    seq: number;
+    saved: Partial<Record<SettingKey, number>>;
+    unanswered?: boolean;
+  } | null>(null);
   let pendingMode = $state<{ seq: number; mode: LedMode } | null>(null);
-  let saving = $derived(commit !== null);
+  let saving = $derived(commit !== null && !commit.unanswered);
 
   // When this portal last sent each override, for the countdowns
   let draftSentAt = $state(0);
   let displaySentAt = $state(0);
+
+  // Overrides this portal asked for since it last released them. `status` says who holds what, but trails a request
+  // by a round trip, so releasing goes by these as well.
+  let draftRequested = false;
+  let displayRequested = false;
+  // Stops sent to release: the hub answers "not held" when there was nothing left to release, which is not an error
+  const releaseSeqs = new SvelteSet<number>();
+
+  // Whether the color preview last asked for came from the color wheel (the sliders preview colors too)
+  let wheelPreview = $state(false);
 
   // A short message about something the hub did on its own (a revert, another portal taking over)
   let note = $state<{ text: string; tone: 'info' | 'warning' } | null>(null);
@@ -176,6 +192,9 @@
       edits = {};
       commit = null;
       pendingMode = null;
+      draftRequested = false;
+      displayRequested = false;
+      releaseSeqs.clear();
     }
     lastEpoch = epoch;
   });
@@ -197,6 +216,7 @@
     if (n.owner !== clientId) return;
 
     if (n.kind === 'failed') {
+      if (releaseSeqs.delete(n.seq) && n.error === LedRequestError.NotHeld) return;
       const why = requestErrors[n.error] ?? 'unknown error';
       if (commit?.seq === n.seq) {
         commit = null;
@@ -210,6 +230,8 @@
       return;
     }
 
+    releaseSeqs.delete(n.seq);
+
     if (n.layer === LedOverrideLayer.Draft) {
       switch (n.reason) {
         case LedOverrideEnd.Committed: {
@@ -219,8 +241,8 @@
           for (const [key, value] of Object.entries(saved) as [SettingKey, number][]) {
             if (edits[key] === value) delete edits[key];
           }
-          if (Object.keys(edits).length > 0) {
-            setLedDraft(draftFromEdits());
+          if (Object.keys(edits).length > 0 && setLedDraft(draftFromEdits())) {
+            draftRequested = true;
             draftSentAt = Date.now();
           }
           toast.success('Brightness saved');
@@ -255,7 +277,7 @@
 
     switch (n.reason) {
       case LedOverrideEnd.Expired:
-        showNote("Preview ended: the LEDs show the hub's state again.");
+        showNote('Your preview ended.');
         break;
       case LedOverrideEnd.Replaced:
         showNote('Another portal started a preview.', 'warning');
@@ -270,12 +292,25 @@
 
   const unsubscribe = onLedNotice(handleNotice);
 
+  // Stops an override this portal holds or has asked for; the stop also drops a request still waiting on the rate
+  // limit. A request the hub has not reported yet is released too, so its answer may be "not held".
+  function releaseOverride(layer: LedOverrideLayer) {
+    const isDraft = layer === LedOverrideLayer.Draft;
+    if (!(isDraft ? myDraft || draftRequested : myDisplay || displayRequested)) return;
+    if (isDraft) draftRequested = false;
+    else displayRequested = false;
+    const seq = stopLedOverride(layer);
+    if (seq !== null) releaseSeqs.add(seq);
+  }
+
   // Hand the LEDs back when leaving the section rather than waiting for the hub to time them out
   onDestroy(() => {
     unsubscribe();
     if (noteTimer) clearTimeout(noteTimer);
-    if (myDisplay) stopLedOverride(LedOverrideLayer.Display);
-    if (myDraft) stopLedOverride(LedOverrideLayer.Draft);
+    for (const id of answerTimers) clearTimeout(id);
+    answerTimers.clear();
+    releaseOverride(LedOverrideLayer.Display);
+    releaseOverride(LedOverrideLayer.Draft);
   });
 
   // One toast per message every few seconds: a dragged control can fail many times a second
@@ -295,11 +330,16 @@
     return edits[settingKey(type, signal)] ?? led?.[type][signal] ?? 0;
   }
 
-  // Fails a request with an error if the hub doesn't answer in time
-  function expectAnswer(isPending: () => boolean, what: string) {
-    setTimeout(() => {
-      if (isPending()) toast.error(`No answer from the hub; ${what} may not be saved`);
+  // Fails a request with an error if the hub doesn't answer in time, and gives its controls back through `giveUp`
+  const answerTimers = new SvelteSet<ReturnType<typeof setTimeout>>();
+  function expectAnswer(isPending: () => boolean, what: string, giveUp: () => void) {
+    const id = setTimeout(() => {
+      answerTimers.delete(id);
+      if (!isPending()) return;
+      toast.error(`No answer from the hub; ${what} may not be saved`);
+      giveUp();
     }, ANSWER_TIMEOUT_MS);
+    answerTimers.add(id);
   }
 
   function chooseMode(mode: LedMode) {
@@ -307,7 +347,11 @@
     const seq = setLedMode(mode);
     if (seq === null) return notConnected();
     pendingMode = { seq, mode };
-    expectAnswer(() => pendingMode?.seq === seq, 'the LED mode');
+    expectAnswer(
+      () => pendingMode?.seq === seq,
+      'the LED mode',
+      () => (pendingMode = null)
+    );
   }
 
   // While moving a slider: the hub shows the draft brightness on whatever the LEDs show, and that LED alone lights in
@@ -322,16 +366,21 @@
     }
 
     if (Object.keys(edits).length === 0) {
-      if (myDraft) stopLedOverride(LedOverrideLayer.Draft); // Back at the saved values: nothing to hold
+      releaseOverride(LedOverrideLayer.Draft); // Back at the saved values: nothing to hold
     } else if (!setLedDraft(draftFromEdits())) {
       return notConnected();
+    } else {
+      draftRequested = true;
     }
     draftSentAt = Date.now();
 
     const s = signals.find((x) => x.signal === signal)!;
     const target = ledTypes.find((t) => t.type === type)!.target;
-    if (previewLedColor({ color: hexToRgb(s.color), target, signal: s.fbs }))
+    if (previewLedColor({ color: hexToRgb(s.color), target, signal: s.fbs })) {
+      displayRequested = true;
+      wheelPreview = false;
       displaySentAt = Date.now();
+    }
   }
 
   function saveBrightness() {
@@ -339,26 +388,37 @@
     const seq = commitLedDraft();
     if (seq === null) return notConnected();
     commit = { seq, saved: { ...edits } };
-    expectAnswer(() => commit?.seq === seq, 'the brightness');
+    expectAnswer(
+      () => commit?.seq === seq && !commit.unanswered,
+      'the brightness',
+      () => {
+        if (commit?.seq === seq) commit.unanswered = true;
+      }
+    );
   }
 
   function discardBrightness() {
     edits = {};
-    if (myDraft) stopLedOverride(LedOverrideLayer.Draft);
-    if (myDisplay) stopLedOverride(LedOverrideLayer.Display);
+    releaseOverride(LedOverrideLayer.Draft);
+    releaseOverride(LedOverrideLayer.Display);
   }
 
   function previewPattern(pattern: LedPattern) {
     if (previewLedPattern(pattern) === null) return notConnected();
+    displayRequested = true;
+    wheelPreview = false;
     displaySentAt = Date.now();
   }
 
   function onColorChange(value: Rgb) {
     if (!previewLedColor({ color: value })) return notConnected();
+    displayRequested = true;
+    wheelPreview = true;
     displaySentAt = Date.now();
   }
 
   function stopPreview() {
+    displayRequested = false;
     if (stopLedOverride(LedOverrideLayer.Display) === null) notConnected();
   }
 
@@ -543,7 +603,7 @@
           <div class="flex flex-col gap-2">
             <span class="size-10 rounded-md border" style:background={'#' + color}></span>
             <span class="text-muted-foreground font-mono text-xs">#{color}</span>
-            {#if myDisplay && status?.showing === 'color'}
+            {#if myDisplay && status?.showing === 'color' && wheelPreview}
               <span class="text-xs font-medium">On the LED</span>
             {/if}
           </div>
@@ -556,7 +616,8 @@
         Previews show a state's pattern whatever the mode{led.rgb.present
           ? ', or light the RGB LED in the picked color'
           : ''}, at the brightness on the sliders. A color preview ends shortly after you stop
-        moving it, a pattern after a couple of its cycles. Nothing is saved until you press Save.
+        moving it, a pattern after a couple of its cycles. A mode change is saved as soon as the hub
+        accepts it; brightness changes are only saved when you press Save Brightness.
       </p>
     </div>
 
