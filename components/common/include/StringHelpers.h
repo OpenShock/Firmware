@@ -1,14 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 namespace OpenShock {
   bool FormatToString(std::string& out, const char* format, ...) __attribute__((format(printf, 2, 3)));
@@ -18,28 +17,34 @@ namespace OpenShock {
   {
     return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
   }
+  constexpr bool CharIsAlnum(char c)
+  {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+  }
+  constexpr bool CharIsPrint(char c)
+  {
+    return c >= ' ' && c <= '~';
+  }
   constexpr char CharToLower(char c)
   {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
   }
 
+  // Whether every byte is printable ASCII (space to '~'): no control characters, no NUL, no UTF-8.
+  constexpr bool StringIsPrintableAscii(std::string_view view)
+  {
+    return std::ranges::all_of(view, CharIsPrint);
+  }
+
   constexpr std::string_view StringTrimLeft(std::string_view view)
   {
-    std::size_t pos = 0;
-    while (pos < view.size() && CharIsSpace(view[pos])) {
-      ++pos;
-    }
-
-    return view.substr(pos);
+    auto first = std::ranges::find_if_not(view, CharIsSpace);
+    return view.substr(static_cast<std::size_t>(first - view.begin()));
   }
   constexpr std::string_view StringTrimRight(std::string_view view)
   {
-    std::size_t len = view.size();
-    while (len > 0 && CharIsSpace(view[len - 1])) {
-      --len;
-    }
-
-    return view.substr(0, len);
+    auto last = std::ranges::find_if_not(view.rbegin(), view.rend(), CharIsSpace);
+    return view.substr(0, static_cast<std::size_t>(last.base() - view.begin()));
   }
   constexpr std::string_view StringTrim(std::string_view view)
   {
@@ -158,14 +163,6 @@ namespace OpenShock {
     parts[N - 1] = view.substr(pos);  // remainder (may still contain delimiters)
     return parts;
   }
-  // Splits on every `delimiter`, keeping empty fields between delimiters ("a,,b" -> a, "", b). After `maxSplits`
-  // splits the rest is returned as one final part. An empty input, or a trailing delimiter, adds no empty field.
-  std::vector<std::string_view> StringSplit(std::string_view view, char delimiter, std::size_t maxSplits = std::numeric_limits<std::size_t>::max());
-  // Splits on runs of characters matching `predicate`, dropping empty fields. After `maxSplits` fields the rest
-  // (from the start of the next field) is returned as one final part.
-  std::vector<std::string_view> StringSplit(std::string_view view, bool (*predicate)(char delimiter), std::size_t maxSplits = std::numeric_limits<std::size_t>::max());
-  std::vector<std::string_view> StringSplitNewLines(std::string_view view, std::size_t maxSplits = std::numeric_limits<std::size_t>::max());
-  std::vector<std::string_view> StringSplitWhiteSpace(std::string_view view, std::size_t maxSplits = std::numeric_limits<std::size_t>::max());
   constexpr std::pair<std::string_view, std::string_view> StringSplitByFirst(std::string_view view, char delimiter)
   {
     size_t pos = view.find(delimiter);

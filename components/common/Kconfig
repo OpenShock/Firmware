@@ -20,10 +20,11 @@ menu "OpenShock defaults"
             Default backend API domain the hub connects to. Overridable at runtime.
 
     config OPENSHOCK_FW_CDN_DOMAIN
-        string "Firmware CDN domain"
-        default "firmware.openshock.org"
+        string "Firmware repository server domain"
+        default "repo.openshock.dev"
         help
-            Default CDN domain used for OTA firmware/version lookups. Overridable at runtime.
+            Default repository server domain used for OTA firmware/version lookups. Overridable at runtime.
+            Named CDN for its 1.x origin, when OTA read flat files off the CDN.
 
     config OPENSHOCK_FW_HOSTNAME
         string "Default hostname"
@@ -36,6 +37,15 @@ menu "OpenShock defaults"
         default "OpenShock-"
         help
             Prefix for the captive-portal SoftAP SSID (the device MAC is appended).
+
+    config OPENSHOCK_FW_AP_PASSWORD
+        string "Default SoftAP password"
+        default "openshock"
+        help
+            Default password for the captive-portal SoftAP, which runs WPA2/WPA3 transition mode.
+            It is public, but WPA3 (SAE) clients still get traffic a sniffer can't decrypt with it.
+            Empty for an open network, else 8-63 characters (checked at compile time).
+            Overridable at runtime; a factory reset restores it.
 
 endmenu
 
