@@ -1,5 +1,5 @@
-import { OtaUpdateChannel } from '#lib/_fbs/open-shock/serialization/configuration/ota-update-channel.js';
-import type { OtaUpdateConfig } from '#lib/mappers/ConfigMapper.js';
+import { OtaChannel } from '#lib/_fbs/open-shock/serialization/local/ota-channel.js';
+import type { AccessPointConfig, OtaUpdateConfig } from '#lib/mappers/ConfigMapper.js';
 import { hubState } from '#lib/stores/index.js';
 import { getApiBaseUrl } from '#lib/utils/localRedirect.js';
 import { toast } from 'svelte-sonner';
@@ -30,6 +30,9 @@ const _errorMessages: Record<string, string> = {
   PasswordTooLong: 'Password must be at most 63 characters',
   // OTA
   InvalidChannel: 'Invalid update channel',
+  // Access point
+  InvalidApSsid: "Network name must be 1-32 bytes, without '|' or control characters",
+  InvalidApPassword: 'Password must be printable ASCII characters (no accents or emoji)',
   // Generic
   MissingParam: 'Missing parameter',
   InvalidParam: 'Invalid value',
@@ -212,10 +215,10 @@ export async function disconnectWifiNetwork(): Promise<void> {
 
 // OTA
 
-const _otaChannelNames: Record<OtaUpdateChannel, string> = {
-  [OtaUpdateChannel.Stable]: 'stable',
-  [OtaUpdateChannel.Beta]: 'beta',
-  [OtaUpdateChannel.Develop]: 'develop',
+const _otaChannelNames: Record<OtaChannel, string> = {
+  [OtaChannel.Stable]: 'stable',
+  [OtaChannel.Beta]: 'beta',
+  [OtaChannel.Develop]: 'develop',
 };
 
 // On success the change is mirrored into hubState.config, which is otherwise only sent once on
@@ -255,7 +258,7 @@ export function setOtaEnabled(isEnabled: boolean): Promise<boolean> {
   });
 }
 
-export function setOtaChannel(updateChannel: OtaUpdateChannel): Promise<boolean> {
+export function setOtaChannel(updateChannel: OtaChannel): Promise<boolean> {
   return setOtaSettings(
     { channel: _otaChannelNames[updateChannel] },
     'Failed to update OTA channel',
@@ -291,10 +294,50 @@ export function setOtaRequireManualApproval(requireManualApproval: boolean): Pro
   );
 }
 
-export function checkOtaUpdates(channel: OtaUpdateChannel): Promise<boolean> {
+export function checkOtaUpdates(channel: OtaChannel): Promise<boolean> {
   return otaRequest(
     'check?' + new URLSearchParams({ channel: _otaChannelNames[channel] }),
     'POST',
     'Failed to check for OTA updates'
   );
+}
+
+export interface AccessPointChange {
+  ssid?: string; // '' for the default name
+  protection?: AccessPointConfig['protection'];
+  password?: string; // With protection 'custom'
+}
+
+const _protectionKinds: readonly AccessPointConfig['protection'][] = ['default', 'open', 'custom'];
+
+// The captive portal's access point (PUT /api/ap). Saved at once, applied the next time the portal starts. The hub
+// answers with the settings as it reads them (a name equal to the bare prefix is the default, and so is the build's
+// default password), which replace them in hubState.config, otherwise only sent once on connect.
+export async function setAccessPoint(change: AccessPointChange): Promise<boolean> {
+  const params = new URLSearchParams();
+  if (change.ssid !== undefined) params.set('ssid', change.ssid);
+  if (change.protection !== undefined) params.set('protection', change.protection);
+  if (change.protection === 'custom' && change.password !== undefined)
+    params.set('password', change.password);
+  try {
+    const res = await apiFetch('/api/ap', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
+    if (!res.ok) {
+      toast.error('Failed to save the access point: ' + (await getErrorMessage(res)));
+      return false;
+    }
+    const ap = hubState.config?.accessPoint;
+    if (ap) {
+      const data = await res.json();
+      if (typeof data.ssid === 'string') ap.ssid = data.ssid || null;
+      if (_protectionKinds.includes(data.protection)) ap.protection = data.protection;
+    }
+    return true;
+  } catch {
+    toast.error('Failed to save the access point');
+    return false;
+  }
 }

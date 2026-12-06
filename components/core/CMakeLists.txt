@@ -1,9 +1,8 @@
 # OpenShock application core.
 #
-# The tightly-interconnected heart of the firmware: wifi, the gateway link and the
-# websocket message handlers, plus the JSON/flatbuffer codecs they share. These form a
-# single dependency cycle (wifi <-> gateway <-> message handlers) and therefore live
-# here together.
+# The heart of the firmware: wifi, the gateway link and the websocket message handlers,
+# plus the JSON/flatbuffer codecs they share. The gateway uses wifi one way; wifi reaches
+# up only through AppHooks and the portal messages it builds.
 #
 # The captive portal and the OTA update manager were split out into captive_portal and
 # ota, which sit above core. core calls back into them only through AppHooks.h.
@@ -20,6 +19,7 @@ idf_component_register(
   # Internal-only now that GatewayClient.h is private:
   PRIV_REQUIRES espressif__esp_websocket_client
                 esp_eth          # network/NetworkManager + ethernet/EthernetManager (ETH_EVENT, EMAC driver)
+                tcp_transport    # GatewayClient owns its TLS/websocket transports to resume TLS sessions
                 device_control   # estop/CommandHandler/visual used only in core .cpp
 )
 

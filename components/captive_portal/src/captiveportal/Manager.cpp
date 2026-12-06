@@ -7,24 +7,28 @@
 const char* const TAG = "CaptivePortal";
 
 #include "AppHooks.h"
+#include "BackendConfig.h"
+#include "captiveportal/CaptivePortalConfig.h"
 #include "captiveportal/CaptivePortalInstance.h"
 #include "CommandHandler.h"
-#include "config/Config.h"
-#include "FormatHelpers.h"
 #include "GatewayConnectionManager.h"
 #include "Logging.h"
 #include "Temporal.h"
+#include "wifi/AccessPoint.h"
+#include "wifi/WiFiConfig.h"
 
-#include <esp_mac.h>
+#include <esp_event.h>
 #include <esp_netif.h>
 #include <esp_timer.h>
 #include <esp_wifi.h>
 #include <esp_wifi_default.h>
 
 #include "SimpleMutex.h"
+#include "util/IPv4Utils.h"
 #include "util/RetiredList.h"
 #include "util/TaskUtils.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <memory>
@@ -47,14 +51,14 @@ enum : uint32_t {
 struct ManagerState {
   bool alwaysEnabled      = false;
   bool closeWhenOnline    = false;  // Setup finished or the backend disabled the portal: close it once online
-  bool forceClosed        = false;  // OTA is flashing the static filesystem; cleared by ReleaseForceClose()
+  bool forceClosed        = false;  // OTA is flashing the www image; cleared by ReleaseForceClose()
   bool forceCloseAckOwed  = false;  // ForceClose() is waiting for s_forceCloseDone
   int64_t startupGraceEnd = 0;      // esp_timer time until which the portal must not open; 0 = no grace period
   int64_t autoCloseAt     = 0;      // esp_timer time at which an idle portal closes; 0 = not armed
 };
 
-static constexpr int64_t STARTUP_GRACE_PERIOD_US = 30LL * 1'000'000;      // 30 seconds
-static constexpr int64_t AUTO_CLOSE_DELAY_US     = 5LL * 60 * 1'000'000;  // 5 minutes
+static constexpr int64_t kStartupGracePeriodUs = CONFIG_OPENSHOCK_PORTAL_STARTUP_GRACE_MS * 1000LL;
+static constexpr int64_t kAutoCloseDelayUs     = CONFIG_OPENSHOCK_PORTAL_AUTO_CLOSE_MS * 1000LL;
 
 // The requested always-enabled setting, and what IsAlwaysEnabled() reports. Written by SetAlwaysEnabled().
 static std::atomic<bool> s_alwaysEnabled = false;
@@ -71,10 +75,23 @@ static std::atomic<bool> s_instanceLive = false;
 // Instances taken down whose destruction waits for other tasks to drop their references; destroyed by the manager task.
 static RetiredList<CaptivePortalInstance> s_retiredInstances;
 static esp_netif_t* s_apNetif = nullptr;
+// Given once WIFI_EVENT_AP_START has added s_apNetif to lwIP, so its interface name can be read.
+static SemaphoreHandle_t s_apStarted = nullptr;
+// lwIP's name for s_apNetif, which the portal's servers bind to. Re-read on every start: lwIP only knows the netif
+// while the AP runs, and gives it a new number each time the AP starts again.
+static char s_apIfName[8]                   = {};
+static constexpr TickType_t kApStartTimeout = pdMS_TO_TICKS(2000);
 
-// The captive portal AP always serves from this fixed address; the DNS server and
-// RFC8908 handler reference it too (see CaptivePortal::ApIPv4String()).
-static const char* const CAPTIVE_PORTAL_AP_IP = "4.3.2.1";
+// A marker posted to the default event loop: once its handler runs, every event posted before it has been handled
+ESP_EVENT_DEFINE_BASE(CAPTIVEPORTAL_PRIVATE_EVENTS);
+enum {
+  CAPTIVEPORTAL_PRIVATE_EVENT_LOOP_FLUSH,
+};
+static SemaphoreHandle_t s_loopFlushed = nullptr;
+static std::atomic<uint32_t> s_loopFlushSeen {0};  // the latest marker the loop has handled
+static uint32_t s_loopFlushPosted = 0;             // markers posted so far; manager task only
+
+static_assert(IPv4Utils::IsSlash24Host(CONFIG_OPENSHOCK_PORTAL_AP_IP), "CONFIG_OPENSHOCK_PORTAL_AP_IP must be a dotted-decimal IPv4 address with a host octet of 1-254");
 
 static void sendCommand(uint32_t command)
 {
@@ -85,11 +102,7 @@ static void sendCommand(uint32_t command)
 
 static bool isDeviceFullyConfigured()
 {
-  auto credentialsList = Config::GetWiFiCredentials();
-  if (!credentialsList || credentialsList->empty()) {
-    return false;
-  }
-  return Config::HasBackendAuthToken();
+  return Config::HasWiFiCredentials() && Config::HasBackendAuthToken();
 }
 
 static std::shared_ptr<CaptivePortalInstance> GetInstance()
@@ -142,6 +155,66 @@ static bool DestroyInstance()
   return false;
 }
 
+// Registered after esp_wifi's default WIFI_EVENT_AP_START handler, so it runs once that one has added the AP netif
+// to lwIP: only from then on does lwIP hand out the netif's real interface name.
+static void captiveportal_onapstart(void*, esp_event_base_t, int32_t, void*)
+{
+  xSemaphoreGive(s_apStarted);
+}
+
+static void captiveportal_onloopflush(void*, esp_event_base_t, int32_t, void* data)
+{
+  s_loopFlushSeen.store(*static_cast<const uint32_t*>(data));
+  xSemaphoreGive(s_loopFlushed);
+}
+
+// Waits until the default event loop has handled everything posted to it before this call
+static bool waitForEventLoop(TickType_t timeout)
+{
+  // Each call posts its own marker and waits for that one: a marker left over from a call that timed out can still be
+  // handled later, and must not pass for this call's.
+  uint32_t marker = ++s_loopFlushPosted;
+  xSemaphoreTake(s_loopFlushed, 0);
+  if (esp_event_post(CAPTIVEPORTAL_PRIVATE_EVENTS, CAPTIVEPORTAL_PRIVATE_EVENT_LOOP_FLUSH, &marker, sizeof(marker), timeout) != ESP_OK) {
+    return false;
+  }
+
+  TickType_t deadline = xTaskGetTickCount() + timeout;
+  while (static_cast<int32_t>(s_loopFlushSeen.load() - marker) < 0) {
+    TickType_t remaining = deadline - xTaskGetTickCount();
+    if (static_cast<int32_t>(remaining) <= 0 || xSemaphoreTake(s_loopFlushed, remaining) != pdTRUE) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The settings are validated by the wifi section (Normalize), so they fit the driver's fields
+static wifi_config_t buildApConfig()
+{
+  const std::string ssid     = AccessPoint::BroadcastSSID(Config::GetWiFiAccessPointSSID());
+  const std::string password = Config::GetWiFiAccessPointPassword();
+
+  wifi_config_t apConfig = {};
+  apConfig.ap.ssid_len   = std::min(ssid.size(), sizeof(apConfig.ap.ssid));
+  memcpy(apConfig.ap.ssid, ssid.data(), apConfig.ap.ssid_len);
+  apConfig.ap.channel = 1;
+  if (password.empty()) {
+    apConfig.ap.authmode = WIFI_AUTH_OPEN;
+  } else {
+    // WPA3 clients use SAE, which a sniffer that knows the password still can't decrypt; WPA2 clients keep working.
+    // PMF stays optional because WPA2 clients may lack it, and the zeroed config would otherwise pick hunt-and-peck only.
+    apConfig.ap.authmode         = WIFI_AUTH_WPA2_WPA3_PSK;
+    apConfig.ap.pmf_cfg.required = false;
+    apConfig.ap.sae_pwe_h2e      = WPA3_SAE_PWE_BOTH;
+    std::size_t passwordLen      = std::min(password.size(), sizeof(apConfig.ap.password) - 1);
+    memcpy(apConfig.ap.password, password.data(), passwordLen);
+  }
+  apConfig.ap.max_connection  = CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS;
+  apConfig.ap.beacon_interval = 100;
+  return apConfig;
+}
+
 static bool captiveportal_start()
 {
   if (GetInstance() != nullptr) {
@@ -161,8 +234,8 @@ static bool captiveportal_start()
     }
 
     esp_netif_ip_info_t ipInfo = {};
-    esp_netif_str_to_ip4(CAPTIVE_PORTAL_AP_IP, &ipInfo.ip);
-    esp_netif_str_to_ip4(CAPTIVE_PORTAL_AP_IP, &ipInfo.gw);
+    esp_netif_str_to_ip4(CONFIG_OPENSHOCK_PORTAL_AP_IP, &ipInfo.ip);
+    esp_netif_str_to_ip4(CONFIG_OPENSHOCK_PORTAL_AP_IP, &ipInfo.gw);
     esp_netif_str_to_ip4("255.255.255.0", &ipInfo.netmask);
 
     esp_netif_dhcps_stop(s_apNetif);
@@ -172,7 +245,7 @@ static bool captiveportal_start()
     // can open the portal without waiting for their connectivity probes to be redirected. esp_netif keeps the
     // pointer, so the string must outlive the netif.
     static char captivePortalUri[64];
-    snprintf(captivePortalUri, sizeof(captivePortalUri), "http://%s/captive-portal/api", CAPTIVE_PORTAL_AP_IP);  // RFC8908Handler's API path
+    snprintf(captivePortalUri, sizeof(captivePortalUri), "http://%s/captive-portal/api", CONFIG_OPENSHOCK_PORTAL_AP_IP);  // RFC8908Handler's API path
     esp_err_t uriErr = esp_netif_dhcps_option(s_apNetif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI, captivePortalUri, strlen(captivePortalUri));
     if (uriErr != ESP_OK) {
       OS_LOGW(TAG, "Failed to set DHCP captive portal URI: %s", esp_err_to_name(uriErr));
@@ -181,17 +254,23 @@ static bool captiveportal_start()
     esp_netif_dhcps_start(s_apNetif);
   }
 
-  // AP SSID = prefix + this device's STA MAC (matches the old Arduino naming).
-  uint8_t mac[6];
-  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  // esp_netif_create_default_wifi_ap() registered esp_wifi's default handlers, so this one runs after them.
+  static bool apStartHandlerRegistered = false;
+  if (!apStartHandlerRegistered) {
+    esp_err_t evtErr = esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_START, captiveportal_onapstart, nullptr);
+    if (evtErr == ESP_OK) {
+      evtErr = esp_event_handler_register(CAPTIVEPORTAL_PRIVATE_EVENTS, CAPTIVEPORTAL_PRIVATE_EVENT_LOOP_FLUSH, captiveportal_onloopflush, nullptr);
+    }
+    if (evtErr != ESP_OK) {
+      OS_LOGE(TAG, "Failed to register the AP start handlers: %s", esp_err_to_name(evtErr));
+      return false;
+    }
+    apStartHandlerRegistered = true;
+  }
 
-  wifi_config_t apConfig = {};
-  snprintf(reinterpret_cast<char*>(apConfig.ap.ssid), sizeof(apConfig.ap.ssid), "%s" BSSID_FMT, CONFIG_OPENSHOCK_FW_AP_PREFIX, BSSID_ARG(mac));
-  apConfig.ap.ssid_len        = strlen(reinterpret_cast<char*>(apConfig.ap.ssid));
-  apConfig.ap.channel         = 1;
-  apConfig.ap.authmode        = WIFI_AUTH_OPEN;
-  apConfig.ap.max_connection  = 4;
-  apConfig.ap.beacon_interval = 100;
+  wifi_config_t apConfig = buildApConfig();
+
+  s_apIfName[0] = '\0';
 
   esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
   if (err != ESP_OK) {
@@ -204,6 +283,33 @@ static bool captiveportal_start()
     OS_LOGE(TAG, "Failed to configure AP: %s", esp_err_to_name(err));
     esp_wifi_set_mode(WIFI_MODE_STA);
     return false;
+  }
+
+  // The servers bind to the AP's lwIP interface, which only exists once the AP has started. Reading its name earlier
+  // returns another interface's (the STA's), and would put the portal on the LAN.
+  //
+  // Enabling the AP starts it with the config it had, and setting a different config (a new name or password, or the
+  // first start after boot) restarts it: stopped, its netif removed from lwIP, then started again under a new name.
+  // Both starts are queued on the event loop by now. Reading the name between them gets nothing (the netif is gone)
+  // or the first start's (which no longer exists), so let the loop handle them first, then take the start that stays.
+  if (!waitForEventLoop(kApStartTimeout)) {
+    OS_LOGW(TAG, "The event loop did not catch up with the AP start, the interface name may be stale");
+  }
+  if (!esp_netif_is_netif_up(s_apNetif)) {
+    xSemaphoreTake(s_apStarted, 0);  // a start that has since been stopped again
+    if (!esp_netif_is_netif_up(s_apNetif) && xSemaphoreTake(s_apStarted, kApStartTimeout) != pdTRUE) {
+      OS_LOGE(TAG, "AP did not start");
+      esp_wifi_set_mode(WIFI_MODE_STA);
+      return false;
+    }
+  }
+
+  err = esp_netif_get_netif_impl_name(s_apNetif, s_apIfName);
+  if (err != ESP_OK) {
+    s_apIfName[0] = '\0';
+    OS_LOGE(TAG, "Failed to get the AP interface name: %s", esp_err_to_name(err));
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    return false;  // the servers could not be bound to the AP, and must not listen on the LAN
   }
 
   if (!CreateInstance()) {
@@ -260,7 +366,7 @@ static void applyCommands(ManagerState& state, uint32_t commands)
 }
 
 // Runs the captive-portal state machine once. This does heavy work (starting the portal constructs
-// CaptivePortalInstance, which mounts LittleFS and spins up the HTTP/WS/DNS servers), so it runs on the dedicated
+// CaptivePortalInstance, which maps the www image and spins up the HTTP/WS/DNS servers), so it runs on the dedicated
 // manager task, never on the esp_timer task, whose 3.5KB stack would overflow.
 static void captiveportal_tick(ManagerState& state)
 {
@@ -313,12 +419,12 @@ static void captiveportal_tick(ManagerState& state)
     return;
   }
 
-  // Auto-close: no clients connected, WiFi + gateway are up, 5 minutes elapsed
+  // Auto-close: no clients connected, WiFi + gateway are up, kAutoCloseDelayUs elapsed
   if (running && !state.alwaysEnabled && connected && !hasClients) {
     if (state.autoCloseAt == 0) {
-      state.autoCloseAt = now + AUTO_CLOSE_DELAY_US;
+      state.autoCloseAt = now + kAutoCloseDelayUs;
     } else if (now >= state.autoCloseAt) {
-      OS_LOGI(TAG, "Auto-closing captive portal AP (no clients for 5 minutes)");
+      OS_LOGI(TAG, "Auto-closing captive portal AP (no clients for %d ms)", CONFIG_OPENSHOCK_PORTAL_AUTO_CLOSE_MS);
       captiveportal_stop(state);
       return;
     }
@@ -326,8 +432,8 @@ static void captiveportal_tick(ManagerState& state)
     state.autoCloseAt = 0;
   }
 
-  // Open portal if not running and device needs setup. Not while a retired instance still holds the static
-  // filesystem and ports 80/53: the new one would fail to start and flap the AP on every tick.
+  // Open portal if not running and device needs setup. Not while a retired instance still holds the www
+  // image and ports 80/53: the new one would fail to start and flap the AP on every tick.
   if (!running && allDestroyed && (state.alwaysEnabled || !CommandHandler::Ok() || !isDeviceFullyConfigured())) {
     captiveportal_start();
   }
@@ -359,27 +465,26 @@ bool CaptivePortal::Init()
   auto* initialState = new ManagerState();
 
   // Restore the persisted always-enabled setting before the hook can change it, so it survives a reboot.
-  if (auto config = Config::GetCaptivePortalConfig()) {
-    initialState->alwaysEnabled = config->alwaysEnabled;
-    s_alwaysEnabled             = config->alwaysEnabled;
-  } else {
-    OS_LOGE(TAG, "Failed to get captive portal config");
-  }
+  const bool alwaysEnabled    = Config::GetCaptivePortalConfig().alwaysEnabled;
+  initialState->alwaysEnabled = alwaysEnabled;
+  s_alwaysEnabled             = alwaysEnabled;
 
   // If device is already fully configured, set a startup grace period before opening portal
   if (isDeviceFullyConfigured()) {
-    initialState->startupGraceEnd = esp_timer_get_time() + STARTUP_GRACE_PERIOD_US;
-    OS_LOGI(TAG, "Device fully configured, startup grace period of 30s before opening portal");
+    initialState->startupGraceEnd = esp_timer_get_time() + kStartupGracePeriodUs;
+    OS_LOGI(TAG, "Device fully configured, startup grace period of %d ms before opening portal", CONFIG_OPENSHOCK_PORTAL_STARTUP_GRACE_MS);
   }
 
   s_forceCloseDone = xSemaphoreCreateBinary();
-  if (s_forceCloseDone == nullptr) {
-    OS_LOGE(TAG, "Failed to create captive portal force-close semaphore");
+  s_apStarted      = xSemaphoreCreateBinary();
+  s_loopFlushed    = xSemaphoreCreateBinary();
+  if (s_forceCloseDone == nullptr || s_apStarted == nullptr || s_loopFlushed == nullptr) {
+    OS_LOGE(TAG, "Failed to create captive portal semaphores");
     delete initialState;
     return false;
   }
 
-  if (TaskUtils::TaskCreateExpensive(captiveportal_managertask, "CaptivePortalManager", 6144, initialState, 1, &s_managerTask) != pdPASS) {
+  if (TaskUtils::TaskCreateExpensive(captiveportal_managertask, "CaptivePortalManager", CONFIG_OPENSHOCK_PORTAL_MANAGER_TASK_STACK_SIZE, initialState, 1, &s_managerTask) != pdPASS) {
     OS_LOGE(TAG, "Failed to create captive portal manager task");
     delete initialState;
     return false;
@@ -441,7 +546,7 @@ bool CaptivePortal::ForceClose(uint32_t timeoutMs)
   xSemaphoreTake(s_forceCloseDone, 0);  // Drop an acknowledgement left over from an earlier, timed-out call
   sendCommand(kCmdForceClose);
 
-  // The manager task stops the portal and answers once it is fully torn down (filesystem unmounted). It stays
+  // The manager task stops the portal and answers once it is fully torn down (www image unmounted). It stays
   // force-closed even if this times out.
   return xSemaphoreTake(s_forceCloseDone, pdMS_TO_TICKS(timeoutMs)) == pdTRUE;
 }
@@ -458,7 +563,12 @@ bool CaptivePortal::IsRunning()
 
 const char* CaptivePortal::ApIPv4String()
 {
-  return CAPTIVE_PORTAL_AP_IP;
+  return CONFIG_OPENSHOCK_PORTAL_AP_IP;
+}
+
+const char* CaptivePortal::ApInterfaceName()
+{
+  return s_apIfName;
 }
 
 bool CaptivePortal::SendMessageTXT(uint8_t socketId, std::string_view data)
