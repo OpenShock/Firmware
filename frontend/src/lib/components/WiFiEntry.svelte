@@ -192,12 +192,12 @@
               />
             </div>
             <DialogFooter>
-              <Button variant="outline" onclick={() => handleConnectDialogOpenChange(false)}
-                >Cancel</Button
-              >
+              <Button variant="outline" onclick={() => handleConnectDialogOpenChange(false)}>
+                Cancel
+              </Button>
               <Button
                 type="submit"
-                disabled={!pendingPassword || pendingPassword.length > 63 || saving}
+                disabled={!pendingPassword || !isValidWifiPassword(pendingPassword) || saving}
               >
                 Connect
               </Button>
@@ -227,10 +227,13 @@
               <Input id="edit-password" type="password" class="flex-1" bind:value={editPassword} />
             </div>
             <DialogFooter>
-              <Button variant="outline" onclick={() => handleEditPasswordDialogOpenChange(false)}
-                >Cancel</Button
+              <Button variant="outline" onclick={() => handleEditPasswordDialogOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={!editPassword || !isValidWifiPassword(editPassword) || saving}
               >
-              <Button type="submit" disabled={!editPassword || editPassword.length > 63 || saving}>
                 Save
               </Button>
             </DialogFooter>

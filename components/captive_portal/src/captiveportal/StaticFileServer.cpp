@@ -12,6 +12,7 @@ const char* const TAG = "CaptivePortalStatic";
 #include "util/HexUtils.h"
 
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -98,17 +99,25 @@ static bool acceptsGzip(std::string_view acceptEncoding)
 // The length lookup can't tell the two apart, but the value lookup can.
 static bool clientAcceptsGzip(httpd_req_t* req)
 {
-  std::size_t len = httpd_req_get_hdr_value_len(req, "Accept-Encoding");
-  std::string value;
-  value.resize(len + 1);
-  esp_err_t err = httpd_req_get_hdr_value_str(req, "Accept-Encoding", value.data(), value.size());
+  // Browsers send at most "gzip, deflate, br, zstd" (23 bytes), which fits; a longer value goes to the heap
+  char value[32];
+  esp_err_t err = httpd_req_get_hdr_value_str(req, "Accept-Encoding", value, sizeof(value));
   if (err == ESP_ERR_NOT_FOUND) {
     return true;
   }
-  if (err != ESP_OK) {
+  if (err == ESP_OK) {
+    return acceptsGzip(value);
+  }
+  if (err != ESP_ERR_HTTPD_RESULT_TRUNC) {
     return false;
   }
-  return acceptsGzip(std::string_view(value.data(), len));
+
+  std::size_t len = httpd_req_get_hdr_value_len(req, "Accept-Encoding");
+  std::string longValue(len + 1, '\0');
+  if (httpd_req_get_hdr_value_str(req, "Accept-Encoding", longValue.data(), longValue.size()) != ESP_OK) {
+    return false;
+  }
+  return acceptsGzip(std::string_view(longValue.data(), len));
 }
 
 static constexpr const char* kCacheControl          = "max-age=3600";
@@ -149,7 +158,7 @@ static esp_err_t sendNotModified(httpd_req_t* req, const Representation& rep)
 static esp_err_t sendNotAcceptable(httpd_req_t* req)
 {
   httpd_resp_set_hdr(req, "Vary", "Accept-Encoding");
-  return CaptivePortal::sendResp(req, CaptivePortal::S406, HTTP::ContentType::TextPlain, "Only available with Content-Encoding: gzip\n");
+  return CaptivePortal::sendResp(req, CaptivePortal::S406, HTTP::ContentType::TextPlain, "Only available with Content-Encoding: gzip");
 }
 
 // httpd derives Content-Length from the buffer it is handed and has no bodiless send, so the HEAD response (the GET's
@@ -192,25 +201,30 @@ CaptivePortal::StaticFileServer::StaticFileServer()
     m_www.unmount();
     return;
   }
-  char hex[Www::kBodyHashSize * 2 + 1];
-  HexUtils::ToHex(m_www.image().BodyHash(), hex, false);
-  m_etag = std::string("\"") + hex + "\"";
-  OS_LOGI(TAG, "Serving files from the www image (%s)", m_etag.c_str());
+  char hex[Www::kImageHashSize * 2 + 1];
+  HexUtils::ToHex(m_www.image().ImageHash(), hex, false);
+  snprintf(m_etag, sizeof(m_etag), "\"%s\"", hex);
+  OS_LOGI(TAG, "Serving files from the www image (%s)", m_etag);
 }
 
 void CaptivePortal::StaticFileServer::registerHandler(httpd_handle_t server)
 {
   // Decided once: the assets are mounted in the constructor and stay that way until destruction
   if (m_www.isMounted()) {
-    CaptivePortal::registerHandler(server, "/*", HTTP_GET, &StaticFileServer::staticFileHandler, this);
-    CaptivePortal::registerHandler(server, "/*", HTTP_HEAD, &StaticFileServer::staticFileHandler, this);
+    CaptivePortal::registerHandler<&StaticFileServer::staticFileHandler>(server, "/*", HTTP_GET, this);
+    CaptivePortal::registerHandler<&StaticFileServer::staticFileHandler>(server, "/*", HTTP_HEAD, this);
   } else {
-    CaptivePortal::registerHandler(server, "/*", HTTP_GET, &StaticFileServer::missingAssetsHandler, nullptr);
+    CaptivePortal::registerHandler<&StaticFileServer::missingAssetsHandler>(server, "/*", HTTP_GET, nullptr);
   }
 }
 
 esp_err_t CaptivePortal::StaticFileServer::missingAssetsHandler(httpd_req_t* req)
 {
+  // A probe still has to fail the connectivity check, or the OS never opens the portal to show this page
+  if (RFC8908::IsProbeRequest(req)) {
+    return RFC8908::EmitRedirect(req);
+  }
+
   // No usable assets on the device; serve the help page for any request.
   return sendResp(
     req,
@@ -236,7 +250,7 @@ esp_err_t CaptivePortal::StaticFileServer::staticFileHandler(httpd_req_t* req)
   // A ".." segment is never a valid asset path. Browsers normalize these away before
   // sending, so this only comes from hand-built requests: refuse it rather than answer like a captive probe.
   if (uri.find("..") != std::string_view::npos) {
-    return sendResp(req, S400, HTTP::ContentType::TextPlain, "Bad Request\n");
+    return sendResp(req, S400, HTTP::ContentType::TextPlain, "Bad Request");
   }
 
   if (uri == "/") {
@@ -246,8 +260,7 @@ esp_err_t CaptivePortal::StaticFileServer::staticFileHandler(httpd_req_t* req)
   // Stored without the leading slash. Every body in the image is gzipped.
   auto asset = self->m_www.find(uri.substr(1));
   if (!asset) {
-    // Unknown path -> captive redirect (the index fallback of a static server).
-    return RFC8908::EmitRedirect(req);
+    return RFC8908::HandleMiss(req);
   }
   if (!clientAcceptsGzip(req)) {
     return sendNotAcceptable(req);
@@ -256,7 +269,7 @@ esp_err_t CaptivePortal::StaticFileServer::staticFileHandler(httpd_req_t* req)
   Representation rep {
     .contentType  = contentTypeForPath(uri),
     .cacheControl = asset->immutable() ? kCacheControlImmutable : kCacheControl,
-    .etag         = self->m_etag.c_str(),
+    .etag         = self->m_etag,
     .size         = asset->body.size(),
   };
 
