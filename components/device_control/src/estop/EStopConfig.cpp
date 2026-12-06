@@ -155,7 +155,8 @@ bool OpenShock::Config::LoadEStopLatched()
 
   auto handle = Nvs::Handle::OpenForLoad(partition, kNamespace);
   if (!handle) {
-    return false;
+    OS_LOGE(TAG, "Failed to open the E-Stop latch, treating it as latched");
+    return true;
   }
 
   uint8_t latched = 0;
