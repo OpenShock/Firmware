@@ -1,4 +1,6 @@
 # Owners must have write access to the repo, otherwise GitHub ignores the line.
+# Any one owner on the matching line is enough to approve, however many are listed.
 *            @hhvrc @nullstalgia @LucHeart
-/SECURITY.md @hhvrc @LucHeart
-/.github/    @hhvrc @LucHeart
+# The maintainer team gets write access to every public repo from the `teams` check.
+/SECURITY.md @OpenShock/maintainer
+/.github/    @OpenShock/maintainer
