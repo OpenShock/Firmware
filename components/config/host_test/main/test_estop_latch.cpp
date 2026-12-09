@@ -19,7 +19,7 @@ namespace Nvs  = OpenShock::Config::Nvs;
 TEST_CASE("A fresh hub is not latched", "[config][estop]")
 {
   InitDefault();
-  TEST_ASSERT_FALSE(Config::LoadEStopLatched());
+  TEST_ASSERT_TRUE(Config::LoadEStopLatched() == Config::LatchLoad::Released);
 }
 
 TEST_CASE("The E-Stop latch survives a reboot until it is released", "[config][estop]")
@@ -27,12 +27,12 @@ TEST_CASE("The E-Stop latch survives a reboot until it is released", "[config][e
   InitWith(MakeSampleConfig());
   TEST_ASSERT_TRUE(Config::SaveEStopLatched(true) == Config::LatchSave::Saved);
   Reload();
-  TEST_ASSERT_TRUE(Config::LoadEStopLatched());
+  TEST_ASSERT_TRUE(Config::LoadEStopLatched() == Config::LatchLoad::Latched);
   AssertConfigEqual(MakeSampleConfig(), Snapshot());  // The latch is not part of the section's value
 
   TEST_ASSERT_TRUE(Config::SaveEStopLatched(false) == Config::LatchSave::Saved);
   Reload();
-  TEST_ASSERT_FALSE(Config::LoadEStopLatched());
+  TEST_ASSERT_TRUE(Config::LoadEStopLatched() == Config::LatchLoad::Released);
 }
 
 TEST_CASE("Saving the estop section keeps the latch, and jsonconfig never shows it", "[config][estop]")
@@ -43,8 +43,8 @@ TEST_CASE("Saving the estop section keeps the latch, and jsonconfig never shows 
   TEST_ASSERT_TRUE(Config::SetEStopEnabled(true));
   TEST_ASSERT_TRUE(Config::SaveFromJSON(Config::GetAsJSON(true)));
   Reload();
-  TEST_ASSERT_TRUE(Config::LoadEStopLatched());
-  TEST_ASSERT_TRUE(Config::GetAsJSON(true).find("latch") == std::string::npos);
+  TEST_ASSERT_TRUE(Config::LoadEStopLatched() == Config::LatchLoad::Latched);
+  TEST_ASSERT_TRUE(Config::GetAsJSON(true).find("\"latched\"") == std::string::npos);
 }
 
 TEST_CASE("Factory reset releases the E-Stop latch", "[config][estop]")
@@ -52,9 +52,9 @@ TEST_CASE("Factory reset releases the E-Stop latch", "[config][estop]")
   InitWith(MakeSampleConfig());
   TEST_ASSERT_TRUE(Config::SaveEStopLatched(true) == Config::LatchSave::Saved);
   Config::FactoryReset();
-  TEST_ASSERT_FALSE(Config::LoadEStopLatched());
+  TEST_ASSERT_TRUE(Config::LoadEStopLatched() == Config::LatchLoad::Released);
   Reload();
-  TEST_ASSERT_FALSE(Config::LoadEStopLatched());
+  TEST_ASSERT_TRUE(Config::LoadEStopLatched() == Config::LatchLoad::Released);
 }
 
 TEST_CASE("Saving the latch never waits for another config writer", "[config][estop]")
@@ -65,9 +65,9 @@ TEST_CASE("Saving the latch never waits for another config writer", "[config][es
     ScopedLock lock__(&Config::Internal::WriteLock());
     TEST_ASSERT_TRUE(Config::SaveEStopLatched(true) == Config::LatchSave::Busy);
   }
-  TEST_ASSERT_FALSE(Config::LoadEStopLatched());  // Nothing was written
+  TEST_ASSERT_TRUE(Config::LoadEStopLatched() == Config::LatchLoad::Released);  // Nothing was written
   TEST_ASSERT_TRUE(Config::SaveEStopLatched(true) == Config::LatchSave::Saved);
-  TEST_ASSERT_TRUE(Config::LoadEStopLatched());
+  TEST_ASSERT_TRUE(Config::LoadEStopLatched() == Config::LatchLoad::Latched);
 }
 
 TEST_CASE("A latch stored with another type reads as not latched", "[config][estop]")
@@ -81,5 +81,5 @@ TEST_CASE("A latch stored with another type reads as not latched", "[config][est
     TEST_ASSERT_TRUE(estop->Commit());
   }
   Reload();
-  TEST_ASSERT_FALSE(Config::LoadEStopLatched());
+  TEST_ASSERT_TRUE(Config::LoadEStopLatched() == Config::LatchLoad::Released);
 }

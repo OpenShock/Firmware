@@ -171,31 +171,31 @@ bool OpenShock::Config::SetEStopGpioPin(gpio_num_t gpioPin)
   });
 }
 
-bool OpenShock::Config::LoadEStopLatched()
+LatchLoad OpenShock::Config::LoadEStopLatched()
 {
   ScopedLock lock__(&Internal::WriteLock());  // No writer can touch the namespace under the read
 
   const char* partition = StorageLabel();
   if (partition == nullptr) {
-    return false;
+    return LatchLoad::Released;
   }
 
   auto handle = Nvs::Handle::OpenForLoad(partition, kNamespace);
   if (!handle) {
     OS_LOGE(TAG, "Failed to open the E-Stop latch, treating it as latched");
-    return true;
+    return LatchLoad::Unreadable;
   }
 
   uint8_t latched = 0;
   switch (handle->GetU8(kKeyLatched, latched)) {
     case Nvs::Result::Found:
-      return latched != 0;
+      return latched != 0 ? LatchLoad::Latched : LatchLoad::Released;
     case Nvs::Result::Missing:
-      return false;  // Also a namespace never written: never latched
+      return LatchLoad::Released;  // Also a namespace never written: never latched
     case Nvs::Result::Error:
     default:
       OS_LOGE(TAG, "Failed to read the E-Stop latch, treating it as latched");
-      return true;
+      return LatchLoad::Unreadable;
   }
 }
 

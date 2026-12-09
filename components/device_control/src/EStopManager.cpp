@@ -84,8 +84,11 @@ static bool estopmgr_storeLatch(bool latched, int64_t now, int64_t& nextAttempt)
       return false;  // Another config writer: try again on the next sample
     case Config::LatchSave::Failed:
     default:
+      // A failed write may still have reached flash, so what is stored is no longer known: write on the next attempt
+      // whatever the latch is by then.
       OS_LOGE(TAG, "Failed to store the E-Stop latch (%s), retrying", latched ? "latched" : "released");
-      nextAttempt = now + k_latchRetryInterval;
+      s_latchStored = std::nullopt;
+      nextAttempt   = now + k_latchRetryInterval;
       return true;
   }
 }
@@ -258,8 +261,12 @@ bool EStopManager::Init()
   const Config::EStopConfig cfg = OpenShock::Config::GetEStopConfig();
 
   // Read before anything can transmit: CommandHandler and the RF transmitter start after this.
-  bool latched  = OpenShock::Config::LoadEStopLatched();
-  s_latchStored = latched;
+  // An unreadable latch is kept as latched, but is not known to be stored: the task writes it on its first sample.
+  const Config::LatchLoad stored = OpenShock::Config::LoadEStopLatched();
+  const bool latched             = stored != Config::LatchLoad::Released;
+  if (stored != Config::LatchLoad::Unreadable) {
+    s_latchStored = latched;
+  }
 
   OpenShock::ScopedLock lock__(&s_estopMutex);
 
@@ -270,8 +277,16 @@ bool EStopManager::Init()
     if (latched) {
       // Without an input there is no button to clear it, so it would stop the hub for good. Drop it.
       OS_LOGW(TAG, "E-Stop was latched, but the E-Stop is disabled; releasing the latch");
-      if (OpenShock::Config::SaveEStopLatched(false) == OpenShock::Config::LatchSave::Saved) {
-        s_latchStored = false;
+      switch (OpenShock::Config::SaveEStopLatched(false)) {
+        case OpenShock::Config::LatchSave::Saved:
+          s_latchStored = false;
+          break;
+        case OpenShock::Config::LatchSave::Busy:
+          break;  // Nothing was written: what was read is still what is stored
+        case OpenShock::Config::LatchSave::Failed:
+        default:
+          s_latchStored = std::nullopt;  // May still have reached flash
+          break;
       }
     }
     return true;

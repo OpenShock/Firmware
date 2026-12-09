@@ -50,9 +50,14 @@ namespace OpenShock::Config {
   [[nodiscard]] bool GetEStopLatching();
   bool SetEStopLatching(bool latching);
 
-  /// @brief Whether the stored E-Stop latch is set. A missing key, or a hub whose config only lives in RAM, reads as
-  ///        not latched (a fresh hub must start usable); a read error reads as latched.
-  [[nodiscard]] bool LoadEStopLatched();
+  enum class LatchLoad : uint8_t {
+    Released,    // not latched; also a missing key, or a hub whose config only lives in RAM (a fresh hub must start usable)
+    Latched,     // latched
+    Unreadable,  // the store could not be read; treat it as latched, but what is on flash is not known
+  };
+
+  /// @brief Reads the stored E-Stop latch.
+  [[nodiscard]] LatchLoad LoadEStopLatched();
 
   enum class LatchSave : uint8_t {
     Saved,   // on flash (or nothing to keep: the config only lives in RAM)
