@@ -15,6 +15,8 @@ ImageName = str | os.PathLike[str]
 
 
 def descriptor_for(spec: boards.BoardSpec) -> espimage.Descriptor:
+    # Without a PHY the Ethernet fields stay zero, the bytes every descriptor without Ethernet has always carried.
+    ethernet = spec.eth_phy != boards.ETH_PHY_NONE
     return espimage.Descriptor(
         board=spec.name,
         chip=spec.chip,
@@ -24,6 +26,11 @@ def descriptor_for(spec: boards.BoardSpec) -> espimage.Descriptor:
         ws2812b_gpio=spec.ws2812b_gpio,
         flags=spec.flags,
         gpio_bypass_mask=spec.gpio_bypass_mask,
+        eth_phy=spec.eth_phy,
+        eth_phy_addr=spec.eth_phy_addr if ethernet else 0,
+        eth_power_gpio=spec.eth_power_gpio if ethernet else 0,
+        eth_mdc_gpio=spec.eth_mdc_gpio if ethernet else 0,
+        eth_mdio_gpio=spec.eth_mdio_gpio if ethernet else 0,
     )
 
 

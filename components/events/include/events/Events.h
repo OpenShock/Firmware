@@ -2,6 +2,8 @@
 
 #include <esp_event.h>
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -13,7 +15,16 @@ enum {
   OPENSHOCK_EVENT_GATEWAY_CLIENT_STATE_CHANGED,  // Event for when the gateway connection state changes
   OPENSHOCK_EVENT_WIFI_STATE_CHANGED,            // Event for when the WiFi station connectivity state changes
   OPENSHOCK_EVENT_DEVICE_ACTIVITY,               // A shocker command was accepted (no payload)
+  OPENSHOCK_EVENT_NETWORK_UP,                    // First interface (WiFi or Ethernet) got an IP
+  OPENSHOCK_EVENT_NETWORK_DOWN,                  // Last interface lost its IP
+  OPENSHOCK_EVENT_NETWORK_GOT_IP,                // Preferred interface acquired an IP or changed
 };
+
+// Payload for OPENSHOCK_EVENT_NETWORK_*. `iface` holds OpenShock::NetworkManager::Interface
+// as a raw uint8_t (0=None, 1=WiFi, 2=Ethernet).
+typedef struct openshock_network_event {
+  uint8_t iface;
+} openshock_network_event_t;
 
 // OPENSHOCK_EVENT_DEVICE_ACTIVITY is posted at most this often, so a listener's view of the last activity can be this
 // far behind the last command.

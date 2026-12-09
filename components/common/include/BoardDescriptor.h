@@ -19,9 +19,12 @@
 // descriptor fails validation, boots with no pins rather than with pins it assumed.
 //
 // The layout is shared with scripts/utils/espimage.py (DESC_FORMAT); change both together
-// and bump OPENSHOCK_BOARD_DESCRIPTOR_SCHEMA_VERSION. Never read the global directly:
-// the compiler would fold the placeholder values into the code and the stamped bytes
-// would never be seen. Go through OpenShock::Board::Get().
+// and bump OPENSHOCK_BOARD_DESCRIPTOR_SCHEMA_VERSION. The exception is a field carved out of
+// `reserved` whose zero value means what images without it assumed (the Ethernet fields): firmware
+// that predates it ignores those bytes, and every descriptor stamped before it reads as zero, so
+// it stays schema 1. A bump would make today's firmware refuse every newer image over OTA.
+// Never read the global directly: the compiler would fold the placeholder values into the
+// code and the stamped bytes would never be seen. Go through OpenShock::Board::Get().
 
 #include "Checksum.h"
 
@@ -41,6 +44,10 @@
 #define OPENSHOCK_BOARD_FLAG_LED_SWAP_RG    (1u << 0)  // The WS2812B expects RGB rather than GRB order
 #define OPENSHOCK_BOARD_FLAG_ESTOP_LATCHING (1u << 1)  // The E-Stop is a latching switch by default rather than a momentary button
 
+// BoardDescriptor::ethPhy values. NONE is zero, so a descriptor stamped before the Ethernet fields existed reads as no Ethernet.
+#define OPENSHOCK_BOARD_ETH_PHY_NONE    0u
+#define OPENSHOCK_BOARD_ETH_PHY_LAN8720 1u  // LAN8720 on the ESP32 internal EMAC (RMII)
+
 namespace OpenShock {
   struct alignas(8) BoardDescriptor {
     uint32_t magic;          // OPENSHOCK_BOARD_DESCRIPTOR_MAGIC
@@ -54,7 +61,12 @@ namespace OpenShock {
     int8_t ws2812bGpio;
     uint32_t flags;           // OPENSHOCK_BOARD_FLAG_*
     uint64_t gpioBypassMask;  // Chip-unsafe GPIOs this board wires up anyway (bit n = GPIO n); see Chipset.h
-    uint8_t reserved[164];    // Zero; room for later schema versions without moving crc32
+    uint8_t ethPhy;           // OPENSHOCK_BOARD_ETH_PHY_*; the eth* fields below mean nothing when NONE
+    int8_t ethPhyAddr;        // -1 auto-detects the PHY address
+    int8_t ethPowerGpio;      // -1 when the PHY has no power-enable pin
+    int8_t ethMdcGpio;
+    int8_t ethMdioGpio;
+    uint8_t reserved[159];    // Zero; room for later schema versions without moving crc32
     uint32_t crc32;           // IEEE CRC-32 (zlib) of the 252 bytes before it
   };
 
@@ -64,7 +76,9 @@ namespace OpenShock {
   static_assert(offsetof(BoardDescriptor, rfTxGpio) == 72);
   static_assert(offsetof(BoardDescriptor, flags) == 76);
   static_assert(offsetof(BoardDescriptor, gpioBypassMask) == 80);
-  static_assert(offsetof(BoardDescriptor, reserved) == 88);
+  static_assert(offsetof(BoardDescriptor, ethPhy) == 88);
+  static_assert(offsetof(BoardDescriptor, ethMdioGpio) == 92);
+  static_assert(offsetof(BoardDescriptor, reserved) == 93);
   static_assert(offsetof(BoardDescriptor, crc32) == 252);
 
   namespace Board {
@@ -99,6 +113,7 @@ namespace OpenShock {
       desc.ws2812bGpio    = -1;
       desc.flags          = 0;
       desc.gpioBypassMask = 0;
+      desc.ethPhy         = OPENSHOCK_BOARD_ETH_PHY_NONE;
       return Seal(desc);
     }
 

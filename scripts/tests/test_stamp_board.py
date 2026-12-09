@@ -6,7 +6,7 @@ import pytest
 import stamp_board
 from support import blank, make_image, write_fragment
 
-from utils import boards, espimage
+from utils import boards, espimage, stamping
 
 S3_FRAGMENT = (
     'CONFIG_IDF_TARGET="esp32s3"\n'
@@ -64,6 +64,53 @@ def test_fragment_sets_the_estop_latching_flag(tmp_path):
 def test_fragment_rejects_bad_lines(tmp_path, line):
     with pytest.raises(SystemExit, match=r'Bad\.defaults:2: '):
         boards.read_board_fragment(write_fragment(tmp_path, 'Bad', f'CONFIG_IDF_TARGET="esp32"\n{line}\n'))
+
+
+ETH_FRAGMENT = (
+    'CONFIG_IDF_TARGET="esp32"\n'
+    'OPENSHOCK_ETHERNET_LAN8720=y\n'
+    'OPENSHOCK_ETH_PHY_ADDR=0\n'
+    'OPENSHOCK_ETH_PHY_POWER_GPIO=12\n'
+    'OPENSHOCK_ETH_MDC_GPIO=23\n'
+    'OPENSHOCK_ETH_MDIO_GPIO=18\n'
+)
+
+
+def test_fragment_parses_an_ethernet_phy(tmp_path):
+    spec = boards.read_board_fragment(write_fragment(tmp_path, 'Eth', ETH_FRAGMENT))
+    assert spec.eth_phy == boards.ETH_PHY_LAN8720
+    assert (spec.eth_phy_addr, spec.eth_power_gpio, spec.eth_mdc_gpio, spec.eth_mdio_gpio) == (0, 12, 23, 18)
+
+    desc = stamping.descriptor_for(spec)
+    assert (desc.eth_phy, desc.eth_phy_addr, desc.eth_power_gpio, desc.eth_mdc_gpio, desc.eth_mdio_gpio) == (
+        1,
+        0,
+        12,
+        23,
+        18,
+    )
+    assert espimage.unpack_descriptor(desc.pack()) == desc
+
+
+def test_a_board_without_ethernet_stamps_zeroed_ethernet_fields(tmp_path):
+    # Zero is what every descriptor carried before the Ethernet fields existed, and what it must keep meaning.
+    spec = boards.read_board_fragment(write_fragment(tmp_path, 'Bare', 'CONFIG_IDF_TARGET="esp32"\n'))
+    assert spec.eth_phy == boards.ETH_PHY_NONE
+    packed = stamping.descriptor_for(spec).pack()
+    assert packed[88 : espimage.DESC_CRC_LEN] == bytes(espimage.DESC_CRC_LEN - 88)
+
+
+@pytest.mark.parametrize(
+    ('body', 'pattern'),
+    [
+        ('OPENSHOCK_ETH_MDC_GPIO=23\n', 'OPENSHOCK_ETH_MDC_GPIO set without OPENSHOCK_ETHERNET_LAN8720=y'),
+        ('OPENSHOCK_ETHERNET_LAN8720=y\nOPENSHOCK_ETH_MDC_GPIO=23\n', 'needs OPENSHOCK_ETH_MDIO_GPIO'),
+        ('OPENSHOCK_ETHERNET_LAN8720=y\nOPENSHOCK_ETH_PHY_ADDR=32\n', r'must be -1 \(auto\) or 0-31'),
+    ],
+)
+def test_fragment_rejects_bad_ethernet_settings(tmp_path, body, pattern):
+    with pytest.raises(SystemExit, match=pattern):
+        boards.read_board_fragment(write_fragment(tmp_path, 'Bad', f'CONFIG_IDF_TARGET="esp32"\n{body}'))
 
 
 def test_fragment_rejects_an_unknown_target(tmp_path):
