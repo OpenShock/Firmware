@@ -3,6 +3,10 @@
 // The `estop` config section: whether the E-Stop input is used and on which pin. Owned by device_control and kept in
 // NVS through the config framework (config/Section.h); NVS namespace "estop", keys enabled (u8), gpio (i8) and
 // latching (u8).
+//
+// The same namespace holds the E-Stop latch, `latched` (u8): whether the E-Stop was active when it was last saved, so
+// a reboot or power cut does not release it. It is state, not config: not part of the section's value, never in
+// jsonconfig. A factory reset (which erases the section's namespaces) clears it.
 
 #include "config/Section.h"
 
@@ -45,4 +49,23 @@ namespace OpenShock::Config {
   bool SetEStopGpioPin(gpio_num_t gpioPin);
   [[nodiscard]] bool GetEStopLatching();
   bool SetEStopLatching(bool latching);
+
+  enum class LatchLoad : uint8_t {
+    Released,    // not latched; also a missing key, or a hub whose config only lives in RAM (a fresh hub must start usable)
+    Latched,     // latched
+    Unreadable,  // the store could not be read; treat it as latched, but what is on flash is not known
+  };
+
+  /// @brief Reads the stored E-Stop latch.
+  [[nodiscard]] LatchLoad LoadEStopLatched();
+
+  enum class LatchSave : uint8_t {
+    Saved,   // on flash (or nothing to keep: the config only lives in RAM)
+    Busy,    // another config writer holds the write lock; nothing was written, try again later
+    Failed,  // the write failed
+  };
+
+  /// @brief Stores the E-Stop latch. Never waits for another config writer, so the E-Stop task can call it between
+  ///        samples. Never call it from an ISR.
+  [[nodiscard]] LatchSave SaveEStopLatched(bool latched);
 }  // namespace OpenShock::Config
