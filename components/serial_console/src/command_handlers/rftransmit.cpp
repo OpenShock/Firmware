@@ -42,7 +42,7 @@ OpenShock::SerialCmds::CommandGroup OpenShock::SerialCmds::CommandHandlers::RfTr
   auto group = OpenShock::SerialCmds::CommandGroup("rftransmit");
 
   static constexpr std::string_view kJsonFields[] = {
-    "model      (string) Model of the shocker                    (\"caixianlin\", \"petrainer\", \"petrainer998dr\", \"wellturnt330\", \"d80\")",
+    "model      (string) Model of the shocker                    (\"caixianlin\", \"petrainer\", \"petrainer998dr\", \"wellturnt330\", \"d80\", \"wellturnt330alt1\")",
     "id         (number) ID of the shocker                       (0-65535)",
     "type       (string) Type of the command                     (\"shock\", \"vibrate\", \"sound\", \"light\", \"stop\")",
     "intensity  (number) Intensity of the command                (0-255)",
