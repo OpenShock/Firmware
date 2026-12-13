@@ -283,6 +283,12 @@ static void handleEspWiFiEvent(void* event_handler_arg, esp_event_base_t event_b
       changed = setStateFlag(kWiFiConnectedFlag, false);
       changed |= setStateFlag(kHasIpAddressFlag, false);
       break;
+    case WIFI_EVENT_STA_STOP:
+      // The driver was stopped: it does not promise the STA_DISCONNECTED or SCAN_DONE that would clear these
+      changed = setStateFlag(kWiFiConnectedFlag, false);
+      changed |= setStateFlag(kHasIpAddressFlag, false);
+      changed |= setStateFlag(kWiFiScanningFlag, false);
+      break;
     case WIFI_EVENT_SCAN_DONE:
       changed = setStateFlag(kWiFiScanningFlag, false);
       break;

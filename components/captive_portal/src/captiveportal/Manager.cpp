@@ -16,6 +16,7 @@ const char* const TAG = "CaptivePortal";
 #include "Temporal.h"
 #include "wifi/AccessPoint.h"
 #include "wifi/WiFiConfig.h"
+#include "wifi/WiFiManager.h"
 
 #include <esp_event.h>
 #include <esp_netif.h>
@@ -383,6 +384,16 @@ static void captiveportal_tick(ManagerState& state)
     if (state.forceCloseAckOwed && allDestroyed) {
       state.forceCloseAckOwed = false;
       xSemaphoreGive(s_forceCloseDone);
+    }
+    return;
+  }
+
+  // WiFi radio switched off (WiFiManager::SetRadioEnabled): no access point to serve from. WiFiManager waits for the
+  // portal to be gone before it stops the driver, and the portal stays closed until the radio is back.
+  if (!WiFiManager::IsRadioEnabled()) {
+    if (GetInstance() != nullptr) {
+      OS_LOGI(TAG, "WiFi radio disabled, closing captive portal");
+      captiveportal_stop(state);
     }
     return;
   }

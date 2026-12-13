@@ -37,6 +37,15 @@ namespace OpenShock::WiFiManager {
   /// @brief Disconnects from the currently connected network
   void Disconnect();
 
+  /// @brief Whether the WiFi radio is wanted on. True after every boot: the setting is not saved.
+  bool IsRadioEnabled();
+
+  /// @brief Turns the WiFi radio off or back on until the next restart. Off ends the network connection (and with it
+  /// the gateway connection) and closes the captive portal's access point, which stays closed; the hub then only takes
+  /// commands locally, e.g. over serial. Returns at once: the driver is stopped or started shortly after, on the
+  /// WiFi task, once the portal has closed.
+  void SetRadioEnabled(bool enabled);
+
   /// @brief Checks if the hub is currently connected to a network
   /// @return True if the hub is connected to a network
   bool IsConnected();
