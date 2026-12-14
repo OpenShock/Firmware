@@ -30,7 +30,7 @@
 		"@testing-library/svelte": "^5.4.2",
 		"@testing-library/user-event": "^14.6.13",
 		"@types/node": "^26.6.11",
-		"bits-ui": "2.22.0",
+		"bits-ui": "2.24.0",
 		"clsx": "^2.1.1",
 		"eslint": "^10.16.0",
 		"eslint-config-prettier": "^10.1.9",
