@@ -55,7 +55,11 @@ MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin)
     .duty        = 0,
     .hpoint      = 0,
     .sleep_mode  = LEDC_SLEEP_MODE_NO_ALIVE_NO_PD,  // default: no output during light-sleep
-    .flags       = {},
+    .flags       = {
+#ifdef CONFIG_OPENSHOCK_MONO_LED_ACTIVE_LOW
+      .output_invert = 1,
+#endif
+    },
     .deconfigure = false,
   };
 
@@ -66,7 +70,11 @@ MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin)
   snprintf(name, sizeof(name), "MonoLed-%d", static_cast<int>(gpioPin));
   if (!startTask(name, 1536)) {  // PROFILED (old per-pattern task): 0.5KB stack usage
     OS_LOGE(TAG, "[pin-%d] Failed to create task", gpioPin);
+#ifdef CONFIG_OPENSHOCK_MONO_LED_ACTIVE_LOW
+    ledc_stop(OS_LEDC_SPEED, OS_LEDC_CHANNEL, 1);
+#else
     ledc_stop(OS_LEDC_SPEED, OS_LEDC_CHANNEL, 0);
+#endif
     return;
   }
 
@@ -78,7 +86,11 @@ MonoLedDriver::~MonoLedDriver()
   // Before the LEDC channel goes away
   stopTask();
 
+#ifdef CONFIG_OPENSHOCK_MONO_LED_ACTIVE_LOW
+  ledc_stop(OS_LEDC_SPEED, OS_LEDC_CHANNEL, 1);  // TODO: Error handling
+#else
   ledc_stop(OS_LEDC_SPEED, OS_LEDC_CHANNEL, 0);  // TODO: Error handling
+#endif
 }
 
 void MonoLedDriver::apply(const State& state)
