@@ -47,6 +47,21 @@ static uint32_t shockerKey(ShockerModelType model, uint16_t shockerId)
   return (static_cast<uint32_t>(model) << 16) | shockerId;
 }
 
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+static CC1101Driver::Config defaultCc1101Config()
+{
+  return CC1101Driver::Config {
+    .sckPin      = static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_SCK_GPIO),
+    .misoPin     = static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MISO_GPIO),
+    .mosiPin     = static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MOSI_GPIO),
+    .csPin       = static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_CS_GPIO),
+    .frequencyHz = static_cast<uint32_t>(CONFIG_OPENSHOCK_CC1101_FREQ_HZ),
+    .paPower     = static_cast<uint8_t>(CONFIG_OPENSHOCK_CC1101_PA_POWER),
+    .spiClockHz  = CONFIG_OPENSHOCK_CC1101_SPI_CLOCK_HZ,
+  };
+}
+#endif
+
 RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
   : m_txPin(gpioPin)
   , m_queueHandle(nullptr)
@@ -56,6 +71,15 @@ RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
   , m_task(TAG, "RFTransmitter task")
 {
   OS_LOGD(TAG, "[pin-%hhi] Creating RFTransmitter", m_txPin);
+
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+  const CC1101Driver::Config ccConfig = defaultCc1101Config();
+  if (m_txPin == ccConfig.sckPin || m_txPin == ccConfig.misoPin || m_txPin == ccConfig.mosiPin || m_txPin == ccConfig.csPin) {
+    OS_LOGE(TAG, "[pin-%hhi] RF TX (GDO0) pin conflicts with CC1101 SPI pins", m_txPin);
+    destroy();
+    return;
+  }
+#endif
 
   // 1 MHz resolution => 1 us tick (RF protocol timings are in microseconds).
   rmt_tx_channel_config_t channelConfig = {
@@ -86,6 +110,14 @@ RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
     destroy();
     return;
   }
+
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+  if (!m_cc1101.Init(ccConfig)) {
+    // Keep the transmitter alive so the hub still boots into the captive portal / serial console;
+    // TransmitTask will retry initialization before sending commands.
+    OS_LOGE(TAG, "[pin-%hhi] CC1101 initialization failed - check wiring; will retry before transmitting", m_txPin);
+  }
+#endif
 
   m_queueHandle = xQueueCreate(CONFIG_OPENSHOCK_RF_QUEUE_SIZE, sizeof(Command));
   if (m_queueHandle == nullptr) {
@@ -190,6 +222,9 @@ void RFTransmitter::destroy()
     // Clear the queue
     ClearPendingCommands();
   }
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+  m_cc1101.Deinit();
+#endif
   if (m_queueHandle != nullptr) {
     vQueueDelete(m_queueHandle);
     m_queueHandle = nullptr;
@@ -315,6 +350,31 @@ static void writeNextFrame(rmt_channel_handle_t channel, rmt_encoder_handle_t en
   ++cursor;
 }
 
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+bool RFTransmitter::ensureCc1101Tx(uint32_t& failures)
+{
+  if (!m_cc1101.IsInitialized()) {
+    if (!m_cc1101.Init(defaultCc1101Config())) {
+      if (failures++ % 10 == 0) {
+        OS_LOGE(TAG, "[pin-%hhi] CC1101 not ready (%lu failures in a row)", m_txPin, static_cast<unsigned long>(failures));
+      }
+      vTaskDelay(pdMS_TO_TICKS(std::min<uint32_t>(1U << std::min<uint32_t>(failures, 7), kMaxFailureBackoffMs)));
+      return false;
+    }
+  }
+
+  if (!m_cc1101.EnterTx()) {
+    if (failures++ % 10 == 0) {
+      OS_LOGE(TAG, "[pin-%hhi] CC1101 failed to enter TX (%lu failures in a row)", m_txPin, static_cast<unsigned long>(failures));
+    }
+    vTaskDelay(pdMS_TO_TICKS(std::min<uint32_t>(1U << std::min<uint32_t>(failures, 7), kMaxFailureBackoffMs)));
+    return false;
+  }
+
+  return true;
+}
+#endif
+
 void RFTransmitter::TransmitTask()
 {
   OS_LOGD(TAG, "[pin-%hhi] RMT loop running on core %d", m_txPin, xPortGetCoreID());
@@ -331,6 +391,9 @@ void RFTransmitter::TransmitTask()
   while (true) {
     if (sequences.empty()) {
       watchdog.unsubscribe();
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+      m_cc1101.EnterIdle();
+#endif
     }
 
     // Receive commands
@@ -339,6 +402,9 @@ void RFTransmitter::TransmitTask()
     while (xQueueReceive(m_queueHandle, &cmd, sequences.empty() ? portMAX_DELAY : 0) == pdTRUE) {
       // Destroy task if we receive destroy command
       if ((cmd.flags & kFlagDeleteTask) != 0) {
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+        m_cc1101.EnterIdle();
+#endif
         return;
       }
 
@@ -406,6 +472,18 @@ void RFTransmitter::TransmitTask()
     // command stop() queues.
     if (!sequences.empty() && !m_task.stopRequested()) {
       watchdog.feed();
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+      if (!ensureCc1101Tx(rmtFailures)) {
+        if (rmtFailures >= kMaxConsecutiveFailures) {
+          OS_LOGE(TAG, "CC1101 keeps failing, dropping %zu pending sequences", sequences.size());
+          sequences.clear();
+          rmtFailures = 0;
+          cursor      = 0;
+          m_cc1101.EnterIdle();
+        }
+        continue;
+      }
+#endif
       writeNextFrame(m_rmtChannel, m_rmtEncoder, sequences, cursor, rmtFailures);
     }
   }

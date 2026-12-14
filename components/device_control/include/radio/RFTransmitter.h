@@ -4,6 +4,9 @@
 #include "enums/ShockerModelType.h"
 #include "OpenShock.h"
 #include "util/ManagedTask.h"
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+#include "radio/CC1101Driver.h"
+#endif
 
 #include <driver/rmt_encoder.h>
 #include <driver/rmt_tx.h>
@@ -33,6 +36,9 @@ namespace OpenShock {
   private:
     void destroy();
     void TransmitTask();
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+    bool ensureCc1101Tx(uint32_t& failures);
+#endif
 
     struct Command;
 
@@ -47,6 +53,9 @@ namespace OpenShock {
     uint32_t m_nextSeq;
     rmt_channel_handle_t m_rmtChannel;
     rmt_encoder_handle_t m_rmtEncoder;
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+    CC1101Driver m_cc1101;
+#endif
     ManagedTask m_task;
   };
 }  // namespace OpenShock

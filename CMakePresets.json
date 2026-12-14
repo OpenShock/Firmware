@@ -26,6 +26,15 @@
       }
     },
     {
+      "name": "ESP32-C3-SuperMini-CC1101",
+      "displayName": "ESP32-C3-SuperMini-CC1101",
+      "generator": "Ninja",
+      "binaryDir": "build/ESP32-C3-SuperMini-CC1101",
+      "cacheVariables": {
+        "OPENSHOCK_BOARD": "ESP32-C3-SuperMini-CC1101"
+      }
+    },
+    {
       "name": "NodeMCU-32S",
       "displayName": "NodeMCU-32S",
       "generator": "Ninja",
@@ -107,6 +116,15 @@
       }
     },
     {
+      "name": "Wemos-Lolin-C3-Mini-CC1101",
+      "displayName": "Wemos-Lolin-C3-Mini-CC1101",
+      "generator": "Ninja",
+      "binaryDir": "build/Wemos-Lolin-C3-Mini-CC1101",
+      "cacheVariables": {
+        "OPENSHOCK_BOARD": "Wemos-Lolin-C3-Mini-CC1101"
+      }
+    },
+    {
       "name": "Wemos-Lolin-S2-Mini",
       "displayName": "Wemos-Lolin-S2-Mini",
       "generator": "Ninja",
@@ -138,6 +156,10 @@
     {
       "name": "DFRobot-Firebeetle2-ESP32E",
       "configurePreset": "DFRobot-Firebeetle2-ESP32E"
+    },
+    {
+      "name": "ESP32-C3-SuperMini-CC1101",
+      "configurePreset": "ESP32-C3-SuperMini-CC1101"
     },
     {
       "name": "NodeMCU-32S",
@@ -174,6 +196,10 @@
     {
       "name": "Wemos-D1-Mini-ESP32",
       "configurePreset": "Wemos-D1-Mini-ESP32"
+    },
+    {
+      "name": "Wemos-Lolin-C3-Mini-CC1101",
+      "configurePreset": "Wemos-Lolin-C3-Mini-CC1101"
     },
     {
       "name": "Wemos-Lolin-S2-Mini",

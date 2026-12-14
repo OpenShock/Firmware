@@ -24,6 +24,69 @@ menu "OpenShock radio"
             How long a finished command keeps sending its zero-intensity terminator, so
             the shocker stops even if it missed the last frames.
 
+    menuconfig OPENSHOCK_CC1101_ENABLE
+        bool "Use TI CC1101 SPI transceiver (433.92 MHz OOK async TX)"
+        default n
+        help
+            Configure a CC1101 sub-GHz transceiver over SPI2 in asynchronous serial OOK
+            TX mode. The ESP32 RMT peripheral continues to generate all shocker protocol
+            timings on the configured RF TX GPIO, wired to CC1101 GDO0.
+
+    if OPENSHOCK_CC1101_ENABLE
+
+        config OPENSHOCK_CC1101_SPI_SCK_GPIO
+            int "CC1101 SPI SCK GPIO"
+            range -1 48
+            default 6
+            help
+                GPIO connected to CC1101 SCLK.
+
+        config OPENSHOCK_CC1101_SPI_MISO_GPIO
+            int "CC1101 SPI MISO (SO / GDO1) GPIO"
+            range -1 48
+            default 5
+            help
+                GPIO connected to CC1101 SO (GDO1).
+
+        config OPENSHOCK_CC1101_SPI_MOSI_GPIO
+            int "CC1101 SPI MOSI (SI) GPIO"
+            range -1 48
+            default 4
+            help
+                GPIO connected to CC1101 SI.
+
+        config OPENSHOCK_CC1101_SPI_CS_GPIO
+            int "CC1101 SPI CSN GPIO"
+            range -1 48
+            default 10
+            help
+                GPIO connected to CC1101 CSN (chip select, active low).
+
+        config OPENSHOCK_CC1101_FREQ_HZ
+            int "CC1101 carrier frequency (Hz)"
+            range 300000000 928000000
+            default 433920000
+            help
+                Carrier frequency in Hz assuming a 26 MHz CC1101 crystal (433920000 = 433.92 MHz).
+
+        config OPENSHOCK_CC1101_PA_POWER
+            hex "CC1101 OOK TX power register byte (PATABLE[1])"
+            range 0x00 0xFF
+            default 0xC0
+            help
+                PATABLE[1] output power byte for logic 1 in OOK mode at 433 MHz:
+                0xC0 = +10 dBm (max), 0xC8 = +7 dBm, 0x84 = +5 dBm, 0x60 = 0 dBm.
+
+        config OPENSHOCK_CC1101_SPI_CLOCK_HZ
+            int "CC1101 SPI clock frequency (Hz)"
+            range 100000 6500000
+            default 1000000
+            help
+                SPI clock frequency for CC1101 communication (default 1 MHz for reliable
+                operation over jumper wires; max 6.5 MHz for burst/status reads).
+
+    endif
+
 endmenu
 
 menu "OpenShock keep-alive"

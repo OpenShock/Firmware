@@ -1,0 +1,10 @@
+menu "OpenShock LEDs"
+
+    config OPENSHOCK_MONO_LED_ACTIVE_LOW
+        bool "Mono status LED is active-low"
+        default n
+        help
+            Invert the mono LED PWM output for boards whose built-in status LED turns on
+            when the GPIO is driven LOW (such as the ESP32-C3 SuperMini blue LED on GPIO 8).
+
+endmenu

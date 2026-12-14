@@ -1,0 +1,33 @@
+# Wemos/LOLIN C3 Mini (v2.1.0) with TI CC1101 433.92 MHz SPI transceiver and E-Stop button.
+# Board-specific deltas only; shared config lives in sdkconfig.defaults.
+# Note: Earlier v1.0.0 LOLIN C3 Mini hardware had an antenna matching issue and may need
+# CONFIG_ESP_PHY_MAX_WIFI_TX_POWER=10.
+
+CONFIG_IDF_TARGET="esp32c3"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Native USB only (no USB-UART bridge): console on the built-in USB-Serial-JTAG, so the
+# serial console reads commands from the port the host actually sees.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# TI CC1101 configured in 433.92 MHz OOK asynchronous serial TX mode over SPI2.
+# Uses exposed non-strapping GPIOs (SCK=6 [FSPICLK], MISO=5, MOSI=4, CS=10 [FSPICS0]) rather
+# than Arduino's default SCK=2 so boot-strapping pins (GPIO 2, 8, 9) and the onboard LED (GPIO 7)
+# remain untouched. ESP32 RMT drives CC1101 GDO0 via OPENSHOCK_RF_TX_GPIO (GPIO 3).
+CONFIG_OPENSHOCK_CC1101_ENABLE=y
+CONFIG_OPENSHOCK_CC1101_SPI_SCK_GPIO=6
+CONFIG_OPENSHOCK_CC1101_SPI_MISO_GPIO=5
+CONFIG_OPENSHOCK_CC1101_SPI_MOSI_GPIO=4
+CONFIG_OPENSHOCK_CC1101_SPI_CS_GPIO=10
+CONFIG_OPENSHOCK_CC1101_FREQ_HZ=433920000
+CONFIG_OPENSHOCK_CC1101_PA_POWER=0xC0
+
+# Hardware pins (stamped into the app image by scripts/stamp_board.py):
+#   RF TX (CC1101 GDO0):  GPIO 3
+#   E-Stop button to GND: GPIO 1 (momentary by default; add OPENSHOCK_ESTOP_LATCHING=y for a latching switch)
+#   Onboard WS2812B LED:  GPIO 7 (LOLIN C3 Mini v2.1.0, GRB order)
+OPENSHOCK_RF_TX_GPIO=3
+OPENSHOCK_ESTOP_PIN=1
+OPENSHOCK_LED_WS2812B=7
+# GPIO 7 is marked chip-unsafe in Chipset.h (JTAG MTDO), bypassed here for the onboard RGB LED.
+OPENSHOCK_GPIO_BYPASS=7
