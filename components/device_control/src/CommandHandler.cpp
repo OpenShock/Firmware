@@ -293,6 +293,14 @@ SetGPIOResultCode CommandHandler::SetRfTxPin(gpio_num_t txPin)
     return SetGPIOResultCode::PinInUse;
   }
 
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+  if (txPin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_SCK_GPIO) || txPin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MISO_GPIO) || txPin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MOSI_GPIO)
+      || txPin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_CS_GPIO))
+  {
+    return SetGPIOResultCode::PinInUse;
+  }
+#endif
+
   // Held throughout so concurrent changes can't leave config and the live pin disagreeing
   ScopedLock lifecycleLock(&s_rfLifecycleMutex);
 

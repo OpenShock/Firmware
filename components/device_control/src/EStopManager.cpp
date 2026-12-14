@@ -125,6 +125,15 @@ static bool estopmgr_configurePin(gpio_num_t pin)
     return false;
   }
 
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+  if (pin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_SCK_GPIO) || pin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MISO_GPIO) || pin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MOSI_GPIO)
+      || pin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_CS_GPIO))
+  {
+    OS_LOGE(TAG, "EStop pin %hhi conflicts with CC1101 SPI pins", static_cast<int8_t>(pin));
+    return false;
+  }
+#endif
+
   // Configure the new pin
   gpio_config_t io_conf = {
     .pin_bit_mask = 1ULL << pin,
