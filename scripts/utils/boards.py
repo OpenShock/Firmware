@@ -20,7 +20,12 @@ from .paths import ROOT
 PIN_KEYS = ('OPENSHOCK_RF_TX_GPIO', 'OPENSHOCK_ESTOP_PIN', 'OPENSHOCK_LED_GPIO', 'OPENSHOCK_LED_WS2812B')
 BOOL_KEYS = ('OPENSHOCK_LED_SWAP_RG_CHANNELS', 'OPENSHOCK_ESTOP_LATCHING')
 LIST_KEYS = ('OPENSHOCK_GPIO_BYPASS',)
-KNOWN_KEYS = PIN_KEYS + BOOL_KEYS + LIST_KEYS
+# The Ethernet PHY: OPENSHOCK_ETHERNET_LAN8720=y selects it, and the rest only mean something then.
+ETH_SELECT_KEY = 'OPENSHOCK_ETHERNET_LAN8720'
+ETH_PIN_KEYS = ('OPENSHOCK_ETH_PHY_POWER_GPIO', 'OPENSHOCK_ETH_MDC_GPIO', 'OPENSHOCK_ETH_MDIO_GPIO')
+ETH_ADDR_KEY = 'OPENSHOCK_ETH_PHY_ADDR'
+ETH_KEYS = (ETH_SELECT_KEY, ETH_ADDR_KEY) + ETH_PIN_KEYS
+KNOWN_KEYS = PIN_KEYS + BOOL_KEYS + LIST_KEYS + ETH_KEYS
 
 NO_PIN = -1
 MAX_GPIO = 127
@@ -32,6 +37,11 @@ NAME_MAX_LEN = DESC_BOARD_LEN - 1
 # Descriptor flag bits (BoardDescriptor.h: OPENSHOCK_BOARD_FLAG_*).
 FLAG_LED_SWAP_RG = 1 << 0
 FLAG_ESTOP_LATCHING = 1 << 1
+
+# Descriptor Ethernet PHY types (BoardDescriptor.h: OPENSHOCK_BOARD_ETH_PHY_*).
+ETH_PHY_NONE = 0
+ETH_PHY_LAN8720 = 1
+MAX_ETH_PHY_ADDR = 31
 
 
 @dataclass(frozen=True)
@@ -46,6 +56,11 @@ class BoardSpec:
     led_swap_rg: bool = False
     estop_latching: bool = False
     gpio_bypass: tuple[int, ...] = ()
+    eth_phy: int = ETH_PHY_NONE
+    eth_phy_addr: int = NO_PIN  # -1 auto-detects
+    eth_power_gpio: int = NO_PIN
+    eth_mdc_gpio: int = NO_PIN
+    eth_mdio_gpio: int = NO_PIN
 
     @property
     def flags(self) -> int:
@@ -143,6 +158,9 @@ def read_board_fragment(fragment: Path) -> BoardSpec:
     values: dict[str, Any] = {key: NO_PIN for key in PIN_KEYS}
     values.update({key: False for key in BOOL_KEYS})
     values.update({key: () for key in LIST_KEYS})
+    values[ETH_SELECT_KEY] = False
+    values.update({key: NO_PIN for key in (ETH_ADDR_KEY, *ETH_PIN_KEYS)})
+    eth_set: list[str] = []
 
     for lineno, raw in enumerate(fragment.read_text(encoding='utf-8').splitlines(), 1):
         line = raw.strip()
@@ -157,12 +175,30 @@ def read_board_fragment(fragment: Path) -> BoardSpec:
                 f'error: {fragment}:{lineno}: unknown board setting {key!r}\n  known: {", ".join(KNOWN_KEYS)}'
             )
 
-        if key in BOOL_KEYS:
+        if key in BOOL_KEYS or key == ETH_SELECT_KEY:
             values[key] = _parse_bool(fragment, lineno, key, value)
+        elif key == ETH_ADDR_KEY:
+            values[key] = _parse_pin(fragment, lineno, key, value)
+            if values[key] > MAX_ETH_PHY_ADDR:
+                raise SystemExit(
+                    f'error: {fragment}:{lineno}: {key} must be -1 (auto) or 0-{MAX_ETH_PHY_ADDR}, got {values[key]}'
+                )
+            eth_set.append(key)
+        elif key in ETH_PIN_KEYS:
+            values[key] = _parse_pin(fragment, lineno, key, value)
+            eth_set.append(key)
         elif key in LIST_KEYS:
             values[key] = _parse_pin_list(fragment, lineno, key, value)
         else:
             values[key] = _parse_pin(fragment, lineno, key, value)
+
+    ethernet = values[ETH_SELECT_KEY]
+    if not ethernet and eth_set:
+        raise SystemExit(f'error: {fragment}: {", ".join(eth_set)} set without {ETH_SELECT_KEY}=y')
+    if ethernet:
+        missing = [key for key in ('OPENSHOCK_ETH_MDC_GPIO', 'OPENSHOCK_ETH_MDIO_GPIO') if values[key] == NO_PIN]
+        if missing:
+            raise SystemExit(f'error: {fragment}: {ETH_SELECT_KEY}=y needs {", ".join(missing)}')
 
     name = _check_name(fragment)
     target = read_target(fragment)
@@ -177,6 +213,11 @@ def read_board_fragment(fragment: Path) -> BoardSpec:
         led_swap_rg=values['OPENSHOCK_LED_SWAP_RG_CHANNELS'],
         estop_latching=values['OPENSHOCK_ESTOP_LATCHING'],
         gpio_bypass=values['OPENSHOCK_GPIO_BYPASS'],
+        eth_phy=ETH_PHY_LAN8720 if ethernet else ETH_PHY_NONE,
+        eth_phy_addr=values[ETH_ADDR_KEY],
+        eth_power_gpio=values['OPENSHOCK_ETH_PHY_POWER_GPIO'],
+        eth_mdc_gpio=values['OPENSHOCK_ETH_MDC_GPIO'],
+        eth_mdio_gpio=values['OPENSHOCK_ETH_MDIO_GPIO'],
     )
 
 

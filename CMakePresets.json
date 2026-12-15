@@ -26,6 +26,14 @@
       }
     },
     {
+      "name": "EST-PoE-32",
+      "displayName": "EST-PoE-32",
+      "inherits": "default",
+      "cacheVariables": {
+        "OPENSHOCK_BOARD": "EST-PoE-32"
+      }
+    },
+    {
       "name": "NodeMCU-32S",
       "displayName": "NodeMCU-32S",
       "generator": "Ninja",
@@ -138,6 +146,10 @@
     {
       "name": "DFRobot-Firebeetle2-ESP32E",
       "configurePreset": "DFRobot-Firebeetle2-ESP32E"
+    },
+    {
+      "name": "EST-PoE-32",
+      "configurePreset": "EST-PoE-32"
     },
     {
       "name": "NodeMCU-32S",
