@@ -1,7 +1,7 @@
 #pragma once
 
 // Shared helpers for the config host tests. The suite runs the config framework (components/config) together with
-// every module's section (device_control's rf and estop, core's wifi, backend and otaUpdate, captive_portal's
+// every module's section (device_control's rf and estop, core's wifi, backend, otaUpdate and lan, captive_portal's
 // captivePortal, serial_console's serialInput), so it checks the store as the firmware assembles it: over ESP-IDF's
 // real NVS on the linux flash emulation.
 #include "config/Nvs.h"
@@ -10,6 +10,7 @@
 #include "BackendConfig.h"
 #include "captiveportal/CaptivePortalConfig.h"
 #include "estop/EStopConfig.h"
+#include "LanConfig.h"
 #include "OtaUpdateConfig.h"
 #include "radio/RFConfig.h"
 #include "serial_console/SerialInputConfig.h"
@@ -34,7 +35,8 @@ namespace ConfigTest {
       inline constexpr const char* kPortal  = "portal";
       inline constexpr const char* kSerial  = "serial";
       inline constexpr const char* kOta     = "ota";
-      inline constexpr const char* kAll[]   = {kBackend, kWifi, kWifiCfg, kRf, kEstop, kPortal, kSerial, kOta};
+      inline constexpr const char* kLan     = "lan";
+      inline constexpr const char* kAll[]   = {kBackend, kWifi, kWifiCfg, kRf, kEstop, kPortal, kSerial, kOta, kLan};
     }  // namespace Ns
     namespace Backend {
       inline constexpr const char* kDomain = "domain";
@@ -56,6 +58,10 @@ namespace ConfigTest {
     namespace Ota {
       inline constexpr const char* kUpdateId = "update_id";
     }
+    namespace Lan {
+      inline constexpr const char* kKeyEnabled = "key_enabled";
+      inline constexpr const char* kApiKey     = "api_key";
+    }  // namespace Lan
   }  // namespace Keys
 
   // Every section's value at once: what a hub's whole config is. Default-constructed, every member holds its defaults.
@@ -67,6 +73,7 @@ namespace ConfigTest {
     OpenShock::Config::SerialInputConfig serialInput;
     OpenShock::Config::OtaUpdateConfig otaUpdate;
     OpenShock::Config::EStopConfig estop;
+    OpenShock::Config::LanConfig lan;
 
     // Every section's keys
     bool SaveNvs(const char* partition) const;
@@ -98,7 +105,7 @@ namespace ConfigTest {
   Full Snapshot();
 
   // TEST_ASSERTs that every field of every section matches. When withSensitiveData
-  // is false, passwords and the backend auth token are expected to be empty.
+  // is false, passwords, the backend auth token and the LAN API key are expected to be empty.
   void AssertConfigEqual(const Full& expected, const Full& actual, bool withSensitiveData = true);
   void AssertCredentialsEqual(const OpenShock::Config::WiFiCredentials& expected, const OpenShock::Config::WiFiCredentials& actual, bool withSensitiveData = true);
 }  // namespace ConfigTest
