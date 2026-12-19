@@ -440,6 +440,11 @@ static void wifiEventHandler(void* /*arg*/, esp_event_base_t /*base*/, int32_t i
 static void ipEventHandler(void* /*arg*/, esp_event_base_t /*base*/, int32_t id, void* data)
 {
   switch (id) {
+    case IP_EVENT_STA_LOST_IP:
+      // DHCP loss need not break association. Retire IP clients without starting
+      // another association attempt while the station is still connected.
+      postWiFiState(OPENSHOCK_WIFI_STATE_DISCONNECTED, kPostWaitFromEventLoop);
+      break;
     case IP_EVENT_STA_GOT_IP:
       evWiFiGotIP(*static_cast<const ip_event_got_ip_t*>(data));
       break;
