@@ -17,7 +17,7 @@ static constexpr const char* kKeyKeyEnabled = "key_enabled";
 static constexpr const char* kKeyApiKey     = "api_key";
 
 static constexpr const char* kNamespaces[] = {kNamespace};
-static Section<LanConfig> s_section({.name = "lan", .order = 7, .namespaces = kNamespaces});
+static Section<LanConfig> s_section({.name = "lan", .order = 8, .namespaces = kNamespaces});
 
 LanConfig::LanConfig()
   : apiKeyEnabled(false)
@@ -43,7 +43,7 @@ bool LanConfig::FromJSON(JSON::JsonView json)
 
   apiKey = json["apiKey"].tryGetStr().value_or(std::string());
 
-  return true;
+  return !apiKeyEnabled || !apiKey.empty();
 }
 
 void LanConfig::ToJSON(json_gen_str_t* gen, const char* name, bool withSensitiveData) const
@@ -63,7 +63,7 @@ bool LanConfig::LoadNvs(const char* partition)
   if (!handle) {
     return false;
   }
-  return Nvs::Load(*handle, kKeyKeyEnabled, apiKeyEnabled, false) && Nvs::Load(*handle, kKeyApiKey, apiKey, "");
+  return Nvs::Load(*handle, kKeyKeyEnabled, apiKeyEnabled, false) && Nvs::Load(*handle, kKeyApiKey, apiKey, "") && (!apiKeyEnabled || !apiKey.empty());
 }
 
 bool LanConfig::SaveNvs(const char* partition, const LanConfig* previous) const
@@ -82,5 +82,5 @@ LanConfig OpenShock::Config::GetLanConfig()
 
 bool OpenShock::Config::SetLanConfig(const LanConfig& config)
 {
-  return s_section.Set(config);
+  return (!config.apiKeyEnabled || !config.apiKey.empty()) && s_section.Set(config);
 }

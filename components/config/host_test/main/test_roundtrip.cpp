@@ -64,6 +64,13 @@ TEST_CASE("Values set through the Config API survive a reload", "[config][roundt
   }
 }
 
+TEST_CASE("An enabled LAN key cannot be empty", "[config][roundtrip]")
+{
+  InitDefault();
+  TEST_ASSERT_FALSE(Config::SetLanConfig(Config::LanConfig(true, "")));
+  TEST_ASSERT_FALSE(Config::GetLanConfig().apiKeyEnabled);
+}
+
 TEST_CASE("Whole-section setters round trip through the store", "[config][roundtrip]")
 {
   const Full sample = MakeSampleConfig();
