@@ -275,21 +275,10 @@ static bool otaum_flash_app_partition(OpenShock::HTTP::Client& client, const esp
     return false;
   }
 
-  if (!otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::MarkingApplicationBootable, 0.0f)) {
-    return false;
-  }
-
-  // Set app partition bootable.
-  if (esp_ota_set_boot_partition(partition) != ESP_OK) {
-    OS_LOGE(TAG, "Failed to set app partition bootable");
-    _sendFailureMessage("Failed to set app partition bootable");
-    return false;
-  }
-
   return true;
 }
 
-static bool otaum_flash_www_partition(OpenShock::HTTP::Client& client, const esp_partition_t* partition, const char* remoteUrl, const uint8_t (&remoteHash)[32], OpenShock::GzipInflater& inflater)
+static bool otaum_flash_www_partition(OpenShock::HTTP::Client& client, const esp_partition_t* partition, const char* remoteUrl, const uint8_t (&remoteHash)[32])
 {
   OS_LOGD(TAG, "Flashing www partition");
 
@@ -317,16 +306,7 @@ static bool otaum_flash_www_partition(OpenShock::HTTP::Client& client, const esp
     return true;
   };
 
-  bool flashed = OpenShock::FlashPartitionFromUrl(client, partition, remoteUrl, remoteHash, onProgress, matchesPartition);
-
-  // The gzip decoder is held through this download but not used by it, and its memory may be what the download was
-  // short of: give it back and try once more, the app image then comes uncompressed. A wrong image would only be
-  // refused again.
-  if (!flashed && !formatMismatch && inflater.valid()) {
-    OS_LOGW(TAG, "Failed to flash www partition, retrying without the gzip decoder held");
-    inflater.release();
-    flashed = OpenShock::FlashPartitionFromUrl(client, partition, remoteUrl, remoteHash, onProgress, matchesPartition);
-  }
+  const bool flashed = OpenShock::FlashPartitionFromUrl(client, partition, remoteUrl, remoteHash, onProgress, matchesPartition);
 
   if (!flashed) {
     OS_LOGE(TAG, "Failed to flash www partition");
@@ -427,14 +407,13 @@ static void otaum_updatetask(void* arg)
     checkRequested  = false;
 
     if (config.requireManualApproval) {
-      OS_LOGD(TAG, "Manual approval required, skipping update check");
+      OS_LOGD(TAG, "OTA checks and installations paused by user");
       updateRequested = false;  // Otherwise it re-triggers this branch every minute
-      // TODO: IMPLEMENT
       continue;
     }
 
     // Reuse a single connection for this update's sequential CDN requests
-    // (version -> release -> www image -> app binary).
+    // (version -> release -> app binary -> www image).
     OpenShock::HTTP::Client client;
 
     OpenShock::SemVer version;
@@ -555,22 +534,27 @@ static void otaum_updatetask(void* arg)
     // memory already held rather than found missing mid-download. Kept only if enough is left for TLS.
     OpenShock::GzipInflater inflater;  // a never-valid stub without CONFIG_OPENSHOCK_OTA_GZIP
 
-    // Flash the app and www partitions. An unchanged www image (the same hash) is not written again.
-    std::array<uint8_t, 32> currentWwwHash {};
-    const bool wwwCurrent = Www::ImageSha256(wwwPartition, currentWwwHash) && memcmp(currentWwwHash.data(), release.wwwBinaryHash, 32) == 0;
-    if (wwwCurrent) {
-      OS_LOGI(TAG, "The www image is already current, not flashing it");
-    } else if (!otaum_flash_www_partition(client, wwwPartition, release.wwwBinaryUrl.c_str(), release.wwwBinaryHash, inflater)) {
-      continue;
-    }
+    // Validate the inactive app before touching the only copy of the portal.
     if (!otaum_flash_app_partition(client, appPartition, release.appBinaryUrl, release.appBinaryHash, inflater)) {
       continue;
     }
+    std::array<uint8_t, 32> currentWwwHash {};
+    const bool wwwCurrent = Www::ImageSha256(wwwPartition, currentWwwHash) && memcmp(currentWwwHash.data(), release.wwwBinaryHash, 32) == 0;
+    if (!wwwCurrent && !otaum_flash_www_partition(client, wwwPartition, release.wwwBinaryUrl.c_str(), release.wwwBinaryHash)) {
+      continue;
+    }
 
-    // Set OTA boot type in config.
+    if (!otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::MarkingApplicationBootable, 0.0f)) {
+      continue;
+    }
+    // A failed settings write must never leave a new app selected for the next restart.
     if (!Config::SetOtaUpdateStep(OpenShock::OtaUpdateStep::Updated)) {
-      OS_LOGE(TAG, "Failed to set OTA update step");
       _sendFailureMessage("Failed to set OTA update step");
+      continue;
+    }
+    if (esp_ota_set_boot_partition(appPartition) != ESP_OK) {
+      Config::CompareExchangeOtaUpdateStep(OtaUpdateStep::Updated, OtaUpdateStep::None);
+      _sendFailureMessage("Failed to set app partition bootable");
       continue;
     }
     resetStepOnFailure.succeeded = true;
@@ -673,7 +657,7 @@ bool OtaUpdateManager::Init()
 
   if (updateStep == OtaUpdateStep::Updated) {
     if (!Config::SetOtaUpdateStep(OtaUpdateStep::Validating)) {
-      OS_PANIC(TAG, "Failed to set OTA update step in critical section");  // TODO: THIS IS A CRITICAL SECTION, WHAT DO WE DO?
+      OS_LOGE(TAG, "Could not record validation, continuing with ESP image state");
     }
   }
 
@@ -867,6 +851,9 @@ bool OtaUpdateManager::TryStartFirmwareUpdate(const OpenShock::SemVer& version)
     return false;
   }
 
+  const auto config = Config::GetOtaUpdateConfig();
+  if (!config.isEnabled || config.requireManualApproval || !config.allowBackendManagement) return false;
+
   OS_LOGD(TAG, "Requesting firmware version " SEMVER_FMT, SEMVER_ARG(version));
 
   return otaum_try_queue_update_request(version);
@@ -874,7 +861,8 @@ bool OtaUpdateManager::TryStartFirmwareUpdate(const OpenShock::SemVer& version)
 
 bool OtaUpdateManager::RequestUpdateCheck()
 {
-  return otaum_try_notify_task(OTA_TASK_EVENT_CHECK_REQUESTED);
+  const auto config = Config::GetOtaUpdateConfig();
+  return config.isEnabled && !config.requireManualApproval && otaum_try_notify_task(OTA_TASK_EVENT_CHECK_REQUESTED);
 }
 
 FirmwareBootType OtaUpdateManager::GetFirmwareBootType()
@@ -903,8 +891,7 @@ void OtaUpdateManager::InvalidateAndRollback()
 {
   // Set OTA boot type in config.
   if (!Config::SetOtaUpdateStep(OpenShock::OtaUpdateStep::RollingBack)) {
-    OS_PANIC(TAG, "Failed to set OTA firmware boot type in critical section");  // TODO: THIS IS A CRITICAL SECTION, WHAT DO WE DO?
-    return;
+    OS_LOGE(TAG, "Could not record rollback, proceeding with rollback");
   }
 
   switch (esp_ota_mark_app_invalid_rollback_and_reboot()) {
@@ -930,12 +917,12 @@ void OtaUpdateManager::InvalidateAndRollback()
 void OtaUpdateManager::ValidateApp()
 {
   if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) {
-    OS_PANIC(TAG, "Unable to mark app as valid, WTF?");  // TODO: Wtf do we do here?
+    OS_PANIC(TAG, "Failed to validate the pending OTA image");
   }
 
   // Set OTA boot type in config.
   if (!Config::SetOtaUpdateStep(OpenShock::OtaUpdateStep::Validated)) {
-    OS_PANIC(TAG, "Failed to set OTA firmware boot type in critical section");  // TODO: THIS IS A CRITICAL SECTION, WHAT DO WE DO?
+    OS_LOGE(TAG, "App validated but could not persist the update step");
   }
 
   _otaImageState = ESP_OTA_IMG_VALID;

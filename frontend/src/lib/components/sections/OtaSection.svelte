@@ -133,11 +133,16 @@
   <SettingSwitch
     id="ota-manual-approval"
     class="rounded-lg border p-3"
-    label="Require Manual Approval"
-    description="Prompt before installing updates."
+    label="Pause Updates"
+    description="Block all checks and installations, including gateway requests. Turn this off to resume automatic updates."
     checked={otaConfig?.requireManualApproval ?? false}
     onchange={otaConfig ? setOtaRequireManualApproval : undefined}
   />
 
-  <Button onclick={checkForUpdates} disabled={!otaConfig || saving}>Check for Updates</Button>
+  <Button
+    onclick={checkForUpdates}
+    disabled={!otaConfig?.isEnabled || otaConfig.requireManualApproval || saving}
+  >
+    Check for Updates
+  </Button>
 </div>
