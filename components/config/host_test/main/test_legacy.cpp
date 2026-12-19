@@ -68,6 +68,25 @@ namespace {
                                     R"("estop":{"enabled":true,"gpioPin":13}})";
 }  // namespace
 
+TEST_CASE("A legacy config above 512 bytes remains editable across reboots", "[config][legacy]")
+{
+  auto sample = MakeSampleConfig();
+  for (uint8_t id = 8; id <= 12; ++id) {
+    sample.wifi.credentialsList.emplace_back(id, "Test-" + std::to_string(id), std::string(63, 'p'), WIFI_AUTH_WPA2_PSK);
+  }
+  const auto bytes = Serialize(sample);
+  TEST_ASSERT_TRUE(bytes.size() > 512);
+  TEST_ASSERT_TRUE(InitFromLegacy(bytes));
+  TEST_ASSERT_TRUE(Config::SetWiFiHostname("after-migration"));
+  const auto saved = Snapshot();
+  TEST_ASSERT_EQUAL_STRING("after-migration", saved.wifi.hostname.c_str());
+  TEST_ASSERT_EQUAL(sample.wifi.credentialsList.size(), saved.wifi.credentialsList.size());
+  HostLfs::files().clear();
+  Reload();
+  Reload();
+  AssertConfigEqual(saved, Snapshot());
+}
+
 TEST_CASE("Config stored by develop (Arduino) firmware is imported unchanged", "[config][legacy]")
 {
   TEST_ASSERT_TRUE_MESSAGE(InitFromLegacy(Legacy::kDevelopConfig, sizeof(Legacy::kDevelopConfig)), "Init fell back to defaults");
@@ -235,7 +254,7 @@ TEST_CASE("The 1.x CDN domain in an imported file moves to the repository server
 {
   namespace Fbs = Serialization::Configuration;
   flatbuffers::FlatBufferBuilder builder;
-  auto ota  = Fbs::CreateOtaUpdateConfigDirect(builder, true, "firmware.openshock.org");
+  auto ota  = Fbs::CreateOtaUpdateConfigDirect(builder, true, "fw.openshock.org");
   auto root = Fbs::CreateHubConfig(builder, 0, 0, 0, 0, 0, ota);
   Fbs::FinishHubConfigBuffer(builder, root);
   TEST_ASSERT_TRUE(InitFromLegacy(builder.GetBufferPointer(), builder.GetSize()));

@@ -17,8 +17,10 @@ using namespace OpenShock;
 namespace ConfigTest {
   bool Full::SaveNvs(const char* partition) const
   {
-    if (!rf.SaveNvs(partition, nullptr) || !wifi.SaveNvs(partition, nullptr) || !captivePortal.SaveNvs(partition, nullptr) || !backend.SaveNvs(partition, nullptr) || !serialInput.SaveNvs(partition, nullptr) || !otaUpdate.SaveNvs(partition, nullptr)
-        || !estop.SaveNvs(partition, nullptr))
+    if (
+      !rf.SaveNvs(partition, nullptr) || !wifi.SaveNvs(partition, nullptr) || !captivePortal.SaveNvs(partition, nullptr) || !backend.SaveNvs(partition, nullptr) || !serialInput.SaveNvs(partition, nullptr) || !otaUpdate.SaveNvs(partition, nullptr)
+      || !estop.SaveNvs(partition, nullptr)
+    )
     {
       return false;
     }
@@ -131,6 +133,8 @@ namespace ConfigTest {
       return false;
     }
     // Imported when what the hub runs with is what the file held (as this firmware decodes it)
+    // Deserialize decodes the wire values before the section normalizes the legacy CDN.
+    expected.otaUpdate.Normalize();
     return expected.ToJSON() == Snapshot().ToJSON();
   }
 

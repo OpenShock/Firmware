@@ -99,8 +99,10 @@ bool OtaUpdateConfig::FromJSON(JSON::JsonView json)
   }
 
   // Every boolean is strict (Parse::JsonBool); the numbers and strings take their default for a value of the wrong type
-  if (!Parse::JsonBool(isEnabled, json, "isEnabled", true, TAG) || !Parse::JsonBool(checkOnStartup, json, "checkOnStartup", false, TAG) || !Parse::JsonBool(checkPeriodically, json, "checkPeriodically", false, TAG)
-      || !Parse::JsonBool(allowBackendManagement, json, "allowBackendManagement", true, TAG) || !Parse::JsonBool(requireManualApproval, json, "requireManualApproval", false, TAG))
+  if (
+    !Parse::JsonBool(isEnabled, json, "isEnabled", true, TAG) || !Parse::JsonBool(checkOnStartup, json, "checkOnStartup", false, TAG) || !Parse::JsonBool(checkPeriodically, json, "checkPeriodically", false, TAG)
+    || !Parse::JsonBool(allowBackendManagement, json, "allowBackendManagement", true, TAG) || !Parse::JsonBool(requireManualApproval, json, "requireManualApproval", false, TAG)
+  )
   {
     return false;
   }
@@ -137,7 +139,7 @@ void OtaUpdateConfig::Normalize()
     checkInterval = kDefaultCheckInterval;
   }
   // Rewritten on every load rather than once: it needs no migration state, and a hub that restores an old config still lands here
-  if (cdnDomain == kLegacyCdnDomain) {
+  if (cdnDomain == kLegacyCdnDomain || cdnDomain == "fw.openshock.org") {
     OS_LOGI(TAG, "Moving OTA updates from the 1.x CDN to %s", CONFIG_OPENSHOCK_FW_CDN_DOMAIN);
     cdnDomain = CONFIG_OPENSHOCK_FW_CDN_DOMAIN;
   }

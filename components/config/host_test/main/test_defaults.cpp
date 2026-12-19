@@ -151,6 +151,14 @@ TEST_CASE("The 1.x CDN domain already in NVS moves to the repository server; a c
 
   {
     auto ota = Open(Keys::Ns::kOta);
+    TEST_ASSERT_TRUE(ota.SetStr("domain", "fw.openshock.org"));
+    TEST_ASSERT_TRUE(ota.Commit());
+  }
+  Reload();
+  TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_CDN_DOMAIN, Snapshot().otaUpdate.cdnDomain.c_str());
+
+  {
+    auto ota = Open(Keys::Ns::kOta);
     TEST_ASSERT_TRUE(ota.SetStr("domain", "fw.example.org"));
     TEST_ASSERT_TRUE(ota.Commit());
   }
