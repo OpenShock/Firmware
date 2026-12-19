@@ -44,7 +44,10 @@ MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin, uint8_t brightness)
     .deconfigure     = false,
   };
 
-  ledc_timer_config(&ledc_config);  // TODO: Error handling
+  if (ledc_timer_config(&ledc_config) != ESP_OK) {
+    OS_LOGE(TAG, "LED setup failed on GPIO %d", gpioPin);
+    return;
+  }
 
   ledc_channel_config_t ledc_channel = {
     .gpio_num    = gpioPin,
@@ -59,7 +62,10 @@ MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin, uint8_t brightness)
     .deconfigure = false,
   };
 
-  ledc_channel_config(&ledc_channel);  // TODO: Error handling
+  if (ledc_channel_config(&ledc_channel) != ESP_OK) {
+    OS_LOGE(TAG, "LED setup failed on GPIO %d", gpioPin);
+    return;
+  }
 
   // FreeRTOS keeps 15 characters of a task name: short enough that a two-digit pin isn't cut off
   char name[configMAX_TASK_NAME_LEN];
@@ -76,6 +82,7 @@ MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin, uint8_t brightness)
 MonoLedDriver::~MonoLedDriver()
 {
   // Before the LEDC channel goes away
+  if (!IsValid()) return;
   stopTask();
 
   ledc_stop(OS_LEDC_SPEED, OS_LEDC_CHANNEL, 0);       // TODO: Error handling

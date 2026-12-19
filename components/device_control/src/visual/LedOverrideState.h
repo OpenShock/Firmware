@@ -29,7 +29,13 @@ namespace OpenShock::VisualStateManager {
     /// @brief Starts or refreshes the display override. Returns another client's override it replaced.
     std::optional<LedOverrideEnded> SetDisplay(uint8_t owner, uint16_t seq, const LedDisplayContent& content, uint16_t timeoutMs, int64_t nowUs) { return set(m_display, m_displayContent, LedOverrideLayer::Display, owner, seq, content, timeoutMs, nowUs); }
     /// @brief Starts or refreshes the draft. Returns another client's draft it replaced.
-    std::optional<LedOverrideEnded> SetDraft(uint8_t owner, uint16_t seq, const LedDraftBrightness& draft, uint16_t timeoutMs, int64_t nowUs) { return set(m_draft, m_draftContent, LedOverrideLayer::Draft, owner, seq, draft, timeoutMs, nowUs); }
+    std::optional<LedOverrideEnded> SetDraft(uint8_t owner, uint16_t seq, const LedDraftBrightness& draft, uint16_t timeoutMs, int64_t nowUs)
+    {
+      ++m_draftRevision;
+      return set(m_draft, m_draftContent, LedOverrideLayer::Draft, owner, seq, draft, timeoutMs, nowUs);
+    }
+
+    [[nodiscard]] uint32_t DraftRevision() const { return m_draftRevision; }
 
     [[nodiscard]] bool IsHeldBy(LedOverrideLayer layer, uint8_t owner) const
     {
@@ -114,6 +120,7 @@ namespace OpenShock::VisualStateManager {
     Slot& slot(LedOverrideLayer layer) { return layer == LedOverrideLayer::Display ? m_display : m_draft; }
     const Slot& slot(LedOverrideLayer layer) const { return layer == LedOverrideLayer::Display ? m_display : m_draft; }
 
+    uint32_t m_draftRevision = 0;
     Slot m_display;
     Slot m_draft;
     std::optional<LedDisplayContent> m_displayContent;

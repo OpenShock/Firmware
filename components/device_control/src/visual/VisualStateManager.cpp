@@ -311,7 +311,7 @@ static esp_timer_handle_t s_overrideTimer = nullptr;                 // Fires at
 static uint16_t effectiveBrightness(LedType type, LedSignal signal)
 {
   const auto& draft = s_overrides.Draft();
-  if (draft.has_value()) {
+  if (draft.has_value() && !isCriticalPattern(patternForFlags(s_stateFlags.load()))) {
     const auto& pair = type == LedType::Mono ? draft->mono : draft->rgb;
     if (pair.has_value()) {
       return signal == LedSignal::Critical ? pair->critical : pair->normal;
@@ -406,6 +406,11 @@ static void applyColorPreview(const VisualStateManager::LedDisplayContent& previ
 // Caller holds s_applyMutex
 static void applyCurrentLocked()
 {
+  const auto flags = s_stateFlags.load();
+  if (isCriticalPattern(patternForFlags(flags))) {
+    applyVisualState(flags);
+    return;
+  }
   if (s_ledTestActive.load()) {
     return;  // Re-applied from the live flags when the test finishes
   }
@@ -420,7 +425,7 @@ static void applyCurrentLocked()
     return;
   }
 
-  applyVisualState(s_stateFlags.load());
+  applyVisualState(flags);
 }
 
 // Caller holds s_applyMutex
@@ -436,9 +441,10 @@ static VisualStateManager::LedStatus statusLocked()
   };
 
   const auto& display = s_overrides.Display();
-  if (s_ledTestActive.load()) {
+  const bool critical = isCriticalPattern(status.pattern);
+  if (!critical && s_ledTestActive.load()) {
     status.showing = LedShowing::Test;
-  } else if (display.has_value()) {
+  } else if (!critical && display.has_value()) {
     status.showing = display->isColor ? LedShowing::Color : LedShowing::Pattern;
     if (!display->isColor) {
       status.pattern = display->pattern;
@@ -774,7 +780,7 @@ bool VisualStateManager::SetLedBrightness(LedType type, LedSignal signal, uint16
     if (brightness == value) {
       return false;
     }
-    brightness = value;  // The section caps it (LedConfig::Normalize)
+    brightness = value;
     return true;
   });
 }
@@ -881,11 +887,13 @@ void VisualStateManager::StopLedOverride(uint8_t owner, uint16_t seq, LedOverrid
 
 void VisualStateManager::CommitLedDraft(uint8_t owner, uint16_t seq)
 {
+  uint32_t revision = 0;
   std::optional<LedDraftBrightness> draft;
   {
     OpenShock::ScopedLock lock__(&s_applyMutex);
     if (s_overrides.IsHeldBy(LedOverrideLayer::Draft, owner)) {
-      draft = s_overrides.Draft();
+      revision = s_overrides.DraftRevision();
+      draft    = s_overrides.Draft();
     }
   }
   if (!draft.has_value()) {
@@ -902,7 +910,7 @@ void VisualStateManager::CommitLedDraft(uint8_t owner, uint16_t seq)
         uint16_t value  = signal == LedSignal::Critical ? pair->critical : pair->normal;
         uint16_t& field = led.Brightness(type, signal);
         if (field != value) {
-          field   = value;  // The section caps it (LedConfig::Normalize)
+          field   = value;
           changed = true;
         }
       }
@@ -916,9 +924,9 @@ void VisualStateManager::CommitLedDraft(uint8_t owner, uint16_t seq)
     return;
   }
 
-  // Ends whatever draft the owner holds by now: anything it sent while saving starts a new one with its next message
+  // A newer draft from the same owner must survive completion of this write.
   updateLeds([&](PendingNotices& notices) {
-    if (s_overrides.IsHeldBy(LedOverrideLayer::Draft, owner)) {
+    if (s_overrides.IsHeldBy(LedOverrideLayer::Draft, owner) && revision == s_overrides.DraftRevision()) {
       notices.ended(s_overrides.End(LedOverrideLayer::Draft, LedOverrideEnd::Committed, seq));
     }
   });
@@ -969,7 +977,7 @@ void VisualStateManager::SetScanningStarted()
 
 void VisualStateManager::RunLedTest()
 {
-  // Take over the LEDs; state events keep updating s_stateFlags but don't touch the LEDs until the test ends.
+  // Take over the LEDs; critical state events still preempt the test.
   // Under s_applyMutex so an update already in flight finishes before the test starts. Overrides end, and new ones are
   // turned down until the test is done.
   bool alreadyRunning = false;
@@ -989,61 +997,68 @@ void VisualStateManager::RunLedTest()
 
   OS_LOGI(TAG, "=== LED Test Started ===");
 
+  // Never hold the apply mutex while sleeping. A real critical state owns the
+  // drivers even if it arrives halfway through a diagnostic sweep.
+  auto testStep = [](auto write) {
+    OpenShock::ScopedLock lock__(&s_applyMutex);
+    if (!isCriticalPattern(patternForFlags(s_stateFlags.load()))) write();
+  };
+
   // --- Phase 1: Mono LED brightness sweep (tests LEDC PWM) ---
   if (s_monoLedDriver != nullptr) {
     OS_LOGI(TAG, "  [Mono] Brightness sweep up");
-    s_monoLedDriver->ClearPattern();
+    testStep([&] { s_monoLedDriver->ClearPattern(); });
 
     static const MonoLedDriver::State solidOn[] = {
       {true, 100'000}
     };
     for (uint16_t b = 0; b <= 255; b += 5) {
-      s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b));
-      s_monoLedDriver->SetPattern(solidOn);
+      testStep([&] { s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b)); });
+      testStep([&] { s_monoLedDriver->SetPattern(solidOn); });
       vTaskDelay(pdMS_TO_TICKS(20));
     }
 
     OS_LOGI(TAG, "  [Mono] Brightness sweep down");
     for (int16_t b = 255; b >= 0; b -= 5) {
-      s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b));
-      s_monoLedDriver->SetPattern(solidOn);
+      testStep([&] { s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b)); });
+      testStep([&] { s_monoLedDriver->SetPattern(solidOn); });
       vTaskDelay(pdMS_TO_TICKS(20));
     }
 
-    s_monoLedDriver->ClearPattern();
+    testStep([&] { s_monoLedDriver->ClearPattern(); });
     vTaskDelay(pdMS_TO_TICKS(500));
   }
 
   // --- Phase 2: RGB LED color test ---
   if (s_rgbLedDriver != nullptr) {
-    s_rgbLedDriver->SetBrightness(255);
+    testStep([&] { s_rgbLedDriver->SetBrightness(255); });
 
     OS_LOGI(TAG, "  [RGB] Red");
     static const RgbLedDriver::RGBState red[] = {
       {255, 0, 0, 100'000}
     };
-    s_rgbLedDriver->SetPattern(red);
+    testStep([&] { s_rgbLedDriver->SetPattern(red); });
     vTaskDelay(pdMS_TO_TICKS(1500));
 
     OS_LOGI(TAG, "  [RGB] Green");
     static const RgbLedDriver::RGBState green[] = {
       {0, 255, 0, 100'000}
     };
-    s_rgbLedDriver->SetPattern(green);
+    testStep([&] { s_rgbLedDriver->SetPattern(green); });
     vTaskDelay(pdMS_TO_TICKS(1500));
 
     OS_LOGI(TAG, "  [RGB] Blue");
     static const RgbLedDriver::RGBState blue[] = {
       {0, 0, 255, 100'000}
     };
-    s_rgbLedDriver->SetPattern(blue);
+    testStep([&] { s_rgbLedDriver->SetPattern(blue); });
     vTaskDelay(pdMS_TO_TICKS(1500));
 
     OS_LOGI(TAG, "  [RGB] White");
     static const RgbLedDriver::RGBState white[] = {
       {255, 255, 255, 100'000}
     };
-    s_rgbLedDriver->SetPattern(white);
+    testStep([&] { s_rgbLedDriver->SetPattern(white); });
     vTaskDelay(pdMS_TO_TICKS(1500));
 
     OS_LOGI(TAG, "  [RGB] Color cycle");
@@ -1057,7 +1072,7 @@ void VisualStateManager::RunLedTest()
       {128,   0, 255, 500},
       {255,   0, 255, 500},
     };
-    s_rgbLedDriver->SetPattern(cycle);
+    testStep([&] { s_rgbLedDriver->SetPattern(cycle); });
     vTaskDelay(pdMS_TO_TICKS(4000));
 
     OS_LOGI(TAG, "  [RGB] Brightness sweep");
@@ -1065,17 +1080,17 @@ void VisualStateManager::RunLedTest()
       {255, 255, 255, 100'000}
     };
     for (uint16_t b = 0; b <= 255; b += 5) {
-      s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b));
-      s_rgbLedDriver->SetPattern(solidWhite);
+      testStep([&] { s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b)); });
+      testStep([&] { s_rgbLedDriver->SetPattern(solidWhite); });
       vTaskDelay(pdMS_TO_TICKS(20));
     }
     for (int16_t b = 255; b >= 0; b -= 5) {
-      s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b));
-      s_rgbLedDriver->SetPattern(solidWhite);
+      testStep([&] { s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b)); });
+      testStep([&] { s_rgbLedDriver->SetPattern(solidWhite); });
       vTaskDelay(pdMS_TO_TICKS(20));
     }
 
-    s_rgbLedDriver->ClearPattern();
+    testStep([&] { s_rgbLedDriver->ClearPattern(); });
     vTaskDelay(pdMS_TO_TICKS(500));
   }
 
@@ -1099,7 +1114,7 @@ void VisualStateManager::RunLedTest()
   OS_LOGI(TAG, "  State patterns:");
   for (const auto& step : steps) {
     OS_LOGI(TAG, "    %s", step.name);
-    applyVisualState(step.flags, true);
+    testStep([&] { applyVisualState(step.flags, true); });
     vTaskDelay(pdMS_TO_TICKS(step.durationMs));
   }
 
