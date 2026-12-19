@@ -41,7 +41,7 @@ static void postNetworkEvent(int32_t eventId, NetworkManager::Interface iface)
 {
   openshock_network_event_t payload = {static_cast<uint8_t>(iface)};
 
-  esp_err_t err = esp_event_post(OPENSHOCK_EVENTS, eventId, &payload, sizeof(payload), portMAX_DELAY);
+  esp_err_t err = esp_event_post(OPENSHOCK_EVENTS, eventId, &payload, sizeof(payload), 0);
   if (err != ESP_OK) {
     OS_LOGW(TAG, "Failed to post network event %ld: %s", static_cast<long>(eventId), esp_err_to_name(err));
   }

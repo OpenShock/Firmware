@@ -9,8 +9,8 @@
 const char* const TAG = "EthernetManager";
 
 #include "BoardDescriptor.h"
-#include "config/Config.h"
 #include "Logging.h"
+#include "wifi/WiFiConfig.h"
 
 #include <driver/gpio.h>
 #include <esp_eth.h>
@@ -44,7 +44,8 @@ static void handleEthEvent(void* arg, esp_event_base_t base, int32_t id, void* d
     case ETHERNET_EVENT_START:
       OS_LOGI(TAG, "ETH start");
       break;
-    case ETHERNET_EVENT_CONNECTED: {
+    case ETHERNET_EVENT_CONNECTED:
+    {
       esp_eth_handle_t handle = *static_cast<esp_eth_handle_t*>(data);
       eth_speed_t speed       = ETH_SPEED_10M;
       eth_duplex_t duplex     = ETH_DUPLEX_HALF;
@@ -75,7 +76,8 @@ static void handleIpEvent(void* arg, esp_event_base_t base, int32_t id, void* da
   (void)base;
 
   switch (id) {
-    case IP_EVENT_ETH_GOT_IP: {
+    case IP_EVENT_ETH_GOT_IP:
+    {
       const auto* event = static_cast<ip_event_got_ip_t*>(data);
       OS_LOGI(TAG, "ETH got IP: " IPSTR "  netmask=" IPSTR "  gw=" IPSTR, IP2STR(&event->ip_info.ip), IP2STR(&event->ip_info.netmask), IP2STR(&event->ip_info.gw));
       s_hasIp.store(true, std::memory_order_relaxed);
@@ -181,7 +183,7 @@ bool EthernetManager::Init()
   }
 
   // Same hostname as the WiFi station, so the hub answers to one name on either interface.
-  std::string hostname = Config::GetWiFiHostname().value_or(CONFIG_OPENSHOCK_FW_HOSTNAME);
+  std::string hostname = Config::GetWiFiHostname();
   esp_netif_set_hostname(s_netif, hostname.c_str());
 
   err = esp_netif_attach(s_netif, esp_eth_new_netif_glue(s_eth));

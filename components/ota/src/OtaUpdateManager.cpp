@@ -322,20 +322,8 @@ static void otaum_updatetask(void* arg)
     updateRequested |= (eventBits & OTA_TASK_EVENT_UPDATE_REQUESTED) != 0;
     checkRequested |= (eventBits & OTA_TASK_EVENT_CHECK_REQUESTED) != 0;
 
-    bool gotConnected    = (eventBits & OTA_TASK_EVENT_NETWORK_CONNECTED) != 0;
-    bool gotDisconnected = (eventBits & OTA_TASK_EVENT_NETWORK_DISCONNECTED) != 0;
-
-    if (gotConnected && gotDisconnected) {
-      // Both edges were coalesced into one wait, so their order is unknown; ask for the current link state.
-      connected = NetworkManager::HasIP();
-      OS_LOGD(TAG, "Network connection changed, now %s", connected ? "connected" : "disconnected");
-    } else if (gotDisconnected) {
-      OS_LOGD(TAG, "Network disconnected");
-      connected = false;
-    } else if (gotConnected && !connected) {
-      OS_LOGD(TAG, "Network connected");
-      connected = true;
-    }
+    // Notifications wake the task. Reconcile on timeout too if the event queue filled.
+    connected = NetworkManager::HasIP();
 
     // If we're not connected, continue.
     if (!connected) {

@@ -413,6 +413,14 @@ static void InitializeClient()
 // queue is full. Reconcile with the actual WiFi state every tick so a lost edge can't strand the connection.
 static void reconcileConnectivity()
 {
+  // A route change needs a fresh socket even when neither interface lost IP.
+  static auto previous = NetworkManager::Interface::None;
+  const auto active    = NetworkManager::GetActive();
+  if (previous != active && previous != NetworkManager::Interface::None && active != NetworkManager::Interface::None) {
+    DestroyClient();
+  }
+  previous = active;
+
   // WiFi is checked against the driver's real state; Ethernet has no such query and follows NetworkManager.
   bool ethernetUp = NetworkManager::IsEthernetConnected();
   bool hasIp      = (s_flags.load(std::memory_order_relaxed) & FLAG_HAS_IP) != 0;

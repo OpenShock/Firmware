@@ -28,7 +28,8 @@
     {
       "name": "EST-PoE-32",
       "displayName": "EST-PoE-32",
-      "inherits": "default",
+      "generator": "Ninja",
+      "binaryDir": "build/EST-PoE-32",
       "cacheVariables": {
         "OPENSHOCK_BOARD": "EST-PoE-32"
       }

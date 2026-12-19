@@ -66,8 +66,8 @@ namespace OpenShock {
     int8_t ethPowerGpio;      // -1 when the PHY has no power-enable pin
     int8_t ethMdcGpio;
     int8_t ethMdioGpio;
-    uint8_t reserved[159];    // Zero; room for later schema versions without moving crc32
-    uint32_t crc32;           // IEEE CRC-32 (zlib) of the 252 bytes before it
+    uint8_t reserved[159];  // Zero; room for later schema versions without moving crc32
+    uint32_t crc32;         // IEEE CRC-32 (zlib) of the 252 bytes before it
   };
 
   static_assert(sizeof(BoardDescriptor) == OPENSHOCK_BOARD_DESCRIPTOR_SIZE);
