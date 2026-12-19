@@ -193,11 +193,37 @@
 // OPENSHOCK_GPIO_BYPASS line of boards/<board>.defaults), so one build serves every
 // board on the chip. The pins are still unsafe; the board just wires them up anyway.
 
+/// Pins the internal EMAC's RMII interface is fixed to in silicon. Only taken on boards with an Ethernet PHY
+/// (BoardDescriptor::ethPhy); see IsEthernetGPIO.
+#pragma region Ethernet Reserved Pins
+
+#ifdef OPENSHOCK_FW_CHIP_ESP32
+// GPIO19 TXD0, GPIO21 TX_EN, GPIO22 TXD1, GPIO25 RXD0, GPIO26 RXD1, GPIO27 CRS_DV.
+// The RMII clock (GPIO0 in, or GPIO16/GPIO17 out) is already in CHIP_UNSAFE_GPIO.
+#define CHIP_EMAC_RMII_GPIO(pin) ((pin) == GPIO_NUM_19 || (pin) == GPIO_NUM_21 || (pin) == GPIO_NUM_22 || (pin) == GPIO_NUM_25 || (pin) == GPIO_NUM_26 || (pin) == GPIO_NUM_27)
+#else
+#define CHIP_EMAC_RMII_GPIO(pin) (false)
+#endif
+
+#pragma endregion
+
 namespace OpenShock {
   /// @brief Whether the chip itself reserves this pin (strapping, flash, UART0, USB); see the table above.
   constexpr bool IsChipUnsafeGPIO(int8_t pin)
   {
     return CHIP_UNSAFE_GPIO(pin);
+  }
+
+  /// @brief Whether the board's Ethernet PHY uses this pin: the EMAC's RMII pins plus the board's MDC, MDIO and PHY
+  ///        power pins. Not bypassable: when wired to a PHY, nothing else may use them.
+  inline bool IsEthernetGPIO(int8_t pin)
+  {
+    const BoardDescriptor& board = Board::Get();
+    if (pin < 0 || board.ethPhy == OPENSHOCK_BOARD_ETH_PHY_NONE) {
+      return false;
+    }
+
+    return CHIP_EMAC_RMII_GPIO(pin) || pin == board.ethMdcGpio || pin == board.ethMdioGpio || pin == board.ethPowerGpio;
   }
 
   // Not constexpr: the board's bypass list comes from the descriptor stamped into the image.
@@ -212,6 +238,10 @@ namespace OpenShock {
     }
 
     if (!GPIO_IS_VALID_GPIO(pin)) {
+      return false;
+    }
+
+    if (IsEthernetGPIO(pin)) {
       return false;
     }
 

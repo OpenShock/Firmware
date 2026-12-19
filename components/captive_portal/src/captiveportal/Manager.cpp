@@ -13,6 +13,7 @@ const char* const TAG = "CaptivePortal";
 #include "CommandHandler.h"
 #include "GatewayConnectionManager.h"
 #include "Logging.h"
+#include "network/NetworkManager.h"
 #include "Temporal.h"
 #include "wifi/AccessPoint.h"
 #include "wifi/WiFiConfig.h"
@@ -102,7 +103,7 @@ static void sendCommand(uint32_t command)
 
 static bool isDeviceFullyConfigured()
 {
-  return Config::HasWiFiCredentials() && Config::HasBackendAuthToken();
+  return (Config::HasWiFiCredentials() || NetworkManager::IsEthernetConnected()) && Config::HasBackendAuthToken();
 }
 
 static std::shared_ptr<CaptivePortalInstance> GetInstance()
