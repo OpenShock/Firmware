@@ -695,6 +695,12 @@ bool OtaUpdateManager::Init()
     return false;
   }
 
+  err = esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_STOP, otaum_evh_wifidisconnected, nullptr);
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "Failed to register event handler for WIFI_EVENT: %s", esp_err_to_name(err));
+    return false;
+  }
+
   return true;
 }
 

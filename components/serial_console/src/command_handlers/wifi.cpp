@@ -9,7 +9,7 @@
 static void handleWiFiCommand(std::string_view arg, bool isAutomated)
 {
   if (arg.empty()) {
-    SERPR_RESPONSE("WiFi|%s", OpenShock::WiFiManager::IsRadioEnabled() ? "true" : "false");
+    SERPR_RESPONSE("WiFi|%s|Running|%s", OpenShock::WiFiManager::IsRadioEnabled() ? "true" : "false", OpenShock::WiFiManager::IsRadioRunning() ? "true" : "false");
     return;
   }
 
@@ -21,16 +21,17 @@ static void handleWiFiCommand(std::string_view arg, bool isAutomated)
 
   // Not a saved setting: the radio is on again after a restart
   OpenShock::WiFiManager::SetRadioEnabled(*enabled);
-  SERPR_SUCCESS("WiFi %s", *enabled ? "enabled" : "disabled until restart");
+  SERPR_SUCCESS("WiFi requested: %s", *enabled ? "enabled" : "disabled until restart");
 }
 
 OpenShock::SerialCmds::CommandGroup OpenShock::SerialCmds::CommandHandlers::WiFiHandler()
 {
   auto group = OpenShock::SerialCmds::CommandGroup("wifi");
 
-  group.addCommand("Get whether the WiFi radio is enabled", handleWiFiCommand);
+  group.addCommand("Get the requested and running WiFi radio states", handleWiFiCommand);
 
-  auto& setCommand = group.addCommand("Turn the WiFi radio off or on until the next restart (not saved). Off also closes the captive portal's access point and the server connection, so the hub only takes commands over serial, e.g. rftransmit.", handleWiFiCommand);
+  auto& setCommand
+    = group.addCommand("Turn the WiFi radio off or on until the next restart (not saved). Off also closes the captive portal's access point and the server connection, so the hub only takes commands over serial, e.g. rftransmit.", handleWiFiCommand);
   setCommand.addArgument("enabled", "must be a boolean", "false");
 
   return group;

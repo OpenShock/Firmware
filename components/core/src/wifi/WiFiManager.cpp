@@ -99,6 +99,7 @@ static std::atomic<uint8_t> s_connectedCredentialsID = 0;
 static std::atomic<uint8_t> s_preferredCredentialsID = 0;
 // What SetRadioEnabled() asked for. Runtime only (never saved); the update task starts and stops the driver to match.
 static std::atomic<bool> s_radioEnabled = true;
+static std::atomic<bool> s_radioRunning = false;
 static OpenShock::SimpleMutex s_networksMutex;
 static std::vector<WiFiNetwork> s_wifiNetworks;
 
@@ -660,6 +661,7 @@ static void applyRadioState(bool& radioOn)
   }
 
   radioOn = wanted;
+  s_radioRunning.store(wanted);
   OS_LOGI(TAG, "WiFi %s", wanted ? "started" : "stopped until restart");
 }
 
@@ -669,6 +671,7 @@ static void wifimanagerUpdateTask(void*)
   TickType_t lastActivity = 0;
   bool awake              = false;
   bool radioOn            = true;  // Init() started the driver
+  s_radioRunning.store(true);
   while (true) {
     if (radioOn) {
       updatePowerSave(lastActivity, awake);
@@ -900,6 +903,11 @@ bool WiFiManager::Connect(const char* ssid)
 void WiFiManager::Disconnect()
 {
   esp_wifi_disconnect();
+}
+
+bool WiFiManager::IsRadioRunning()
+{
+  return s_radioRunning.load();
 }
 
 bool WiFiManager::IsRadioEnabled()
