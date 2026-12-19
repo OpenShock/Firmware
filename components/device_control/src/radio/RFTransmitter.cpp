@@ -120,13 +120,16 @@ bool RFTransmitter::SendCommand(ShockerModelType model, uint16_t shockerId, Shoc
   uint8_t flags = overwriteExisting ? kFlagOverwrite : 0;
 
   // Stop logic
-  bool isStop = type == ShockerCommandType::Stop;
+  // Some PET998DR receivers treat a zero-level motor command as full output.
+  // Cancel locally, preserving Stop's queue priority and stale-command filtering.
+  const bool silent = model == ShockerModelType::Petrainer998DR;
+  bool isStop       = type == ShockerCommandType::Stop || (silent && intensity == 0 && (type == ShockerCommandType::Shock || type == ShockerCommandType::Vibrate));
   if (isStop) {
     OS_LOGV(TAG, "Stop command received");
 
     type       = ShockerCommandType::Vibrate;
     intensity  = 0;
-    durationMs = CONFIG_OPENSHOCK_RF_MIN_COMMAND_DURATION_MS;
+    durationMs = silent ? 0 : CONFIG_OPENSHOCK_RF_MIN_COMMAND_DURATION_MS;
     flags      = kFlagOverwrite | kFlagStop;
   } else {
     OS_LOGD(TAG, "Command received: %u %u %u %u", std::to_underlying(model), shockerId, std::to_underlying(type), intensity);
@@ -297,6 +300,12 @@ static void writeNextFrame(rmt_channel_handle_t channel, rmt_encoder_handle_t en
     // Send the command
     transmitSymbols(channel, encoder, seq.payload(), seq.size(), failures);
     ++cursor;
+    return;
+  }
+
+  // Expiry, explicit Stop and E-stop all reach this point. End by going quiet.
+  if (seq.shockerModel() == ShockerModelType::Petrainer998DR) {
+    sequences.erase(sequences.begin() + static_cast<std::ptrdiff_t>(cursor));
     return;
   }
 
