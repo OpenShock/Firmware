@@ -37,6 +37,7 @@ namespace HostFake {
   extern int64_t Now;                       // OpenShock::millis() (esp_timer_get_time() / 1000)
   extern bool EStopped;                     // EStopManager::IsEStopped()
   extern int64_t RmtFrameMs;                // Fake clock advance per transmitted frame
+  extern bool FailPinSave;
   extern bool FailRmtChannel;               // Make rmt_new_tx_channel fail (RFTransmitter::ok() == false)
   extern bool FailRmtTransmit;              // Make rmt_transmit fail immediately (nothing is recorded)
   extern int TaskDelays;                    // vTaskDelay calls since Reset()

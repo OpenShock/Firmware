@@ -55,10 +55,22 @@ static std::shared_ptr<OpenShock::RFTransmitter> GetTransmitter()
   OpenShock::ScopedLock lock__(&s_rfTransmitterMutex);
   return s_rfTransmitter;
 }
-static bool TryCreateTransmitter(gpio_num_t txPin)
+static bool reservedPin(gpio_num_t pin)
+{
+  const auto& board = OpenShock::Board::Get();
+  return pin == OpenShock::Config::GetEStopGpioPin() || pin == board.ledGpio || pin == board.ws2812bGpio;
+}
+
+static bool TryCreateTransmitter(gpio_num_t txPin, bool persist = false)
 {
   auto transmitter = std::make_shared<OpenShock::RFTransmitter>(txPin);
   if (!transmitter->ok()) {
+    return false;
+  }
+
+  // Do not expose the new pin to senders until the settings write succeeds.
+  if (persist && !OpenShock::Config::SetRFConfigTxPin(txPin)) {
+    OS_LOGE(TAG, "Failed to save RF TX pin");
     return false;
   }
 
@@ -249,9 +261,9 @@ bool CommandHandler::Init()
   }
 
   gpio_num_t txPin = rfConfig.txPin;
-  if (!OpenShock::IsValidOutputPin(txPin)) {
+  if (!OpenShock::IsValidOutputPin(txPin) || reservedPin(txPin)) {
     const int8_t boardTxPin = Board::Get().rfTxGpio;
-    if (!OpenShock::IsValidOutputPin(boardTxPin)) {
+    if (!OpenShock::IsValidOutputPin(boardTxPin) || reservedPin(static_cast<gpio_num_t>(boardTxPin))) {
       OS_LOGE(TAG, "Configured RF TX pin (%hhi) is invalid, and default pin (%hhi) is invalid. Unable to initialize RF transmitter", txPin, boardTxPin);
 
       OS_LOGD(TAG, "Setting RF TX pin to GPIO_INVALID");
@@ -288,8 +300,7 @@ SetGPIOResultCode CommandHandler::SetRfTxPin(gpio_num_t txPin)
 
   // Driving the E-Stop input as the RF output would defeat the kill switch. Checked against the configured pin even
   // while the E-Stop is disabled, so enabling it later can't collide either.
-  const gpio_num_t estopPin = Config::GetEStopGpioPin();
-  if (estopPin != GPIO_NUM_NC && txPin == estopPin) {
+  if (reservedPin(txPin)) {
     return SetGPIOResultCode::PinInUse;
   }
 
@@ -306,7 +317,7 @@ SetGPIOResultCode CommandHandler::SetRfTxPin(gpio_num_t txPin)
     DestroyTransmitter();
 
     OS_LOGV(TAG, "Creating new RF transmitter");
-    if (!TryCreateTransmitter(txPin)) {
+    if (!TryCreateTransmitter(txPin, true)) {
       OS_LOGE(TAG, "Failed to initialize RF transmitter");
 
       // Keep RF working on the previous pin rather than leaving it down
@@ -316,9 +327,7 @@ SetGPIOResultCode CommandHandler::SetRfTxPin(gpio_num_t txPin)
 
       return SetGPIOResultCode::InternalError;
     }
-  }
-
-  if (!Config::SetRFConfigTxPin(txPin)) {
+  } else if (!Config::SetRFConfigTxPin(txPin)) {
     OS_LOGE(TAG, "Failed to set RF TX pin in config");
     return SetGPIOResultCode::InternalError;
   }

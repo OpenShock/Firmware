@@ -70,6 +70,7 @@ namespace HostFake {
   int64_t Now          = 1'000'000;
   bool EStopped        = false;
   int64_t RmtFrameMs   = 10;
+  bool FailPinSave     = false;
   bool FailRmtChannel  = false;
   bool FailRmtTransmit = false;
   int TaskDelays       = 0;
@@ -92,6 +93,7 @@ namespace HostFake {
     EStopped        = false;
     EStopCfg        = {.enabled = false, .gpioPin = GPIO_NUM_NC};
     RmtFrameMs      = 10;
+    FailPinSave     = false;
     FailRmtChannel  = false;
     FailRmtTransmit = false;
     TaskDelays      = 0;
@@ -463,6 +465,7 @@ gpio_num_t OpenShock::Config::GetRFConfigTxPin()
 
 bool OpenShock::Config::SetRFConfigTxPin(gpio_num_t txPin)
 {
+  if (FailPinSave) return false;
   RfConfig.txPin = txPin;
   return true;
 }
