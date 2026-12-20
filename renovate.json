@@ -6,13 +6,14 @@
   "automergeType": "pr",
   "automergeStrategy": "squash",
   "platformAutomerge": false,
+  "updateNotScheduled": false,
   "postUpdateOptions": ["pnpmDedupe"],
   "cloneSubmodules": true,
   "cloneSubmodulesFilter": ["frontend/packages/svelte-core"],
   "customManagers": [
     {
       "customType": "regex",
-      "description": "The pnpm version a Dockerfile installs, pinned as a build argument",
+      "description": "pnpm in Dockerfiles: the version installed through the PNPM_VERSION build argument",
       "managerFilePatterns": ["/(^|/)Dockerfile[^/]*$/"],
       "matchStrings": ["ARG PNPM_VERSION=(?<currentValue>\\S+)"],
       "depNameTemplate": "pnpm",
@@ -21,58 +22,67 @@
   ],
   "packageRules": [
     {
-      "description": "One PR for all GitHub Actions updates",
+      "description": "GitHub Actions: one PR for every action update",
       "matchManagers": ["github-actions"],
       "matchDepTypes": ["action"],
       "groupName": "github-actions"
     },
     {
-      "description": "GitHub Actions digest, patch and minor bumps merge themselves",
+      "description": "GitHub Actions: digest, patch and minor updates merge themselves, majors wait for a human",
       "matchManagers": ["github-actions"],
       "matchDepTypes": ["action"],
       "matchUpdateTypes": ["digest", "pinDigest", "patch", "minor"],
       "automerge": true
     },
     {
-      "description": "One PR for all non-major npm updates, which merges itself. Majors always wait for a human",
+      "description": "npm: one PR for every non-major update, which merges itself. Majors wait for a human",
       "matchManagers": ["npm"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "npm non-major",
       "automerge": true
     },
     {
-      "description": "pnpm overrides are security floors for transitive packages, not versions to bump",
+      "description": "npm overrides: these are security floors for transitive packages, not versions to bump",
       "matchManagers": ["npm"],
       "matchDepTypes": ["pnpm-workspace.overrides", "pnpm.overrides", "overrides"],
       "enabled": false
     },
     {
-      "description": "Our own packages skip the release-age delay, as in pnpm-workspace.yaml",
+      "description": "Our own npm packages: no release-age delay, as in pnpm-workspace.yaml",
       "matchPackageNames": ["@openshock/**"],
       "minimumReleaseAge": null
     },
     {
-      "description": "Wrangler, the Cloudflare adapter and Cloudflare's packages pin each other as peers, so a bump to one alone fails install. They move together in one PR",
+      "description": "Cloudflare: wrangler, the adapter and Cloudflare's packages pin each other as peers, so a bump to one alone fails install. One PR, majors included",
       "matchPackageNames": ["wrangler", "miniflare", "@cloudflare/**", "@sveltejs/adapter-cloudflare"],
-      "groupName": "cloudflare"
+      "groupName": "cloudflare",
+      "separateMajorMinor": false
     },
     {
-      "description": "Node, pnpm and the Node base image must move together, and wait for a human: Dockerfile, .nvmrc, package.json and the devcontainer",
-      "matchDepNames": ["node", "pnpm"],
-      "groupName": "node toolchain",
+      "description": "Prettier: bumping it or a plugin reformats the code, which Renovate cannot do, so it gets its own PR for a human to format",
+      "matchPackageNames": ["prettier", "prettier-plugin-*", "@*/prettier-plugin-*"],
+      "groupName": "prettier",
       "automerge": false
     },
     {
-      "description": "One PR for all non-major Python updates, which merges itself. Majors always wait for a human",
+      "description": "Node toolchain: Node, pnpm and the Node images move together in one PR, majors included, and wait for a human",
+      "matchDepNames": ["node", "pnpm"],
+      "groupName": "node toolchain",
+      "separateMajorMinor": false,
+      "automerge": false
+    },
+    {
+      "description": "Python packages: one PR for every non-major update, which merges itself. Majors wait for a human",
       "matchManagers": ["pip_requirements", "pep621", "poetry"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "python non-major",
       "automerge": true
     },
     {
-      "description": "Prettier and its plugins reformat the code when bumped, and Renovate cannot run the formatter, so they get their own PR for a human to format",
-      "matchPackageNames": ["prettier", "prettier-plugin-*"],
-      "groupName": "prettier",
+      "description": "Python toolchain: the Python version in workflows, .python-version and the Python images move together in one PR, and wait for a human",
+      "matchDepNames": ["python"],
+      "groupName": "python toolchain",
+      "separateMajorMinor": false,
       "automerge": false
     }
   ]
