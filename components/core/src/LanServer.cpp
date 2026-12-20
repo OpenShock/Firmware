@@ -1,3 +1,5 @@
+#include <freertos/FreeRTOS.h>
+
 #include "LanServer.h"
 #include "CommandHandler.h"
 #include "estop/EStopManager.h"
@@ -11,7 +13,6 @@
 #include <cstring>
 #include <esp_netif.h>
 #include <esp_tls.h>
-#include <freertos/FreeRTOS.h>
 #include <lwip/sockets.h>
 #include <memory>
 
