@@ -32,6 +32,10 @@ void _Private::HandleOtaUpdateRequest(OpenShock::GatewayClient&, const OpenShock
   }
 
   OpenShock::SemVer version(semver->major(), semver->minor(), semver->patch(), prerelease, build);
+  if (!version.isValid()) {
+    OS_LOGE(TAG, "OTA update requested with an invalid version");
+    return;
+  }
 
   OS_LOGI(
     TAG,
