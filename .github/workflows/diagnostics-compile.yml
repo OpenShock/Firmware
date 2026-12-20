@@ -54,6 +54,8 @@ jobs:
       - name: Build
         run: python scripts/build.py "$BOARD" app
         env:
+          OPENSHOCK_FW_VERSION: 2.0.0-dev
+          OPENSHOCK_FW_GIT_COMMIT: ${{ github.sha }}
           BOARD: ${{ matrix.board }}
           OPENSHOCK_DIAG_UPLOAD_DOMAIN: upload.invalid
           OPENSHOCK_EXTRA_DEFAULTS: .github/diagnostics-compile.defaults

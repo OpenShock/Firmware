@@ -4,8 +4,8 @@
 
 const char* const TAG = "DiagUpload";
 
-#include "config/Config.h"
 #include "diagnostics/Diagnostics.h"
+#include "diagnostics/DiagnosticsConfig.h"
 #include "enums/DiagnosticsLogLevel.h"
 #include "Logging.h"
 #include "OpenShock.h"
@@ -95,10 +95,9 @@ static bool nvsSetU32(const char* key, uint32_t value)
 // line, and refreshed from the config on every Update().
 static void refreshSettings()
 {
-  if (auto config = Config::GetDiagnosticsConfig()) {
-    s_coredumpUploadEnabled.store(config->coredumpUpload, std::memory_order_relaxed);
-    s_logUploadLevel.store(std::to_underlying(config->logUploadLevel), std::memory_order_relaxed);
-  }
+  auto config = Config::GetDiagnosticsConfig();
+  s_coredumpUploadEnabled.store(config.coredumpUpload, std::memory_order_relaxed);
+  s_logUploadLevel.store(std::to_underlying(config.logUploadLevel), std::memory_order_relaxed);
 }
 
 bool Detail::CoredumpUploadEnabled()

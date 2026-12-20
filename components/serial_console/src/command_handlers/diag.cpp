@@ -4,9 +4,9 @@
 
 #include "serial_console/command_handlers/common.h"
 
-#include "config/Config.h"
 #include "Convert.h"
 #include "diagnostics/Diagnostics.h"
+#include "diagnostics/DiagnosticsConfig.h"
 #include "enums/DiagnosticsLogLevel.h"
 #include "StringHelpers.h"
 
@@ -14,13 +14,8 @@
 static void handleCoredumpCommand(std::string_view arg, bool isAutomated)
 {
   if (arg.empty()) {
-    auto enabled = OpenShock::Config::GetDiagnosticsCoredumpUpload();
-    if (!enabled) {
-      SERPR_ERROR("Failed to get setting from config");
-      return;
-    }
-
-    SERPR_RESPONSE("CoredumpUpload|%s", *enabled ? "true" : "false");
+    auto enabled = OpenShock::Config::GetDiagnosticsConfig().coredumpUpload;
+    SERPR_RESPONSE("CoredumpUpload|%s", enabled ? "true" : "false");
     return;
   }
 
@@ -41,13 +36,8 @@ static void handleCoredumpCommand(std::string_view arg, bool isAutomated)
 static void handleLogsCommand(std::string_view arg, bool isAutomated)
 {
   if (arg.empty()) {
-    auto level = OpenShock::Config::GetDiagnosticsLogUploadLevel();
-    if (!level) {
-      SERPR_ERROR("Failed to get setting from config");
-      return;
-    }
-
-    SERPR_RESPONSE("LogUploadLevel|%s", OpenShock::DiagnosticsLogLevelName(*level));
+    auto level = OpenShock::Config::GetDiagnosticsConfig().logUploadLevel;
+    SERPR_RESPONSE("LogUploadLevel|%s", OpenShock::DiagnosticsLogLevelName(level));
     return;
   }
 

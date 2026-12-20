@@ -14,6 +14,7 @@ endif()
 
 if(CONFIG_OPENSHOCK_DIAG_UPLOAD)
   list(APPEND diagnostics_sources
+    "src/DiagnosticsConfig.cpp"
     "src/Upload.cpp"
     "src/Uploader.cpp"
     "src/RetainedRing.cpp")
@@ -30,11 +31,11 @@ idf_component_register(
   SRCS              ${diagnostics_sources}
   INCLUDE_DIRS      "include"
   PRIV_INCLUDE_DIRS "src"
-  REQUIRES          common                   # util/FunctionRef.h in Diagnostics.h
+  REQUIRES          common config                   # util/FunctionRef.h in Diagnostics.h
   PRIV_REQUIRES     logging                  # LogTap.h, OS_LOG*
                     temporal                 # OpenShock::millis()
                     http                     # HTTP::Client::Upload
-                    config                   # upload opt-ins, backend domain and token
+                    core                     # upload opt-ins, backend domain and token
                     espcoredump              # esp_core_dump_*
                     spi_flash                # esp_flash_read (coredump partition)
                     nvs_flash                # which coredump the backend already has

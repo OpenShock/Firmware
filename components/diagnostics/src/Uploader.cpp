@@ -4,8 +4,8 @@
 
 const char* const TAG = "DiagUpload";
 
+#include "BackendConfig.h"
 #include "BoardDescriptor.h"
-#include "config/Config.h"
 #include "Coredump.h"
 #include "diagnostics/Diagnostics.h"
 #include "http/HTTPRequestManager.h"
@@ -65,11 +65,9 @@ static std::optional<Target> uploadTarget(std::string_view path, const char* con
     {"X-OpenShock-Reset-Reason", Detail::ResetReasonName(esp_reset_reason())},
   };
 
-  auto backend = Config::GetBackendDomain();
-  if (backend && sameDomain(domain, *backend)) {
-    if (auto token = Config::GetBackendAuthToken()) {
-      target.headers["DeviceToken"] = std::move(*token);
-    }
+  auto backend = Config::GetBackendConfig();
+  if (sameDomain(domain, backend.domain) && !backend.authToken.empty()) {
+    target.headers["DeviceToken"] = std::move(backend.authToken);
   }
   return target;
 }

@@ -26,11 +26,18 @@ const char* const TAG = "HTTPRequestManager";
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
-using namespace std::string_view_literals;
+namespace {
+  // Transparent, so a host can be looked up by view: only the first request to a host stores a string.
+  struct HostHash {
+    using is_transparent = void;
+    std::size_t operator()(std::string_view host) const noexcept { return std::hash<std::string_view> {}(host); }
+  };
+}  // namespace
 
-static OpenShock::SimpleMutex s_rateLimitsMutex                                              = {};
-static std::unordered_map<std::string, std::shared_ptr<OpenShock::RateLimiter>> s_rateLimits = {};
+static OpenShock::SimpleMutex s_rateLimitsMutex                                                                         = {};
+static std::unordered_map<std::string, std::shared_ptr<OpenShock::RateLimiter>, HostHash, std::equal_to<>> s_rateLimits = {};
 
 using namespace OpenShock;
 
@@ -55,9 +62,11 @@ static std::string_view getHostFromURL(std::string_view url)
     url = url.substr(0, seperator);
   }
 
-  // Remove the port eg. "api.example.com:443" -> "api.example.com"
-  seperator = url.rfind(':');
-  if (seperator != std::string_view::npos) {
+  // Remove the port eg. "api.example.com:443" -> "api.example.com". In a bracketed IPv6 host ("[2001:db8::1]:443")
+  // only a colon after the closing bracket starts the port.
+  seperator                      = url.rfind(':');
+  const std::size_t closeBracket = url.rfind(']');
+  if (seperator != std::string_view::npos && (closeBracket == std::string_view::npos || seperator > closeBracket)) {
     url = url.substr(0, seperator);
   }
 
@@ -83,7 +92,7 @@ static std::shared_ptr<OpenShock::RateLimiter> createRateLimiterForDomain(std::s
 
 static std::shared_ptr<OpenShock::RateLimiter> createRateLimiterForURL(std::string_view url)
 {
-  auto domain = std::string(getHostFromURL(url));
+  std::string_view domain = getHostFromURL(url);
   if (domain.empty()) {
     return nullptr;
   }
@@ -100,8 +109,8 @@ static std::shared_ptr<OpenShock::RateLimiter> createRateLimiterForURL(std::stri
 
 HTTP::Client::Client() noexcept
   : m_handle(nullptr)
-  , m_headerKeys()
-  , m_retryAfter()
+  , m_host()
+  , m_retryAfterS()
   , m_connectionClose(false)
 {
 }
@@ -125,7 +134,7 @@ esp_err_t HTTP::Client::eventHandler(esp_http_client_event_t* evt)
   }
 
   if (OpenShock::StringIEquals(evt->header_key, "Retry-After")) {
-    self->m_retryAfter.assign(evt->header_value);
+    self->m_retryAfterS = OpenShock::Convert::ToUint32(evt->header_value);
   } else if (OpenShock::StringIEquals(evt->header_key, "Connection")) {
     self->m_connectionClose = OpenShock::StringIEquals(evt->header_value, "close");
   }
@@ -140,11 +149,11 @@ void HTTP::Client::drop()
     esp_http_client_cleanup(m_handle);
     m_handle = nullptr;
   }
-  m_headerKeys.clear();
+  m_host.clear();
 }
 
 HTTP::Response<std::size_t>
-  HTTP::Client::Download(std::string_view url, const std::map<std::string, std::string>& headers, HTTP::GotContentLengthCallback contentLengthCallback, HTTP::DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs)
+  HTTP::Client::Download(const char* url, std::initializer_list<Header> headers, HTTP::GotContentLengthCallback contentLengthCallback, HTTP::DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs)
 {
   return perform(url, headers, 0, nullptr, contentLengthCallback, downloadCallback, acceptedCodes, timeoutMs);
 }
@@ -158,7 +167,13 @@ HTTP::Response<std::size_t> HTTP::Client::Upload(std::string_view url, const std
     return true;
   };
 
-  return perform(url, headers, contentLength, &uploadCallback, ignoreLength, discard, acceptedCodes, timeoutMs);
+  std::string address(url);
+  std::vector<Header> fields;
+  fields.reserve(headers.size());
+  for (const auto& [name, value] : headers) {
+    fields.push_back({name.c_str(), value.c_str()});
+  }
+  return perform(address.c_str(), fields, contentLength, &uploadCallback, ignoreLength, discard, acceptedCodes, timeoutMs);
 }
 
 esp_err_t HTTP::Client::writeBody(std::size_t length, HTTP::UploadCallback& upload, int64_t deadline, bool& cancelled)
@@ -201,8 +216,8 @@ esp_err_t HTTP::Client::writeBody(std::size_t length, HTTP::UploadCallback& uplo
 }
 
 HTTP::Response<std::size_t> HTTP::Client::perform(
-  std::string_view url,
-  const std::map<std::string, std::string>& headers,
+  const char* url,
+  std::span<const Header> headers,
   std::size_t uploadLength,
   HTTP::UploadCallback* upload,
   HTTP::GotContentLengthCallback contentLengthCallback,
@@ -220,9 +235,20 @@ HTTP::Response<std::size_t> HTTP::Client::perform(
     return {RequestResult::RateLimited, 0, 0};
   }
 
-  std::string urlStr(url);
-  m_retryAfter.clear();
-  m_connectionClose = false;
+  // Headers are per request: take them off the (possibly reused) handle on every way out of this call.
+  struct HeaderCleanup {
+    esp_http_client_handle_t& handle;
+    std::span<const Header> headers;
+    ~HeaderCleanup()
+    {
+      if (handle == nullptr) {
+        return;
+      }
+      for (const Header& header : headers) {
+        esp_http_client_delete_header(handle, header.key);
+      }
+    }
+  } headerCleanup {m_handle, headers};
 
   int64_t begin = OpenShock::millis();
 
@@ -232,18 +258,30 @@ HTTP::Response<std::size_t> HTTP::Client::perform(
     return begin + timeoutMs - OpenShock::millis();
   };
 
+  // The handle keeps the TLS session of its last connection and offers it on every reconnect, so a server that closed
+  // the kept-alive socket costs a resumed handshake instead of a full one. esp_http_client offers it to whatever host
+  // the URL names, so a handle is only reused for the host it was created for.
+  std::string_view host = getHostFromURL(url);
+  if (m_handle != nullptr && !OpenShock::StringIEquals(m_host, host)) {
+    drop();
+  }
+
   // Open the connection, reusing the kept-alive handle when possible. If a
-  // reused (kept-alive) socket has been closed by the server, drop it and
-  // reconnect fresh once. HTTPS servers are verified against the compiled-in
+  // reused (kept-alive) socket has been closed by the server, close it and
+  // reconnect once on the same handle. HTTPS servers are verified against the compiled-in
   // CA bundle via config.crt_bundle_attach below.
   esp_err_t err         = ESP_FAIL;
   int64_t contentLength = -1;
   for (int attempt = 0; attempt < 2; ++attempt) {
     bool reused = m_handle != nullptr;
 
+    // Headers seen on a failed attempt must not carry over to the retry
+    m_retryAfterS.reset();
+    m_connectionClose = false;
+
     if (m_handle == nullptr) {
       esp_http_client_config_t config = {};
-      config.url                      = urlStr.c_str();
+      config.url                      = url;
       config.user_agent               = OpenShock::Constants::UserAgent();
       config.method                   = upload != nullptr ? HTTP_METHOD_POST : HTTP_METHOD_GET;
       config.timeout_ms               = static_cast<int>(std::max<int64_t>(remainingMs(), 1));
@@ -251,27 +289,24 @@ HTTP::Response<std::size_t> HTTP::Client::perform(
       config.event_handler            = &Client::eventHandler;
       config.user_data                = this;
       config.crt_bundle_attach        = esp_crt_bundle_attach;  // verify HTTPS servers against the compiled-in CA bundle
+      config.save_client_session      = true;                   // resume the TLS session when reconnecting, see above
+      // Each transport read is capped at this; the 512-byte default turns a 4 KB body read into eight TLS reads
+      config.buffer_size = CONFIG_OPENSHOCK_HTTP_RX_BUFFER_SIZE;
 
       m_handle = esp_http_client_init(&config);
       if (m_handle == nullptr) {
         OS_LOGE(TAG, "Failed to initialize HTTP client");
         return {RequestResult::RequestFailed, 0, 0};
       }
+      m_host.assign(host);
     } else {
-      esp_http_client_set_url(m_handle, urlStr.c_str());
+      esp_http_client_set_url(m_handle, url);
       esp_http_client_set_method(m_handle, upload != nullptr ? HTTP_METHOD_POST : HTTP_METHOD_GET);
       esp_http_client_set_timeout_ms(m_handle, static_cast<int>(std::max<int64_t>(remainingMs(), 1)));
     }
 
-    // Clear headers left over from a previous request on this reused handle.
-    for (const auto& key : m_headerKeys) {
-      esp_http_client_delete_header(m_handle, key.c_str());
-    }
-    m_headerKeys.clear();
-
-    for (const auto& header : headers) {
-      esp_http_client_set_header(m_handle, header.first.c_str(), header.second.c_str());
-      m_headerKeys.push_back(header.first);
+    for (const Header& header : headers) {
+      esp_http_client_set_header(m_handle, header.key, header.value);
     }
 
     err = esp_http_client_open(m_handle, upload != nullptr ? static_cast<int>(uploadLength) : 0);
@@ -304,11 +339,13 @@ HTTP::Response<std::size_t> HTTP::Client::perform(
       err = ESP_FAIL;
     }
 
-    drop();
-    if (!reused) {
+    if (!reused || attempt > 0) {
+      drop();
       OS_LOGE(TAG, "Failed to send HTTP request: %s", esp_err_to_name(err));
       return {RequestResult::RequestFailed, 0, 0};
     }
+    // Closed, not dropped: the next open reconnects on the same handle and resumes its TLS session
+    esp_http_client_close(m_handle);
     OS_LOGD(TAG, "Reused connection failed, reconnecting");
   }
   if (err != ESP_OK) {
@@ -332,7 +369,7 @@ HTTP::Response<std::size_t> HTTP::Client::perform(
     // https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Retry-After
     // Only delay-seconds (whole seconds, RFC 9110) is parsed; a missing header, an HTTP-date or anything else
     // unparseable gets the minimum.
-    uint32_t retryAfter = OpenShock::Convert::ToUint32(m_retryAfter).value_or(CONFIG_OPENSHOCK_HTTP_RETRY_AFTER_MIN_S);
+    uint32_t retryAfter = m_retryAfterS.value_or(CONFIG_OPENSHOCK_HTTP_RETRY_AFTER_MIN_S);
 
     rateLimiter->blockFor(static_cast<int64_t>(std::clamp<uint32_t>(retryAfter, CONFIG_OPENSHOCK_HTTP_RETRY_AFTER_MIN_S, CONFIG_OPENSHOCK_HTTP_RETRY_AFTER_MAX_S)) * 1000);
 
@@ -343,7 +380,7 @@ HTTP::Response<std::size_t> HTTP::Client::perform(
     OS_LOGW(TAG, "The server refused to brew coffee because it is, permanently, a teapot.");
   }
 
-  if (std::find(acceptedCodes.begin(), acceptedCodes.end(), responseCode) == acceptedCodes.end()) {
+  if (!std::ranges::contains(acceptedCodes, responseCode)) {
     OS_LOGD(TAG, "Received unexpected response code %d", responseCode);
     return fail(RequestResult::CodeRejected, responseCode, 0);  // body not drained
   }
@@ -363,7 +400,7 @@ HTTP::Response<std::size_t> HTTP::Client::perform(
   } else if (!chunked) {
     // No Content-Length and not chunked => empty body. Nothing to drain.
     if (m_connectionClose) {
-      drop();
+      esp_http_client_close(m_handle);  // The next request reconnects on this handle, resuming its TLS session
     }
     return {RequestResult::Success, responseCode, 0};
   }
@@ -425,15 +462,16 @@ HTTP::Response<std::size_t> HTTP::Client::perform(
     return fail(result, responseCode, totalWritten);  // connection state uncertain
   }
 
-  // Success: keep the connection alive for the next request unless the server closed it.
+  // Success: keep the connection alive for the next request unless the server closed it. Even then the handle stays,
+  // so the next request reconnects on it and resumes its TLS session.
   if (m_connectionClose) {
-    drop();
+    esp_http_client_close(m_handle);
   }
 
   return {result, responseCode, totalWritten};
 }
 
-HTTP::Response<std::string> HTTP::Client::GetString(std::string_view url, const std::map<std::string, std::string>& headers, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs)
+HTTP::Response<std::string> HTTP::Client::GetString(const char* url, std::initializer_list<Header> headers, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs)
 {
   std::string result;
 

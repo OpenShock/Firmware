@@ -65,11 +65,11 @@
     </DialogHeader>
     <div>
       {#each rows as row (row.key)}
-        <span class="flex justify-between"
-          ><span class="font-bold">{row.key}:</span><span class="text-muted-foreground"
-            >{row.value}</span
-          ></span
-        >
+        <span class="flex justify-between">
+          <span class="font-bold">{row.key}:</span><span class="text-muted-foreground">
+            {row.value}
+          </span>
+        </span>
       {/each}
     </div>
     <!-- Per-AP info -->

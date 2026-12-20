@@ -18,9 +18,9 @@ namespace OpenShock::SerialCmds::CommandHandlers {
   OpenShock::SerialCmds::CommandGroup AuthTokenHandler();
   OpenShock::SerialCmds::CommandGroup HostnameHandler();
   OpenShock::SerialCmds::CommandGroup NetworksHandler();
+  OpenShock::SerialCmds::CommandGroup AccessPointHandler();
   OpenShock::SerialCmds::CommandGroup KeepAliveHandler();
   OpenShock::SerialCmds::CommandGroup JsonConfigHandler();
-  OpenShock::SerialCmds::CommandGroup RawConfigHandler();
   OpenShock::SerialCmds::CommandGroup RfTransmitHandler();
   OpenShock::SerialCmds::CommandGroup FactoryResetHandler();
   OpenShock::SerialCmds::CommandGroup LedTestHandler();
@@ -33,9 +33,25 @@ namespace OpenShock::SerialCmds::CommandHandlers {
 
   inline std::vector<OpenShock::SerialCmds::CommandGroup> AllCommandHandlers()
   {
+    // clang-format off: one command group per line
     return {
-      VersionHandler(),  RestartHandler(),  SysInfoHandler(),   EchoHandler(),       ValidGpiosHandler(), RfTxPinHandler(),    EStopHandler(),        DomainHandler(),  AuthTokenHandler(),
-      HostnameHandler(), NetworksHandler(), KeepAliveHandler(), JsonConfigHandler(), RawConfigHandler(),  RfTransmitHandler(), FactoryResetHandler(), LedTestHandler(),
+      VersionHandler(),
+      RestartHandler(),
+      SysInfoHandler(),
+      EchoHandler(),
+      ValidGpiosHandler(),
+      RfTxPinHandler(),
+      EStopHandler(),
+      DomainHandler(),
+      AuthTokenHandler(),
+      HostnameHandler(),
+      NetworksHandler(),
+      AccessPointHandler(),
+      KeepAliveHandler(),
+      JsonConfigHandler(),
+      RfTransmitHandler(),
+      FactoryResetHandler(),
+      LedTestHandler(),
 #if CONFIG_OPENSHOCK_DIAG
       DiagHandler(),
 #endif
@@ -43,5 +59,6 @@ namespace OpenShock::SerialCmds::CommandHandlers {
       SdCardHandler(),
 #endif
     };
+    // clang-format on
   }
 }  // namespace OpenShock::SerialCmds::CommandHandlers
