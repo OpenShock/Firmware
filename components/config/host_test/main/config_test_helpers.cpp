@@ -36,7 +36,7 @@ namespace ConfigTest {
     config.serialInput   = Config::SerialInputConfig(false);
     config.otaUpdate     = Config::OtaUpdateConfig(false, "fw.example.org", OtaUpdateChannel::Develop, true, true, 120, false, true, 4242, OtaUpdateStep::Validating);
     config.estop         = Config::EStopConfig(true, GPIO_NUM_13, true);
-    config.lan           = Config::LanConfig(true, "lan_key_0123456789");
+    config.lan           = Config::LanConfig(true, std::string(64, 'a'));
 
     return config;
   }

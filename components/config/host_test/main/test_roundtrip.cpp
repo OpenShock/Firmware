@@ -68,6 +68,8 @@ TEST_CASE("An enabled LAN key cannot be empty", "[config][roundtrip]")
 {
   InitDefault();
   TEST_ASSERT_FALSE(Config::SetLanConfig(Config::LanConfig(true, "")));
+  TEST_ASSERT_FALSE(Config::SetLanConfig(Config::LanConfig(true, std::string(64, 'x'))));
+  TEST_ASSERT_FALSE(Config::SetLanConfig(Config::LanConfig(true, std::string(62, 'a'))));
   TEST_ASSERT_FALSE(Config::GetLanConfig().apiKeyEnabled);
 }
 

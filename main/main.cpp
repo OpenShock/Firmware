@@ -11,6 +11,7 @@ const char* const TAG = "main";
 #include "estop/EStopManager.h"
 #include "events/Events.h"
 #include "GatewayConnectionManager.h"
+#include "LanServer.h"
 #include "Logging.h"
 #include "OtaUpdateManager.h"
 #include "serial/Serial.h"
@@ -145,6 +146,7 @@ extern "C" void app_main()
     appSetup();
   }
 
+  OpenShock::LanServer::Start();
   while (true) {
     OpenShock::GatewayConnectionManager::Update();
 

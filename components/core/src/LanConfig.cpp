@@ -7,6 +7,7 @@ const char* const TAG = "Config::LanConfig";
 #include "config/Nvs.h"
 #include "config/Parse.h"
 #include "Logging.h"
+#include "util/HexUtils.h"
 
 #include "json/Json.h"
 
@@ -18,6 +19,12 @@ static constexpr const char* kKeyApiKey     = "api_key";
 
 static constexpr const char* kNamespaces[] = {kNamespace};
 static Section<LanConfig> s_section({.name = "lan", .order = 8, .namespaces = kNamespaces});
+
+static bool valid(const LanConfig& cfg)
+{
+  uint8_t bytes[32];
+  return !cfg.apiKeyEnabled || OpenShock::HexUtils::TryParseHex(cfg.apiKey, bytes) == sizeof(bytes);
+}
 
 LanConfig::LanConfig()
   : apiKeyEnabled(false)
@@ -43,7 +50,7 @@ bool LanConfig::FromJSON(JSON::JsonView json)
 
   apiKey = json["apiKey"].tryGetStr().value_or(std::string());
 
-  return !apiKeyEnabled || !apiKey.empty();
+  return valid(*this);
 }
 
 void LanConfig::ToJSON(json_gen_str_t* gen, const char* name, bool withSensitiveData) const
@@ -63,7 +70,7 @@ bool LanConfig::LoadNvs(const char* partition)
   if (!handle) {
     return false;
   }
-  return Nvs::Load(*handle, kKeyKeyEnabled, apiKeyEnabled, false) && Nvs::Load(*handle, kKeyApiKey, apiKey, "") && (!apiKeyEnabled || !apiKey.empty());
+  return Nvs::Load(*handle, kKeyKeyEnabled, apiKeyEnabled, false) && Nvs::Load(*handle, kKeyApiKey, apiKey, "") && valid(*this);
 }
 
 bool LanConfig::SaveNvs(const char* partition, const LanConfig* previous) const
@@ -82,5 +89,5 @@ LanConfig OpenShock::Config::GetLanConfig()
 
 bool OpenShock::Config::SetLanConfig(const LanConfig& config)
 {
-  return (!config.apiKeyEnabled || !config.apiKey.empty()) && s_section.Set(config);
+  return valid(config) && s_section.Set(config);
 }

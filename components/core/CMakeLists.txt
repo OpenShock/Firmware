@@ -17,7 +17,7 @@ idf_component_register(
   PRIV_INCLUDE_DIRS "src"          # internal headers (GatewayClient.h, message_handlers/impl/*, ...)
   REQUIRES common temporal logging http chipset led_drivers protocols osjson events esp_driver_rmt esp_driver_gpio esp_netif esp_event esp_wifi esp_timer nvs_flash mbedtls flatbuffers serialization config
   # Internal-only now that GatewayClient.h is private:
-  PRIV_REQUIRES espressif__esp_websocket_client
+  PRIV_REQUIRES espressif__esp_websocket_client esp-tls lwip
                 tcp_transport    # GatewayClient owns its TLS/websocket transports to resume TLS sessions
                 device_control   # estop/CommandHandler/visual used only in core .cpp
 )

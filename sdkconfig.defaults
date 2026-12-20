@@ -45,6 +45,7 @@ CONFIG_RMT_TX_ISR_CACHE_SAFE=y
 # but our infra still chains through (e.g. GlobalSign Root CA R1, which cross-signs GTS
 # Root R4). `cert_bundle.py audit` (the pinned-cert-audit CI workflow) monitors their
 # expiry and relevance.
+CONFIG_ESP_TLS_PSK_VERIFICATION=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_NONE=y
 CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE=y
