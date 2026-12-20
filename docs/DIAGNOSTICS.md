@@ -36,8 +36,7 @@ configured, and the backend when coredump upload is on. With neither, it stays f
 
 ## Uploads (opt-in)
 
-Both uploads are off by default. The opt-ins are part of the hub's config (`diagnostics` section, `HubConfig.fbs`
-`DiagnosticsConfig`), so they persist, come back with `jsonconfig`/`rawconfig`, and reset with a factory reset:
+Both uploads are off by default. The opt-ins are part of the hub's config (`diagnostics` section in NVS), so they persist, come back with `jsonconfig`, and reset with a factory reset:
 
 | Config field | Serial command | |
 | --- | --- | --- |

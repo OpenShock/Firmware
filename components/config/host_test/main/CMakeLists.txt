@@ -23,6 +23,7 @@ idf_component_register(
                "${_components}/core/src/wifi/WiFiConfig.cpp"
                "${_components}/core/src/wifi/WiFiCredentials.cpp"
                "${_components}/core/src/BackendConfig.cpp"
+               "${_components}/diagnostics/src/DiagnosticsConfig.cpp"
                "${_components}/core/src/OtaUpdateConfig.cpp"
                "${_components}/captive_portal/src/captiveportal/CaptivePortalConfig.cpp"
                "${_components}/serial_console/src/SerialInputConfig.cpp"
@@ -32,6 +33,7 @@ idf_component_register(
                "${_components}/common/src/SimpleMutex.cpp"    # the section and store locks
                "${_components}/common/src/StringHelpers.cpp"
   INCLUDE_DIRS "."
+               "${_components}/diagnostics/include"
                "${_components}/config/include"                 # config/*.h
                "${_components}/device_control/include"         # radio/RFConfig.h, estop/EStopConfig.h
                "${_components}/core/include"                   # wifi/WiFiConfig.h, BackendConfig.h, OtaUpdateConfig.h

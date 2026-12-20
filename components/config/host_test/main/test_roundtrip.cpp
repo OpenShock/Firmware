@@ -5,6 +5,7 @@
 #include "unity.h"
 
 #include "config_test_helpers.h"
+#include "diagnostics/DiagnosticsConfig.h"
 
 #include <string>
 #include <string_view>
@@ -356,4 +357,24 @@ TEST_CASE("Access point resets restore the build defaults", "[config][roundtrip]
   Reload();
   TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_AP_PREFIX, Config::GetWiFiAccessPointSSID().c_str());
   TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_AP_PASSWORD, Config::GetWiFiAccessPointPassword().c_str());
+}
+
+TEST_CASE("Diagnostic uploads require independent opt-ins and default off on import", "[config][diagnostics]")
+{
+  InitDefault();
+  TEST_ASSERT_FALSE(Config::GetDiagnosticsConfig().coredumpUpload);
+  TEST_ASSERT_TRUE(Config::GetDiagnosticsConfig().logUploadLevel == DiagnosticsLogLevel::None);
+  TEST_ASSERT_TRUE(Config::SetDiagnosticsCoredumpUpload(true));
+  TEST_ASSERT_TRUE(Config::SetDiagnosticsLogUploadLevel(DiagnosticsLogLevel::Warn));
+  Reload();
+  TEST_ASSERT_TRUE(Config::GetDiagnosticsConfig().coredumpUpload);
+  TEST_ASSERT_TRUE(Config::GetDiagnosticsConfig().logUploadLevel == DiagnosticsLogLevel::Warn);
+  TEST_ASSERT_FALSE(Config::SaveFromJSON(R"({"diagnostics":{"logUploadLevel":"unknown"}})"));
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"diagnostics":{"logUploadLevel":"error"}})"));
+  Reload();
+  TEST_ASSERT_FALSE(Config::GetDiagnosticsConfig().coredumpUpload);
+  TEST_ASSERT_TRUE(Config::GetDiagnosticsConfig().logUploadLevel == DiagnosticsLogLevel::Error);
+  TEST_ASSERT_TRUE(Config::SaveFromJSON("{}"));
+  Reload();
+  TEST_ASSERT_TRUE(Config::GetDiagnosticsConfig().logUploadLevel == DiagnosticsLogLevel::None);
 }

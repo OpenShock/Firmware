@@ -93,22 +93,22 @@ static void handleEraseCommand(std::string_view arg, bool isAutomated)
 
 OpenShock::SerialCmds::CommandGroup OpenShock::SerialCmds::CommandHandlers::DiagHandler()
 {
-  auto group = OpenShock::SerialCmds::CommandGroup("diag"sv);
+  auto group = OpenShock::SerialCmds::CommandGroup("diag");
 
 #if CONFIG_OPENSHOCK_DIAG_UPLOAD
-  group.addCommand("coredump"sv, "Get whether crash dumps are uploaded."sv, handleCoredumpCommand);
-  auto& setCoredump = group.addCommand("coredump"sv, "Enable/disable uploading crash dumps."sv, handleCoredumpCommand);
-  setCoredump.addArgument("enabled"sv, "must be a boolean"sv, "true"sv);
+  group.addCommand("coredump", "Get whether crash dumps are uploaded.", handleCoredumpCommand);
+  auto& setCoredump = group.addCommand("coredump", "Enable/disable uploading crash dumps.", handleCoredumpCommand);
+  setCoredump.addArgument("enabled", "must be a boolean", "true");
 
-  group.addCommand("logs"sv, "Get the least severe log level that is uploaded."sv, handleLogsCommand);
-  auto& setLogs = group.addCommand("logs"sv, "Set the least severe log level that is uploaded; none uploads no logs."sv, handleLogsCommand);
-  setLogs.addArgument("level"sv, "none, error, warn, info, debug or verbose"sv, "error"sv);
+  group.addCommand("logs", "Get the least severe log level that is uploaded.", handleLogsCommand);
+  auto& setLogs = group.addCommand("logs", "Set the least severe log level that is uploaded; none uploads no logs.", handleLogsCommand);
+  setLogs.addArgument("level", "none, error, warn, info, debug or verbose", "error");
 
-  group.addCommand("upload"sv, "Upload what is pending now, once the backend is connected."sv, handleUploadCommand);
+  group.addCommand("upload", "Upload what is pending now, once the backend is connected.", handleUploadCommand);
 #endif
 
-  group.addCommand("status"sv, "Show the stored crash dump and what has it."sv, handleStatusCommand);
-  group.addCommand("erase"sv, "Erase the stored crash dump."sv, handleEraseCommand);
+  group.addCommand("status", "Show the stored crash dump and what has it.", handleStatusCommand);
+  group.addCommand("erase", "Erase the stored crash dump.", handleEraseCommand);
 
   return group;
 }

@@ -27,7 +27,7 @@ static void handleStatusCommand(std::string_view arg, bool isAutomated)
 
 static void handleFormatCommand(std::string_view arg, bool isAutomated)
 {
-  if (OpenShock::StringTrim(arg) != "--confirm"sv) {
+  if (OpenShock::StringTrim(arg) != "--confirm") {
     SERPR_ERROR("This destroys everything on the card; run `sd format --confirm` to go ahead");
     return;
   }
@@ -58,12 +58,12 @@ static void handleEjectCommand(std::string_view arg, bool isAutomated)
 
 OpenShock::SerialCmds::CommandGroup OpenShock::SerialCmds::CommandHandlers::SdCardHandler()
 {
-  auto group = OpenShock::SerialCmds::CommandGroup("sd"sv);
+  auto group = OpenShock::SerialCmds::CommandGroup("sd");
 
-  group.addCommand("status"sv, "Show the SD card state."sv, handleStatusCommand);
-  auto& format = group.addCommand("format"sv, "Format the SD card for logs and crash dumps, destroying its contents."sv, handleFormatCommand);
-  format.addArgument("--confirm"sv, "must be --confirm"sv, "--confirm"sv);
-  group.addCommand("eject"sv, "Flush and shut down the SD card so it can be removed."sv, handleEjectCommand);
+  group.addCommand("status", "Show the SD card state.", handleStatusCommand);
+  auto& format = group.addCommand("format", "Format the SD card for logs and crash dumps, destroying its contents.", handleFormatCommand);
+  format.addArgument("--confirm", "must be --confirm", "--confirm");
+  group.addCommand("eject", "Flush and shut down the SD card so it can be removed.", handleEjectCommand);
 
   return group;
 }
