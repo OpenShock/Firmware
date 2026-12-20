@@ -118,6 +118,11 @@ function sendDraft(draft: LedDraft) {
 
 let pendingColor: LedColorPreview | null = null;
 let pendingDraft: LedDraft | null = null;
+let lastDraftSeq: number | null = null;
+
+export function isCurrentDraft(seq: number): boolean {
+  return pendingDraft === null && lastDraftSeq === seq;
+}
 let timer: ReturnType<typeof setTimeout> | null = null;
 let lastSent = 0;
 
@@ -149,7 +154,7 @@ function flushNow() {
   pendingDraft = null;
   pendingColor = null;
   lastSent = Date.now();
-  if (draft) sendDraft(draft);
+  if (draft) lastDraftSeq = sendDraft(draft);
   if (color) sendColor(color);
 }
 

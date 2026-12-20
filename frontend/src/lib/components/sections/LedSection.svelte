@@ -6,6 +6,7 @@
   import { LedRequestError } from '#lib/_fbs/open-shock/serialization/local/led-request-error.js';
   import {
     commitLedDraft,
+    isCurrentDraft,
     LedOverrideLayer,
     LedPattern,
     LedSignal,
@@ -233,9 +234,11 @@
     releaseSeqs.delete(n.seq);
 
     if (n.layer === LedOverrideLayer.Draft) {
+      if (n.reason !== LedOverrideEnd.Committed && !isCurrentDraft(n.seq)) return;
       switch (n.reason) {
         case LedOverrideEnd.Committed: {
-          const saved = commit?.seq === n.seq ? commit.saved : {};
+          if (commit?.seq !== n.seq) return;
+          const saved = commit.saved;
           commit = null;
           // Keep anything moved while the save was in flight; it goes back out as a new draft
           for (const [key, value] of Object.entries(saved) as [SettingKey, number][]) {

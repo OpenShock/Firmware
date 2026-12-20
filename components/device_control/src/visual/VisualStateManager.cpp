@@ -459,6 +459,7 @@ static VisualStateManager::LedStatus statusLocked()
 }
 
 // Caller holds s_applyMutex. Points the timer at the next override deadline.
+static bool s_retryNotices = false;
 static void rearmOverrideTimerLocked()
 {
   if (s_overrideTimer == nullptr) {
@@ -466,6 +467,7 @@ static void rearmOverrideTimerLocked()
   }
   esp_timer_stop(s_overrideTimer);  // ESP_ERR_INVALID_STATE when not running: fine
   auto deadline = s_overrides.NextDeadlineUs();
+  if (s_retryNotices && (!deadline || *deadline > esp_timer_get_time() + 50000)) deadline = esp_timer_get_time() + 50000;
   if (!deadline.has_value()) {
     return;
   }
@@ -499,14 +501,28 @@ namespace {
   };
 }  // namespace
 
-static void postNotices(const PendingNotices& notices)
+// Called under s_applyMutex. Never block the default event loop while posting
+// back to it. Retain failed notices in order and retry even after the last expiry.
+static void postNoticesLocked(const PendingNotices& notices)
 {
-  for (std::size_t i = 0; i < notices.count; ++i) {
-    esp_err_t err = esp_event_post(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_LED_STATUS_CHANGED, &notices.items[i], sizeof(notices.items[i]), pdMS_TO_TICKS(10));
-    if (err != ESP_OK) {
-      OS_LOGW(TAG, "Failed to post the LED status: %s", esp_err_to_name(err));
+  static std::array<VisualStateManager::LedStatusNotice, 16> backlog;
+  static size_t count = 0;
+  for (size_t i = 0; i < notices.count; ++i) {
+    if (count == backlog.size()) {
+      s_postedStatus.reset();
+      OS_LOGW(TAG, "LED notification queue full");
+      break;
     }
+    backlog[count++] = notices.items[i];
   }
+  size_t sent = 0;
+  while (sent < count && esp_event_post(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_LED_STATUS_CHANGED, &backlog[sent], sizeof(backlog[sent]), 0) == ESP_OK) ++sent;
+  if (sent) {
+    for (size_t i = sent; i < count; ++i) backlog[i - sent] = backlog[i];
+    count -= sent;
+  }
+  s_retryNotices = count != 0 || !s_postedStatus.has_value();
+  rearmOverrideTimerLocked();
 }
 
 // Every change to the LEDs goes through here: `change` edits the state under s_applyMutex, then the LEDs, the override
@@ -519,7 +535,6 @@ static void updateLeds(F&& change)
     OpenShock::ScopedLock lock__(&s_applyMutex);
     change(notices);
     applyCurrentLocked();
-    rearmOverrideTimerLocked();
 
     auto status    = statusLocked();
     bool changed   = s_postedStatus != status;
@@ -527,8 +542,8 @@ static void updateLeds(F&& change)
     if (changed && notices.count == 0) {
       notices.add({.kind = VisualStateManager::LedStatusNotice::Kind::StatusChanged, .layer = {}, .reason = {}, .error = {}, .owner = 0, .seq = 0});
     }
+    postNoticesLocked(notices);
   }
-  postNotices(notices);
 }
 
 static void updateVisualState()
@@ -928,6 +943,8 @@ void VisualStateManager::CommitLedDraft(uint8_t owner, uint16_t seq)
   updateLeds([&](PendingNotices& notices) {
     if (s_overrides.IsHeldBy(LedOverrideLayer::Draft, owner) && revision == s_overrides.DraftRevision()) {
       notices.ended(s_overrides.End(LedOverrideLayer::Draft, LedOverrideEnd::Committed, seq));
+    } else {
+      notices.ended(LedOverrideEnded {LedOverrideLayer::Draft, LedOverrideEnd::Committed, owner, seq});
     }
   });
 }
@@ -947,7 +964,8 @@ void VisualStateManager::ReportLedRequestFailed(uint8_t owner, uint16_t seq, Led
 {
   PendingNotices notices;
   notices.failed(owner, seq, error);
-  postNotices(notices);
+  OpenShock::ScopedLock lock__(&s_applyMutex);
+  postNoticesLocked(notices);
 }
 
 void VisualStateManager::ReleaseLedOverrides(uint8_t owner)
@@ -1013,15 +1031,19 @@ void VisualStateManager::RunLedTest()
       {true, 100'000}
     };
     for (uint16_t b = 0; b <= 255; b += 5) {
-      testStep([&] { s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b)); });
-      testStep([&] { s_monoLedDriver->SetPattern(solidOn); });
+      testStep([&] {
+        s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b));
+        s_monoLedDriver->SetPattern(solidOn);
+      });
       vTaskDelay(pdMS_TO_TICKS(20));
     }
 
     OS_LOGI(TAG, "  [Mono] Brightness sweep down");
     for (int16_t b = 255; b >= 0; b -= 5) {
-      testStep([&] { s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b)); });
-      testStep([&] { s_monoLedDriver->SetPattern(solidOn); });
+      testStep([&] {
+        s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b));
+        s_monoLedDriver->SetPattern(solidOn);
+      });
       vTaskDelay(pdMS_TO_TICKS(20));
     }
 
@@ -1031,34 +1053,44 @@ void VisualStateManager::RunLedTest()
 
   // --- Phase 2: RGB LED color test ---
   if (s_rgbLedDriver != nullptr) {
-    testStep([&] { s_rgbLedDriver->SetBrightness(255); });
-
     OS_LOGI(TAG, "  [RGB] Red");
     static const RgbLedDriver::RGBState red[] = {
       {255, 0, 0, 100'000}
     };
-    testStep([&] { s_rgbLedDriver->SetPattern(red); });
+    testStep([&] {
+      s_rgbLedDriver->SetBrightness(255);
+      s_rgbLedDriver->SetPattern(red);
+    });
     vTaskDelay(pdMS_TO_TICKS(1500));
 
     OS_LOGI(TAG, "  [RGB] Green");
     static const RgbLedDriver::RGBState green[] = {
       {0, 255, 0, 100'000}
     };
-    testStep([&] { s_rgbLedDriver->SetPattern(green); });
+    testStep([&] {
+      s_rgbLedDriver->SetBrightness(255);
+      s_rgbLedDriver->SetPattern(green);
+    });
     vTaskDelay(pdMS_TO_TICKS(1500));
 
     OS_LOGI(TAG, "  [RGB] Blue");
     static const RgbLedDriver::RGBState blue[] = {
       {0, 0, 255, 100'000}
     };
-    testStep([&] { s_rgbLedDriver->SetPattern(blue); });
+    testStep([&] {
+      s_rgbLedDriver->SetBrightness(255);
+      s_rgbLedDriver->SetPattern(blue);
+    });
     vTaskDelay(pdMS_TO_TICKS(1500));
 
     OS_LOGI(TAG, "  [RGB] White");
     static const RgbLedDriver::RGBState white[] = {
       {255, 255, 255, 100'000}
     };
-    testStep([&] { s_rgbLedDriver->SetPattern(white); });
+    testStep([&] {
+      s_rgbLedDriver->SetBrightness(255);
+      s_rgbLedDriver->SetPattern(white);
+    });
     vTaskDelay(pdMS_TO_TICKS(1500));
 
     OS_LOGI(TAG, "  [RGB] Color cycle");
@@ -1072,7 +1104,10 @@ void VisualStateManager::RunLedTest()
       {128,   0, 255, 500},
       {255,   0, 255, 500},
     };
-    testStep([&] { s_rgbLedDriver->SetPattern(cycle); });
+    testStep([&] {
+      s_rgbLedDriver->SetBrightness(255);
+      s_rgbLedDriver->SetPattern(cycle);
+    });
     vTaskDelay(pdMS_TO_TICKS(4000));
 
     OS_LOGI(TAG, "  [RGB] Brightness sweep");
@@ -1080,13 +1115,17 @@ void VisualStateManager::RunLedTest()
       {255, 255, 255, 100'000}
     };
     for (uint16_t b = 0; b <= 255; b += 5) {
-      testStep([&] { s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b)); });
-      testStep([&] { s_rgbLedDriver->SetPattern(solidWhite); });
+      testStep([&] {
+        s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b));
+        s_rgbLedDriver->SetPattern(solidWhite);
+      });
       vTaskDelay(pdMS_TO_TICKS(20));
     }
     for (int16_t b = 255; b >= 0; b -= 5) {
-      testStep([&] { s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b)); });
-      testStep([&] { s_rgbLedDriver->SetPattern(solidWhite); });
+      testStep([&] {
+        s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b));
+        s_rgbLedDriver->SetPattern(solidWhite);
+      });
       vTaskDelay(pdMS_TO_TICKS(20));
     }
 
