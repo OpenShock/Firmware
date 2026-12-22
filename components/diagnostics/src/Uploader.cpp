@@ -8,6 +8,7 @@ const char* const TAG = "DiagUpload";
 #include "BoardDescriptor.h"
 #include "Coredump.h"
 #include "diagnostics/Diagnostics.h"
+#include "diagnostics/DiagnosticsConfig.h"
 #include "http/HTTPRequestManager.h"
 #include "Logging.h"
 #include "OpenShock.h"
@@ -100,6 +101,7 @@ static bool uploadCoredump(const char*& result)
 
   HTTP::Client client;
   auto response = client.Upload(target->uri, headers, image->size, [&image](std::size_t offset, uint8_t* buffer, std::size_t capacity) -> int {
+    if (!Config::GetDiagnosticsConfig().coredumpUpload) return -1;
     return Coredump::Read(*image, static_cast<uint32_t>(offset), buffer, capacity) ? static_cast<int>(capacity) : -1;
   }, kAcceptedCodes, kCoredumpTimeoutMs);
   Detail::UnlockCoredump();
@@ -149,6 +151,7 @@ static bool uploadLogs(const char*& result)
 
   HTTP::Client client;
   auto response = client.Upload(target->uri, target->headers, size, [body, size](std::size_t offset, uint8_t* out, std::size_t outCapacity) -> int {
+    if (Config::GetDiagnosticsConfig().logUploadLevel == DiagnosticsLogLevel::None) return -1;
     std::size_t n = std::min(outCapacity, size - offset);
     std::memcpy(out, body + offset, n);
     return static_cast<int>(n);
@@ -169,10 +172,10 @@ bool Detail::RunUploads(const char*& result)
   result  = "ok";
   bool ok = true;
 
-  if (CoredumpUploadEnabled() && CoredumpAwaitingBackend()) {
+  if (Config::GetDiagnosticsConfig().coredumpUpload && CoredumpAwaitingBackend()) {
     ok = uploadCoredump(result) && ok;
   }
-  if (GetStatus().pendingLogBytes > 0) {
+  if (Config::GetDiagnosticsConfig().logUploadLevel != DiagnosticsLogLevel::None && GetStatus().pendingLogBytes > 0) {
     ok = uploadLogs(result) && ok;
   }
 
