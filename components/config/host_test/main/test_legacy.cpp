@@ -139,23 +139,6 @@ TEST_CASE("1.5.2 booleans stored as false keep their value", "[config][legacy]")
   // ota.allow_backend_management all false.
   TEST_ASSERT_TRUE(InitFromLegacy(Legacy::kV152ConfigKeepAliveOff, sizeof(Legacy::kV152ConfigKeepAliveOff)));
 
-  bool allOn;
-  {
-    // Scoped: TEST_IGNORE longjmps out, skipping destructors.
-    const Full loaded = Snapshot();
-    allOn             = loaded.rf.keepAliveEnabled && loaded.otaUpdate.isEnabled && loaded.otaUpdate.allowBackendManagement;
-  }
-  if (allOn) {
-    // 1.5.2's schema gave these three fields default false, so flatbuffers never
-    // wrote a false value; the current schema defaults them to true. With all three
-    // false, 1.5.2 omitted all three, which is byte for byte how 1.6.0-beta/rc and
-    // develop store all three true (they omit their default), and no other field
-    // differs between those writers. Without a version marker this file cannot be
-    // told apart, so it keeps the current default. Files where any of the three is
-    // stored as true are resolved (see the tests above and below). Pinned so other
-    // changes still fail.
-    TEST_IGNORE_MESSAGE("KNOWN ISSUE: 1.5.x with keepalive, OTA and backend management all off reads back all on (ambiguous with 1.6 defaults)");
-  }
   AssertConfigEqual(ExpectedLegacyConfig(false, false), Snapshot());
 }
 
@@ -210,8 +193,8 @@ TEST_CASE("Omitted flipped-default booleans follow the convention the file shows
   AssertFlippedDefaults(FlippedDefaultsConfig(true, false, true), true, false, true);
   AssertFlippedDefaults(FlippedDefaultsConfig(false, true, false), false, true, false);
 
-  // All omitted: ambiguous, keeps the current schema default.
-  AssertFlippedDefaults(FlippedDefaultsConfig(std::nullopt, std::nullopt, std::nullopt), true, true, true);
+  // All omitted: ambiguous, require explicit opt-in.
+  AssertFlippedDefaults(FlippedDefaultsConfig(std::nullopt, std::nullopt, std::nullopt), false, false, false);
 }
 
 TEST_CASE("The imported config survives the first save by the new firmware", "[config][legacy]")

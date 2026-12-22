@@ -104,7 +104,7 @@ namespace {
   // Which convention wrote a buffer shows only when at least one of the three is stored: a stored true can only come
   // from the old schema (1.6+ omits true, and the 2.x wire form stores all three, so it omits none). When that is the
   // case, the omitted ones meant false. A buffer that omits all three is ambiguous (1.5.x with all three off, or 1.6+
-  // with all three on) and keeps the current schema's default (true).
+  // with all three on). Leave these features off until explicitly enabled after migration.
   LegacyBools resolveFlippedDefaults(const Fbs::HubConfig* config)
   {
     const Fbs::RFConfig* rf         = config->rf();
@@ -117,7 +117,8 @@ namespace {
     };
 
     const bool legacyWriter = storedTrue(rf, Fbs::RFConfig::VT_KEEPALIVE_ENABLED) || storedTrue(ota, Fbs::OtaUpdateConfig::VT_IS_ENABLED) || storedTrue(ota, Fbs::OtaUpdateConfig::VT_ALLOW_BACKEND_MANAGEMENT);
-    if (legacyWriter) {
+    const bool ambiguous    = rf && ota && !isStored(rf, Fbs::RFConfig::VT_KEEPALIVE_ENABLED) && !isStored(ota, Fbs::OtaUpdateConfig::VT_IS_ENABLED) && !isStored(ota, Fbs::OtaUpdateConfig::VT_ALLOW_BACKEND_MANAGEMENT);
+    if (legacyWriter || ambiguous) {
       if (rf != nullptr && !isStored(rf, Fbs::RFConfig::VT_KEEPALIVE_ENABLED)) out.keepAliveEnabled = false;
       if (ota != nullptr && !isStored(ota, Fbs::OtaUpdateConfig::VT_IS_ENABLED)) out.otaEnabled = false;
       if (ota != nullptr && !isStored(ota, Fbs::OtaUpdateConfig::VT_ALLOW_BACKEND_MANAGEMENT)) out.allowBackendManagement = false;
