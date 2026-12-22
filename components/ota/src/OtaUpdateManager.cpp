@@ -318,9 +318,8 @@ static bool otaum_flash_www_partition(OpenShock::HTTP::Client& client, const esp
     return false;
   }
 
-  if (!otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::VerifyingFilesystem, 0.0f)) {
-    return false;
-  }
+  // Once the shared portal has changed, a lost progress report must not strand the previous app.
+  otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::VerifyingFilesystem, 0.0f);
 
   // Verify the freshly flashed image
   if (!Www::VerifyPartition(partition)) {
@@ -544,9 +543,8 @@ static void otaum_updatetask(void* arg)
       continue;
     }
 
-    if (!otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::MarkingApplicationBootable, 0.0f)) {
-      continue;
-    }
+    // Once the shared portal has changed, a lost progress report must not strand the previous app.
+    otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::MarkingApplicationBootable, 0.0f);
     // A failed settings write must never leave a new app selected for the next restart.
     if (!Config::SetOtaUpdateStep(OpenShock::OtaUpdateStep::Updated)) {
       _sendFailureMessage("Failed to set OTA update step");
