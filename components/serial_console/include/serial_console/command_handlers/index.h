@@ -18,6 +18,7 @@ namespace OpenShock::SerialCmds::CommandHandlers {
   OpenShock::SerialCmds::CommandGroup NetworksHandler();
   OpenShock::SerialCmds::CommandGroup AccessPointHandler();
   OpenShock::SerialCmds::CommandGroup KeepAliveHandler();
+  OpenShock::SerialCmds::CommandGroup LanHandler();
   OpenShock::SerialCmds::CommandGroup JsonConfigHandler();
   OpenShock::SerialCmds::CommandGroup RfTransmitHandler();
   OpenShock::SerialCmds::CommandGroup FactoryResetHandler();
@@ -40,6 +41,7 @@ namespace OpenShock::SerialCmds::CommandHandlers {
       NetworksHandler(),
       AccessPointHandler(),
       KeepAliveHandler(),
+      LanHandler(),
       JsonConfigHandler(),
       RfTransmitHandler(),
       FactoryResetHandler(),
