@@ -1,5 +1,7 @@
 # LAN API v1
 
+Run `python scripts/lan_setup.py` with pyserial installed in a private terminal. USB mode reads the current state and can replace the key or disable access without exporting other secrets. Opening the port may reset the board. Save the new key in a password manager before confirming the restart. Use status mode after reboot with Python 3.13+ and TLS PSK support to verify connectivity without transmitting RF.
+
 This experimental service is off by default. A trusted serial owner can provision a unique 32-byte random key offline (for example with Python secrets.token_hex(32)). Read the complete configuration over USB with jsonconfig, change only the lan object to {"apiKeyEnabled":true,"apiKey":"<64 hex digits>"} and submit the complete document with jsonconfig. Never put the key in screenshots, shared logs or shell history. Disable with apiKeyEnabled false and an empty key. A settings import restarts the hub. Replacing the key revokes previous clients.
 
 Connect to TCP port 8843 on the station IPv4 address or preferred Ethernet address. The server binds the selected interface and accepts one TLS 1.2 PSK client with identity openshock and the decoded binary key. There is no plaintext fallback. Support requires a client with TLS PSK, so a browser cannot connect directly. Keep the device on an isolated network. Do not forward this port.
