@@ -34,7 +34,8 @@ def test_invalid_key():
         status('localhost', 'not a key')
 
 
-def test_tls_status(monkeypatch):
+@pytest.mark.parametrize('wrong_key', [False, True])
+def test_tls_status(monkeypatch, wrong_key):
     import socket
     import ssl
     from concurrent.futures import ThreadPoolExecutor
@@ -59,5 +60,11 @@ def test_tls_status(monkeypatch):
 
         with ThreadPoolExecutor(1) as pool:
             task = pool.submit(serve)
+            if wrong_key:
+                with pytest.raises(ssl.SSLError):
+                    status('localhost', 'ff' * 32)
+                with pytest.raises(ssl.SSLError):
+                    task.result()
+                return
             assert status('localhost', key.hex()) == dict(estop=False, gateway=True, rfReady=True)
             task.result()
