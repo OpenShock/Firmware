@@ -126,7 +126,20 @@ export function isCurrentDraft(seq: number): boolean {
 let timer: ReturnType<typeof setTimeout> | null = null;
 let lastSent = 0;
 
+let observing = false;
+
 function schedule() {
+  if (!observing) {
+    observing = true;
+    WebSocketClient.Instance.addConnectionStateChangeHandler((state) => {
+      if (state === ConnectionState.CONNECTED) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      pendingDraft = pendingColor = null;
+      lastDraftSeq = null;
+      lastSent = 0;
+    });
+  }
   if (timer !== null) return;
   const wait = Math.max(0, lastSent + MIN_INTERVAL_MS - Date.now());
   timer = setTimeout(flush, wait);
@@ -154,8 +167,12 @@ function flushNow() {
   pendingDraft = null;
   pendingColor = null;
   lastSent = Date.now();
-  if (draft) lastDraftSeq = sendDraft(draft);
+  if (draft) {
+    lastDraftSeq = sendDraft(draft);
+    if (lastDraftSeq === null) return false;
+  }
   if (color) sendColor(color);
+  return true;
 }
 
 /** Previews a color, rate limited: calls faster than every 40 ms collapse into the latest one. */
@@ -185,7 +202,10 @@ export function previewLedPattern(pattern: LedPattern): number | null {
 
 export function stopLedOverride(layer: LedOverrideLayer): number | null {
   if (layer === LedOverrideLayer.Display) pendingColor = null;
-  else pendingDraft = null;
+  else {
+    pendingDraft = null;
+    lastDraftSeq = null;
+  }
   return send(LocalToHubMessagePayload.LedOverrideStopMessage, (fbb, seq) =>
     LedOverrideStopMessage.createLedOverrideStopMessage(fbb, seq, layer)
   );
@@ -194,7 +214,7 @@ export function stopLedOverride(layer: LedOverrideLayer): number | null {
 /** Saves the draft the hub holds; a draft still waiting on the rate limit goes out first. */
 export function commitLedDraft(): number | null {
   if (!connected()) return null;
-  flushNow();
+  if (!flushNow() || lastDraftSeq === null) return null;
   return send(LocalToHubMessagePayload.LedCommitDraftMessage, (fbb, seq) =>
     LedCommitDraftMessage.createLedCommitDraftMessage(fbb, seq)
   );
