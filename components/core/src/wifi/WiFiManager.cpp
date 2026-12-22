@@ -383,7 +383,7 @@ static void evWiFiGotIP6(const ip_event_got_ip6_t& info)
 
   OS_LOGI(TAG, "Got IPv6 address " IPV6ADDR_FMT, IPV6ADDR_ARG(ip6));
 
-  postWiFiState(OPENSHOCK_WIFI_STATE_GOT_IP, kPostWaitFromEventLoop);
+  // This global event also fires for Ethernet and link-local addresses. Only STA_GOT_IP establishes the IPv4 route.
 }
 static void evWiFiDisconnected(const wifi_event_sta_disconnected_t& info)
 {

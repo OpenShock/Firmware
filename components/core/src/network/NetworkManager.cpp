@@ -95,7 +95,7 @@ static void onInterfaceIpChanged(NetworkManager::Interface iface, bool hasIp)
   bool hasAny                            = NetworkManager::HasIP();
   NetworkManager::Interface newPreferred = computePreferred();
 
-  if (hasAny) {
+  if (hasAny && (newPreferred != prevPreferred || (hasIp && iface == newPreferred))) {
     setDefaultNetif(newPreferred);
   }
 
@@ -106,7 +106,7 @@ static void onInterfaceIpChanged(NetworkManager::Interface iface, bool hasIp)
   } else if (hadAny && !hasAny) {
     OS_LOGW(TAG, "Network DOWN");
     postNetworkEvent(OPENSHOCK_EVENT_NETWORK_DOWN, NetworkManager::Interface::None);
-  } else if (hasAny && (hasIp || newPreferred != prevPreferred)) {
+  } else if (hasAny && ((hasIp && iface == newPreferred) || newPreferred != prevPreferred)) {
     OS_LOGI(TAG, "Network GOT_IP via %s (preferred was %s)", ifaceName(newPreferred), ifaceName(prevPreferred));
     postNetworkEvent(OPENSHOCK_EVENT_NETWORK_GOT_IP, newPreferred);
   }
