@@ -35,6 +35,15 @@
       }
     },
     {
+      "name": "ESP32-S3-SuperMini",
+      "displayName": "ESP32-S3-SuperMini",
+      "generator": "Ninja",
+      "binaryDir": "build/ESP32-S3-SuperMini",
+      "cacheVariables": {
+        "OPENSHOCK_BOARD": "ESP32-S3-SuperMini"
+      }
+    },
+    {
       "name": "NodeMCU-32S",
       "displayName": "NodeMCU-32S",
       "generator": "Ninja",
@@ -151,6 +160,10 @@
     {
       "name": "ESP32-C3-SuperMini",
       "configurePreset": "ESP32-C3-SuperMini"
+    },
+    {
+      "name": "ESP32-S3-SuperMini",
+      "configurePreset": "ESP32-S3-SuperMini"
     },
     {
       "name": "NodeMCU-32S",

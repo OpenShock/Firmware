@@ -11,6 +11,7 @@
       "options": [
         "DFRobot-Firebeetle2-ESP32E",
         "ESP32-C3-SuperMini",
+        "ESP32-S3-SuperMini",
         "NodeMCU-32S",
         "OpenShock-Core-V1",
         "OpenShock-Core-V2",
