@@ -10,6 +10,7 @@
       "default": "OpenShock-Core-V2",
       "options": [
         "DFRobot-Firebeetle2-ESP32E",
+        "ESP32-C3-SuperMini",
         "NodeMCU-32S",
         "OpenShock-Core-V1",
         "OpenShock-Core-V2",
