@@ -38,6 +38,7 @@ def test_fragment_defaults_to_no_pins(tmp_path):
     assert (spec.rf_tx_gpio, spec.estop_gpio, spec.led_gpio, spec.ws2812b_gpio) == (-1, -1, -1, -1)
     assert spec.gpio_bypass == ()
     assert spec.estop_latching is False
+    assert spec.led_active_low is False
     assert spec.flags == 0
 
 
@@ -47,6 +48,14 @@ def test_fragment_sets_the_estop_latching_flag(tmp_path):
     )
     assert spec.estop_latching is True
     assert spec.flags == boards.FLAG_ESTOP_LATCHING
+
+
+def test_fragment_sets_the_led_active_low_flag(tmp_path):
+    spec = boards.read_board_fragment(
+        write_fragment(tmp_path, 'Inverted', 'CONFIG_IDF_TARGET="esp32c3"\nOPENSHOCK_LED_ACTIVE_LOW=y\n')
+    )
+    assert spec.led_active_low is True
+    assert spec.flags == boards.FLAG_LED_ACTIVE_LOW
 
 
 @pytest.mark.parametrize(
