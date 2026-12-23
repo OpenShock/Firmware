@@ -10,6 +10,7 @@ const char* const TAG = "Config::WiFiCredentials";
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <utility>
 
 using namespace OpenShock::Config;
@@ -135,7 +136,7 @@ std::vector<uint8_t> WiFiCredentials::ToBlob() const
   blob.push_back(kBlobVersion);
   blob.push_back(id);
   blob.push_back(toBlobAuthMode(authMode));
-  blob.append_range(bssid);
+  blob.insert(blob.end(), std::begin(bssid), std::end(bssid));
   blob.push_back(static_cast<uint8_t>(std::min<std::size_t>(ssid.size(), 255)));
   blob.insert(blob.end(), ssid.begin(), ssid.begin() + std::min<std::size_t>(ssid.size(), 255));
   blob.push_back(static_cast<uint8_t>(std::min<std::size_t>(password.size(), 255)));
