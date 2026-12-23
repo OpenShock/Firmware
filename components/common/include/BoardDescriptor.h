@@ -40,6 +40,7 @@
 // BoardDescriptor::flags bits.
 #define OPENSHOCK_BOARD_FLAG_LED_SWAP_RG    (1u << 0)  // The WS2812B expects RGB rather than GRB order
 #define OPENSHOCK_BOARD_FLAG_ESTOP_LATCHING (1u << 1)  // The E-Stop is a latching switch by default rather than a momentary button
+#define OPENSHOCK_BOARD_FLAG_LED_ACTIVE_LOW (1u << 2)  // The status LED on ledGpio lights when the pin is low
 
 namespace OpenShock {
   struct alignas(8) BoardDescriptor {

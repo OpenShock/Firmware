@@ -26,6 +26,15 @@
       }
     },
     {
+      "name": "ESP32-C3-SuperMini",
+      "displayName": "ESP32-C3-SuperMini",
+      "generator": "Ninja",
+      "binaryDir": "build/ESP32-C3-SuperMini",
+      "cacheVariables": {
+        "OPENSHOCK_BOARD": "ESP32-C3-SuperMini"
+      }
+    },
+    {
       "name": "NodeMCU-32S",
       "displayName": "NodeMCU-32S",
       "generator": "Ninja",
@@ -138,6 +147,10 @@
     {
       "name": "DFRobot-Firebeetle2-ESP32E",
       "configurePreset": "DFRobot-Firebeetle2-ESP32E"
+    },
+    {
+      "name": "ESP32-C3-SuperMini",
+      "configurePreset": "ESP32-C3-SuperMini"
     },
     {
       "name": "NodeMCU-32S",
