@@ -98,6 +98,15 @@
       }
     },
     {
+      "name": "Waveshare-ESP32-C3-Zero",
+      "displayName": "Waveshare-ESP32-C3-Zero",
+      "generator": "Ninja",
+      "binaryDir": "build/Waveshare-ESP32-C3-Zero",
+      "cacheVariables": {
+        "OPENSHOCK_BOARD": "Waveshare-ESP32-C3-Zero"
+      }
+    },
+    {
       "name": "Waveshare_esp32_s3_zero",
       "displayName": "Waveshare_esp32_s3_zero",
       "generator": "Ninja",
@@ -179,6 +188,10 @@
     {
       "name": "Seeed-Xiao-ESP32S3",
       "configurePreset": "Seeed-Xiao-ESP32S3"
+    },
+    {
+      "name": "Waveshare-ESP32-C3-Zero",
+      "configurePreset": "Waveshare-ESP32-C3-Zero"
     },
     {
       "name": "Waveshare_esp32_s3_zero",
