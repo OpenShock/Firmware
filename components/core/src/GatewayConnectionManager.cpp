@@ -138,7 +138,7 @@ AccountLinkResultCode GatewayConnectionManager::Link(std::string_view linkCode)
     return AccountLinkResultCode::NoInternetConnection;
   }
 
-  OS_LOGD(TAG, "Attempting to link to account using code %.*s", static_cast<int>(linkCode.length()), linkCode.data());
+  OS_LOGD(TAG, "Attempting to link to account");
 
   if (linkCode.length() != LINK_CODE_LENGTH) {
     OS_LOGE(TAG, "Invalid link code length: expected %zu, got %zu", static_cast<size_t>(LINK_CODE_LENGTH), linkCode.length());

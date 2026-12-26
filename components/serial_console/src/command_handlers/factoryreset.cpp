@@ -1,3 +1,4 @@
+#include "serial/Serial.h"
 #include "serial_console/command_handlers/common.h"
 #include "serial_console/SerialInputHandler.h"
 
@@ -12,6 +13,7 @@ static void handleFactoryResetCommand(std::string_view arg, bool isAutomated)
   OS_SERIAL_PRINTLN("Resetting to factory defaults...");
   OpenShock::Config::FactoryReset();
   OS_SERIAL_PRINTLN("Restarting...");
+  OpenShock::Serial::Flush();
   esp_restart();
 }
 
