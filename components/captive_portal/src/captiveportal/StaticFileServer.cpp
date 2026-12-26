@@ -9,7 +9,6 @@ const char* const TAG = "CaptivePortalStatic";
 #include "hwutil/PartitionUtils.h"
 #include "Logging.h"
 #include "rfc8908/RFC8908Handler.h"
-#include "SimpleMutex.h"
 #include "StringHelpers.h"
 #include "util/HexUtils.h"
 
@@ -21,65 +20,6 @@ const char* const TAG = "CaptivePortalStatic";
 #include <string_view>
 
 using namespace OpenShock;
-
-namespace {
-  // Hashing a whole partition takes a noticeable time and its content only changes through OTA, which restarts the
-  // device, so each partition is hashed once per boot. Entries are only ever appended, under the mutex, so a pointer
-  // into the table stays valid.
-  struct PartitionHash {
-    const esp_partition_t* partition;
-    char hash[65];
-  };
-  constexpr std::size_t kMaxHashedPartitions = 2;
-  PartitionHash s_partitionHashes[kMaxHashedPartitions];
-  std::size_t s_partitionHashCount = 0;
-  SimpleMutex s_partitionHashesMutex;
-
-  // Caller holds s_partitionHashesMutex
-  const char* findPartitionHash(const esp_partition_t* partition)
-  {
-    for (std::size_t i = 0; i < s_partitionHashCount; ++i) {
-      if (s_partitionHashes[i].partition == partition) {
-        return s_partitionHashes[i].hash;
-      }
-    }
-    return nullptr;
-  }
-}  // namespace
-
-/// @brief The partition's SHA-256 as hex, computed on first use. Null for a null partition, if hashing failed, or if
-///        the table is full.
-static const char* getPartitionHash(const esp_partition_t* partition)
-{
-  if (partition == nullptr) {
-    return nullptr;
-  }
-  {
-    ScopedLock lock__(&s_partitionHashesMutex);
-    if (const char* hash = findPartitionHash(partition)) {
-      return hash;
-    }
-  }
-
-  // Hash with the mutex released: a retired instance's httpd task may be looking up its own tag meanwhile
-  char hash[65];
-  if (!TryGetPartitionHash(partition, hash)) {
-    return nullptr;
-  }
-
-  ScopedLock lock__(&s_partitionHashesMutex);
-  if (const char* existing = findPartitionHash(partition)) {
-    return existing;  // Another task hashed the same partition meanwhile
-  }
-  if (s_partitionHashCount == kMaxHashedPartitions) {
-    OS_LOGW(TAG, "Partition hash table full, not caching");
-    return nullptr;
-  }
-  PartitionHash& entry = s_partitionHashes[s_partitionHashCount++];
-  entry.partition      = partition;
-  std::memcpy(entry.hash, hash, sizeof(hash));
-  return entry.hash;
-}
 
 static const char* contentTypeForPath(std::string_view path)
 {
@@ -293,9 +233,13 @@ CaptivePortal::StaticFileServer::StaticFileServer()
     OS_LOGE(TAG, "/www/index.html(.gz) not found, serving error page");
     m_partition.unmount();
   } else {
-    // Hash now, so the first request doesn't pay for it
-    const char* hash = getPartitionHash(partition);
-    OS_LOGI(TAG, "Serving files from littlefs (hash: %s)", hash != nullptr ? hash : "?");
+    // Hashed on every mount, not once per boot: an update writes this partition and, when a later step fails, carries
+    // on without a restart. A tag from before would then answer 304 for files that no longer exist.
+    char hash[65];
+    if (TryGetPartitionHash(partition, hash)) {
+      m_etag = hash;
+    }
+    OS_LOGI(TAG, "Serving files from littlefs (hash: %s)", !m_etag.empty() ? m_etag.c_str() : "?");
   }
 }
 
@@ -303,10 +247,10 @@ void CaptivePortal::StaticFileServer::registerHandler(httpd_handle_t server)
 {
   // Decided once: the assets are mounted in the constructor and stay that way until destruction
   if (m_www.isMounted() || m_partition.isMounted()) {
-    CaptivePortal::registerHandler(server, "/*", HTTP_GET, &StaticFileServer::staticFileHandler, this);
-    CaptivePortal::registerHandler(server, "/*", HTTP_HEAD, &StaticFileServer::staticFileHandler, this);
+    CaptivePortal::registerHandler<&StaticFileServer::staticFileHandler>(server, "/*", HTTP_GET, this);
+    CaptivePortal::registerHandler<&StaticFileServer::staticFileHandler>(server, "/*", HTTP_HEAD, this);
   } else {
-    CaptivePortal::registerHandler(server, "/*", HTTP_GET, &StaticFileServer::missingFsHandler, nullptr);
+    CaptivePortal::registerHandler<&StaticFileServer::missingFsHandler>(server, "/*", HTTP_GET, nullptr);
   }
 }
 
@@ -420,8 +364,8 @@ esp_err_t CaptivePortal::StaticFileServer::serveFromLittlefs(httpd_req_t* req, s
   // The two encodings are different representations, so they get different tags. Keep the quoted tag alive until
   // after send.
   std::string etag;
-  if (const char* fsHash = getPartitionHash(m_partition.partition())) {
-    etag = std::string("\"") + fsHash + (gzip ? "-gz\"" : "\"");
+  if (!m_etag.empty()) {
+    etag = "\"" + m_etag + (gzip ? "-gz\"" : "\"");
   }
 
   Representation rep {

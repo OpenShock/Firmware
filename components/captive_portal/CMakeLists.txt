@@ -11,17 +11,19 @@ idf_component_register(
   SRCS              "src/captiveportal/ApiHandlers.cpp"
                     "src/captiveportal/CaptivePortalConfig.cpp"
                     "src/captiveportal/CaptivePortalInstance.cpp"
+                    "src/captiveportal/HttpParams.cpp"
                     "src/captiveportal/HttpUtils.cpp"
                     "src/captiveportal/Manager.cpp"
                     "src/captiveportal/StaticFileServer.cpp"
                     "src/captiveportal/WebSocketEndpoint.cpp"
+                    "src/captiveportal/WsOutbox.cpp"
   INCLUDE_DIRS      "include"
   PRIV_INCLUDE_DIRS "src"
   REQUIRES          config serialization                              # its config section (captiveportal/CaptivePortalConfig.h)
   PRIV_REQUIRES     core device_control                        # wifi/gateway/message handlers/AppHooks; Config::; CommandHandler/EStopManager
                     common chipset logging temporal osjson serialization   # foundation utilities, json, HubToLocalMessage fbs
                     dns_server fs http hwutil rfc8908 www                # DNSServer, LfsPartition (1.x layout), ContentTypes, PartitionUtils, RFC8908Handler, the www image
-                    esp_http_server esp_netif esp_timer esp_wifi
+                    esp_http_server esp_netif esp_event esp_timer esp_wifi lwip
 )
 
 # Match core: IDF compiles application components with -Werror, the legacy build did not.

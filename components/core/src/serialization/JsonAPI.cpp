@@ -163,8 +163,8 @@ std::optional<JsonAPI::HubInfoResponse> JsonAPI::ParseHubInfoJsonResponse(int co
 
     auto shockerModelType = OpenShock::TryParseShockerModelType(*shockerModel, true);  // PetTrainer is a typo in the API, we pass true to allow it
     if (!shockerModelType) {
-      LOG_INVALID_JSON("value at 'shocker.model' is not a valid shocker model", shocker["model"]);
-      return std::nullopt;
+      LOG_INVALID_JSON("unknown shocker model, skipping entry", shocker["model"]);
+      continue;
     }
 
     out.shockers.push_back({.id = std::move(*shockerId), .rfId = shockerRfIdU16, .model = *shockerModelType});

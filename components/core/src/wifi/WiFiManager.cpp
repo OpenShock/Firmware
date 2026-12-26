@@ -14,6 +14,7 @@ const char* const TAG = "WiFiManager";
 #include "util/TaskUtils.h"
 #include "wifi/WiFiConfig.h"
 #include "wifi/WiFiNetwork.h"
+#include "wifi/WiFiPolicy.h"
 #include "wifi/WiFiScanManager.h"
 
 #include <esp_netif.h>
@@ -48,6 +49,9 @@ static const char* wifiDisconnectReason(uint8_t reason)
       return "Network not found, is it in range?";
     case WIFI_REASON_BEACON_TIMEOUT:
       return "Lost connection to the network, out of range?";
+    case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+    case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+      return "The network's security is weaker than when it was saved, save it again to connect";
     case WIFI_REASON_CONNECTION_FAIL:
       return "Could not connect to the network";
 
@@ -94,8 +98,15 @@ static std::atomic<WiFiState> s_wifiState {WiFiState::Disconnected};
 static uint8_t s_connectedBSSID[6]                   = {0};  // Guarded by s_networksMutex
 static std::atomic<uint8_t> s_connectedCredentialsID = 0;
 static std::atomic<uint8_t> s_preferredCredentialsID = 0;
+// Set when the user disconnects: the hub then stays offline until it is told to connect (Connect, Save) or restarts,
+// instead of the update task rejoining the network a second later.
+static std::atomic<bool> s_autoConnectHold = false;
+// The connect under way is a background try for a hidden network that may not even be in range: failing is expected,
+// so it is not reported to the user.
+static std::atomic<bool> s_hiddenConnect = false;
 static OpenShock::SimpleMutex s_networksMutex;
 static std::vector<WiFiNetwork> s_wifiNetworks;
+static WiFiPolicy::HiddenConnectSchedule s_hiddenSchedule(CONFIG_OPENSHOCK_WIFI_CONNECT_BACKOFF_MAX_MS);  // Guarded by s_networksMutex
 
 // Skip serializing when no portal is running
 static void portalBroadcastNetworkEvent(Serialization::Types::WifiNetworkEventType eventType, const WiFiNetwork& network)
@@ -143,14 +154,9 @@ static bool isConnectRateLimited(const WiFiNetwork& net)
     return false;
   }
 
-  // Back off from the first failure: 2 s, 4 s, 8 s, ... capped at CONFIG_OPENSHOCK_WIFI_CONNECT_BACKOFF_MAX_MS. Every attempt is an all-channel scan that
-  // takes the radio off the captive portal AP's channel, so retrying every second starves portal clients.
-  int64_t now     = OpenShock::millis();
-  int64_t diff    = now - net.lastConnectAttempt;
-  uint16_t shift  = std::min<uint16_t>(net.connectAttempts, 20);  // 1000 << 20 is past the largest cap
-  int64_t backoff = std::min<int64_t>(1000LL << shift, CONFIG_OPENSHOCK_WIFI_CONNECT_BACKOFF_MAX_MS);
-
-  return diff < backoff;
+  // Back off from the first failure. Every attempt is an all-channel scan that takes the radio off the captive portal
+  // AP's channel, so retrying every second starves portal clients.
+  return OpenShock::millis() - net.lastConnectAttempt < WiFiPolicy::ConnectBackoffMs(net.connectAttempts, CONFIG_OPENSHOCK_WIFI_CONNECT_BACKOFF_MAX_MS);
 }
 
 static bool isSaved(Util::FunctionRef<bool(const Config::WiFiCredentials&)> predicate)
@@ -193,25 +199,62 @@ static std::vector<WiFiNetwork>::iterator findNetworkByBSSID(const uint8_t (&bss
   return Config::TryGetWiFiCredentialsByID(best->credentialsID);
 }
 
-// Requires s_networksMutex. Records the attempt and rejects the network if its scanned auth mode is weaker than expected.
-// Returns the scanned channel of the strongest BSSID (0 if not scanned), or nullopt if the network is rejected.
-[[nodiscard]] static std::optional<uint8_t> prepareConnectAttempt(const std::string& ssid, wifi_auth_mode_t expectedAuthMode)
+// Requires s_networksMutex. A saved network to try although no scan entry names it, or nullopt. Only while the last
+// scans saw an access point that hides its name and could be it: otherwise the network is just out of range.
+[[nodiscard]] static std::optional<OpenShock::Config::WiFiCredentials> getNextHiddenNetwork()
 {
-  auto it = findNetworkBySSID(ssid.c_str());
-  if (it == s_wifiNetworks.end()) {
-    return uint8_t {0};  // Not scanned (hidden or out of range); nothing to validate against
-  }
-
-  // Reject if the AP's auth mode is weaker than expected (evil twin protection)
-  if (expectedAuthMode != WIFI_AUTH_MAX && it->authMode < expectedAuthMode) {
-    OS_LOGW(TAG, "Rejecting network %s: auth mode %d is weaker than expected %d", ssid.c_str(), it->authMode, expectedAuthMode);
+  if (std::none_of(s_wifiNetworks.begin(), s_wifiNetworks.end(), [](const WiFiNetwork& net) { return net.ssid[0] == '\0'; })) {
     return std::nullopt;
   }
 
-  it->connectAttempts++;
-  it->lastConnectAttempt = OpenShock::millis();
+  std::vector<uint8_t> candidates;
+  for (const auto& creds : Config::GetWiFiCredentials()) {
+    if (findNetworkBySSID(creds.ssid.c_str()) != s_wifiNetworks.end()) {
+      continue;  // Its name is known, so getNextWiFiNetwork() handles it
+    }
+    auto it = findNetwork([&creds](const WiFiNetwork& net) { return net.ssid[0] == '\0' && WiFiPolicy::IsAuthModeAcceptable(net.authMode, creds.authMode); });
+    if (it != s_wifiNetworks.end()) {
+      candidates.push_back(creds.id);
+    }
+  }
 
-  return it->channel;
+  auto id = s_hiddenSchedule.next(candidates, OpenShock::millis());
+  if (!id) {
+    return std::nullopt;
+  }
+  return Config::TryGetWiFiCredentialsByID(*id);
+}
+
+// Requires s_networksMutex. Records the attempt, on every access point of the network since esp_wifi picks among them,
+// and rejects the network if none of them offers the expected security. Returns the channel of the strongest one that
+// does (0 if the network was not scanned), or nullopt if it is rejected.
+[[nodiscard]] static std::optional<uint8_t> prepareConnectAttempt(const std::string& ssid, wifi_auth_mode_t expectedAuthMode)
+{
+  bool scanned = false;
+  std::optional<uint8_t> channel;
+  for (WiFiNetwork& net : s_wifiNetworks) {
+    if (ssid != net.ssid) {
+      continue;
+    }
+    scanned = true;
+
+    // A rejected network counts as attempted too: it would otherwise stay the most attractive one, and no other saved
+    // network would ever get a turn
+    net.connectAttempts++;
+    net.lastConnectAttempt = OpenShock::millis();
+
+    if (!channel && WiFiPolicy::IsAuthModeAcceptable(net.authMode, expectedAuthMode)) {
+      channel = net.channel;
+    }
+  }
+
+  if (!scanned) {
+    return uint8_t {0};  // Hidden or out of range; esp_wifi applies the auth mode threshold to whatever it finds
+  }
+  if (!channel) {
+    OS_LOGW(TAG, "Rejecting network %s: its auth mode is weaker than the expected %d", ssid.c_str(), expectedAuthMode);
+  }
+  return channel;
 }
 
 [[nodiscard]] static std::optional<WiFiNetwork> getConnectedAPNetwork(uint8_t credentialsId)
@@ -226,7 +269,7 @@ static std::vector<WiFiNetwork>::iterator findNetworkByBSSID(const uint8_t (&bss
 
 // Must be called without s_networksMutex held, after prepareConnectAttempt(). A known `channel` (from a scan) lets
 // esp_wifi probe just that channel instead of sweeping all of them.
-static bool connectWiFi(const std::string& ssid, const std::string& password, const uint8_t* pinnedBssid = nullptr, uint8_t channel = 0)
+static bool connectWiFi(const std::string& ssid, const std::string& password, wifi_auth_mode_t expectedAuthMode, const uint8_t* pinnedBssid = nullptr, uint8_t channel = 0)
 {
   if (ssid.empty()) {
     OS_LOGW(TAG, "Cannot connect to network with empty SSID");
@@ -247,6 +290,12 @@ static bool connectWiFi(const std::string& ssid, const std::string& password, co
   config.sta.channel           = channel;
   config.sta.sort_method       = WIFI_CONNECT_AP_BY_SIGNAL;
   config.sta.failure_retry_cnt = 3;
+  // esp_wifi picks the access point, and may see ones the scan list doesn't: have it apply the same minimum. Left alone
+  // when the saved mode says nothing (esp_wifi then requires WPA2 for a password it could be used with).
+  // Enterprise modes are left alone too, a passphrase can't join those anyway.
+  if (int strength = WiFiPolicy::AuthStrength(expectedAuthMode); strength > 0 && strength < WiFiPolicy::kEnterpriseStrength) {
+    config.sta.threshold.authmode = expectedAuthMode;
+  }
   if (pinnedBssid != nullptr) {
     config.sta.bssid_set = true;
     std::memcpy(config.sta.bssid, pinnedBssid, sizeof(config.sta.bssid));
@@ -289,6 +338,26 @@ static void evWiFiConnected(const wifi_event_sta_connected_t& info)
 
   memcpy(s_connectedBSSID, info.bssid, sizeof(s_connectedBSSID));
 
+  // By the name that was joined, not by the scan entry: a hidden network's entry has neither name nor credentials.
+  // Looked up under s_networksMutex, see Forget().
+  const uint8_t credentialsId = Config::GetWiFiCredentialsIDbySSID(ssid);
+  s_connectedCredentialsID.store(credentialsId, std::memory_order_relaxed);
+
+  // Every connect starts from saved credentials, so none means they were forgotten while connecting
+  if (credentialsId == 0) {
+    OS_LOGW(TAG, "Credentials for \"%s\" were removed while connecting, disconnecting", ssid);
+    lock__.unlock();  // Not across a driver call
+    esp_wifi_disconnect();
+    return;
+  }
+
+  // The entry learns the name of a hidden network, so it is listed, and rejoined, like any other
+  auto it = findNetworkByBSSID(info.bssid);
+  if (it != s_wifiNetworks.end()) {
+    memcpy(it->ssid, ssid, sizeof(it->ssid));
+    it->credentialsID = credentialsId;
+  }
+
   // A successful connection clears the retry throttling for every BSSID of this network
   for (WiFiNetwork& net : s_wifiNetworks) {
     if (strcmp(net.ssid, ssid) == 0) {
@@ -296,39 +365,13 @@ static void evWiFiConnected(const wifi_event_sta_connected_t& info)
       net.lastConnectAttempt = 0;
     }
   }
+  s_hiddenSchedule.reset(credentialsId);
 
-  auto it = findNetworkByBSSID(info.bssid);
   if (it == s_wifiNetworks.end()) {
-    s_connectedCredentialsID.store(0, std::memory_order_relaxed);
-
-    OS_LOGW(TAG, "Connected to unscanned network \"%s\", BSSID: " BSSID_FMT, ssid, BSSID_ARG(info.bssid));
-
-    const uint8_t credentialsId = Config::GetWiFiCredentialsIDbySSID(ssid);
-    if (credentialsId != 0) {
-      s_connectedCredentialsID.store(credentialsId, std::memory_order_relaxed);
-    }
-
-    // Every connect starts from saved credentials, so none means they were forgotten while connecting
-    if (credentialsId == 0) {
-      OS_LOGW(TAG, "Credentials for \"%s\" were removed while connecting, disconnecting", ssid);
-      lock__.unlock();  // Not across a driver call
-      esp_wifi_disconnect();
-      return;
-    }
-
+    OS_LOGI(TAG, "Connected to unscanned network \"%s\", BSSID: " BSSID_FMT, ssid, BSSID_ARG(info.bssid));
     if (auto network = getConnectedAPNetwork(credentialsId)) {
       portalBroadcastNetworkEvent(Serialization::Types::WifiNetworkEventType::Connected, *network);
     }
-
-    return;
-  }
-
-  s_connectedCredentialsID.store(it->credentialsID, std::memory_order_relaxed);
-
-  if (it->credentialsID == 0) {
-    OS_LOGW(TAG, "Credentials for %s were removed while connecting, disconnecting", ssid);
-    lock__.unlock();  // Not across a driver call
-    esp_wifi_disconnect();
     return;
   }
 
@@ -361,6 +404,9 @@ static void evWiFiGotIP6(const ip_event_got_ip6_t& info)
 }
 static void evWiFiDisconnected(const wifi_event_sta_disconnected_t& info)
 {
+  // Read before the state changes: from then on the update task may start the next connect
+  const bool quiet = s_hiddenConnect.load(std::memory_order_relaxed) && s_wifiState.load(std::memory_order_relaxed) != WiFiState::Connected;
+
   s_wifiState.store(WiFiState::Disconnected, std::memory_order_relaxed);
   s_connectedCredentialsID.store(0, std::memory_order_relaxed);
   postWiFiState(OPENSHOCK_WIFI_STATE_DISCONNECTED);
@@ -385,8 +431,8 @@ static void evWiFiDisconnected(const wifi_event_sta_disconnected_t& info)
     portalBroadcastNetworkEvent(Serialization::Types::WifiNetworkEventType::Disconnected, net);
   }
 
-  // Send error message for unexpected disconnects (not user-initiated)
-  if (info.reason != WIFI_REASON_ASSOC_LEAVE) {
+  // Send error message for unexpected disconnects (not user-initiated, nor a background try for a hidden network)
+  if (info.reason != WIFI_REASON_ASSOC_LEAVE && !quiet) {
     const char* friendlyReason = wifiDisconnectReason(info.reason);
     if (friendlyReason != nullptr) {
       portalBroadcastError(friendlyReason);
@@ -435,8 +481,9 @@ static void evWiFiScanStatusChanged(OpenShock::WiFiScanStatus status)
 {
   ScopedLock lock__(&s_networksMutex);
 
-  // If the scan started, remove any networks that have not been seen in the last 3 scans
-  if (status == OpenShock::WiFiScanStatus::Started) {
+  // Once a scan completed, remove any networks that have not been seen in the last 3. Its results are already in, which
+  // reset the count of those it saw. A scan that failed or was aborted says nothing about what is in range.
+  if (status == OpenShock::WiFiScanStatus::Completed) {
     std::vector<WiFiNetwork> lostNetworks;
     for (auto it = s_wifiNetworks.begin(); it != s_wifiNetworks.end();) {
       if (++it->scansMissed > 3) {
@@ -476,8 +523,12 @@ static void evWiFiNetworksDiscovery(const std::vector<const wifi_ap_record_t*>& 
 
     auto it = findNetworkByBSSID(record->bssid);
     if (it != s_wifiNetworks.end()) {
-      // Update the network
-      memcpy(it->ssid, record->ssid, sizeof(it->ssid));
+      // Update the network. A hidden one keeps the name it was joined by.
+      if (record->ssid[0] != '\0') {
+        memcpy(it->ssid, record->ssid, sizeof(it->ssid));
+      } else {
+        credsId = Config::GetWiFiCredentialsIDbySSID(it->ssid);
+      }
       it->channel       = record->primary;
       it->rssi          = record->rssi;
       it->authMode      = record->authmode;
@@ -511,6 +562,7 @@ static bool tryConnect()
 {
   std::optional<Config::WiFiCredentials> creds;
   uint8_t channel = 0;
+  bool hidden     = false;
 
   // Select the target network, validate it and mark it as attempted under lock, then release before connecting
   {
@@ -523,21 +575,39 @@ static bool tryConnect()
         OS_LOGE(TAG, "Failed to find credentials with ID %u", preferredId);
         return false;
       }
-    } else {
-      creds = getNextWiFiNetwork();
-      if (!creds) {
+      auto scannedChannel = prepareConnectAttempt(creds->ssid, creds->authMode);
+      if (!scannedChannel) {
         return false;
       }
-    }
-
-    auto scannedChannel = prepareConnectAttempt(creds->ssid, creds->authMode);
-    if (!scannedChannel) {
+      channel = *scannedChannel;
+    } else if (s_autoConnectHold.load(std::memory_order_relaxed)) {
       return false;
+    } else {
+      // A rejected network is backed off, so each round has fewer candidates
+      while ((creds = getNextWiFiNetwork())) {
+        if (auto scannedChannel = prepareConnectAttempt(creds->ssid, creds->authMode)) {
+          channel = *scannedChannel;
+          break;
+        }
+      }
+      if (!creds) {
+        creds  = getNextHiddenNetwork();
+        hidden = true;
+        if (!creds) {
+          return false;
+        }
+      }
     }
-    channel = *scannedChannel;
   }
 
-  return connectWiFi(creds->ssid, creds->password, creds->HasPinnedBSSID() ? creds->bssid.data() : nullptr, channel);
+  s_hiddenConnect.store(hidden, std::memory_order_relaxed);
+  bool started = connectWiFi(creds->ssid, creds->password, creds->authMode, creds->HasPinnedBSSID() ? creds->bssid.data() : nullptr, channel);
+
+  // A Disconnect() since the check above came too early to stop this connect
+  if (started && s_autoConnectHold.load(std::memory_order_relaxed)) {
+    esp_wifi_disconnect();
+  }
+  return started;
 }
 
 // Published once the update task exists; wakes before that are no-ops and its 1 s poll picks the work up
@@ -647,6 +717,7 @@ bool WiFiManager::Init()
 // Hands the connection to the update task, which validates auth mode / BSSID pin and owns the WiFi state.
 static void requestConnect(uint8_t credentialsId)
 {
+  s_autoConnectHold.store(false, std::memory_order_relaxed);
   s_preferredCredentialsID.store(credentialsId, std::memory_order_relaxed);
   if (s_wifiState.load(std::memory_order_relaxed) != WiFiState::Disconnected) {
     esp_wifi_disconnect();
@@ -685,6 +756,7 @@ bool WiFiManager::Save(const char* ssid, std::string_view password, bool connect
   std::optional<WiFiNetwork> saved;
   {
     ScopedLock lock__(&s_networksMutex);
+    s_hiddenSchedule.reset(id);  // The id may have belonged to another network, or the password changed
     for (auto& net : s_wifiNetworks) {
       if (strcmp(net.ssid, ssid) == 0) {
         net.credentialsID = id;
@@ -745,7 +817,7 @@ bool WiFiManager::Forget(const char* ssid)
   }
 
   if (connected) {
-    WiFiManager::Disconnect();
+    esp_wifi_disconnect();  // Not Disconnect(): other saved networks may be joined instead
   }
 
   if (!removed) {
@@ -789,10 +861,12 @@ bool WiFiManager::Connect(const char* ssid)
     return false;
   }
 
+  s_autoConnectHold.store(false, std::memory_order_relaxed);
+
   if (s_connectedCredentialsID.load(std::memory_order_relaxed) != creds->id) {
     // Preference first: the update task may reconnect as soon as the DISCONNECTED event lands
     s_preferredCredentialsID.store(creds->id, std::memory_order_relaxed);
-    Disconnect();
+    esp_wifi_disconnect();
     return true;
   }
 
@@ -806,6 +880,8 @@ bool WiFiManager::Connect(const char* ssid)
 
 void WiFiManager::Disconnect()
 {
+  s_autoConnectHold.store(true, std::memory_order_relaxed);
+  s_preferredCredentialsID.store(0, std::memory_order_relaxed);
   esp_wifi_disconnect();
 }
 

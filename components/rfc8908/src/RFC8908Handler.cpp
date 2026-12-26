@@ -3,6 +3,7 @@
 const char* const TAG = "RFC8908Handler";
 
 #include "Logging.h"
+#include "rfc8908/HostPolicy.h"
 
 #include "json/Json.h"
 
@@ -15,6 +16,21 @@ using namespace OpenShock;
 static const char* s_apIpv4 = "4.3.2.1";
 
 static const char* const captivePortalApiPath = "/captive-portal/api";
+
+bool RFC8908::IsForeignHost(httpd_req_t* req)
+{
+  // Long enough for any IPv4 literal with a port. A longer Host comes back truncated, so it is a name (or an IPv6
+  // literal, which is recognized by its first character either way).
+  char host[sizeof("255.255.255.255:65535")];
+  esp_err_t err = httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
+  if (err != ESP_OK && err != ESP_ERR_HTTPD_RESULT_TRUNC) {
+    return false;  // No Host header (HTTP/1.0): assume it's for us
+  }
+  if (err != ESP_OK) {
+    return host[0] != '[';
+  }
+  return IsForeignHostValue(host);
+}
 
 esp_err_t RFC8908::EmitRedirect(httpd_req_t* req)
 {

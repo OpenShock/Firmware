@@ -409,7 +409,7 @@ TEST_CASE("Out-of-range JSON values are not stored", "[config][corrupt][json]")
          R"({"wifi":{"credentials":[{"ssid":"123456789012345678901234567890123"}]}})",
          R"({"wifi":{"credentials":[{"ssid":"ok","password":"12345678901234567890123456789012345678901234567890123456789012345"}]}})",
          R"({"wifi":{"hostname":false,"credentials":[]}})",
-         R"({"wifi":{"accessPointSSID":null,"credentials":[]}})",
+         R"({"wifi":{"accessPointSSID":42,"credentials":[]}})",
        }) {
     TEST_ASSERT_FALSE_MESSAGE(Config::SaveFromJSON(doc), doc);
   }

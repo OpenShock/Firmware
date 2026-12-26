@@ -31,6 +31,6 @@ namespace OpenShock::CaptivePortal {
 
     Www::Partition m_www;
     LfsPartition m_partition;  // TODO(remove with 1.x): the littlefs path is transitional, for hubs the www migration has not reached yet
-    std::string m_etag;        // the www image's hash, quoted; empty on the 1.x layout, which tags by partition hash
+    std::string m_etag;        // the www image's hash, quoted; on the 1.x layout the partition's, which gets a suffix per encoding
   };
 }  // namespace OpenShock::CaptivePortal

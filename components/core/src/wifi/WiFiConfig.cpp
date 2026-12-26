@@ -30,6 +30,10 @@ static constexpr const char* kKeyHostname    = "hostname";
 static constexpr const char* kNamespaces[] = {kNamespaceCfg, kNamespaceCreds};
 static Section<WiFiConfig> s_section({.name = "wifi", .order = 1, .hubConfigField = Fbs::HubConfig::VT_WIFI, .namespaces = kNamespaces});
 
+// The last load could not read the stored credentials, so the list the hub runs with says nothing about which of them
+// should stay. Only touched under the store's write lock.
+static bool s_credentialsUnread = false;
+
 WiFiConfig::WiFiConfig()
   : accessPointSSID(CONFIG_OPENSHOCK_FW_AP_PREFIX)
   , hostname(CONFIG_OPENSHOCK_FW_HOSTNAME)
@@ -54,6 +58,20 @@ flatbuffers::Offset<OpenShock::Serialization::Configuration::WiFiConfig> WiFiCon
   }
 
   return Serialization::Configuration::CreateWiFiConfig(builder, builder.CreateString(accessPointSSID), builder.CreateString(hostname), builder.CreateVector(fbsCredentialsList));
+}
+
+// 802.11 SSIDs are 1-32 bytes; WPA passphrases are up to 63 characters, or 64 for a raw hex PSK.
+static bool isValidWiFiCredentials(std::string_view ssid, std::string_view password)
+{
+  if (ssid.empty() || ssid.size() > 32) {
+    OS_LOGE(TAG, "Invalid SSID length %zu", ssid.size());
+    return false;
+  }
+  if (password.size() > 64) {
+    OS_LOGE(TAG, "Invalid password length %zu", password.size());
+    return false;
+  }
+  return true;
 }
 
 bool WiFiConfig::FromJSON(JSON::JsonView json)
@@ -166,13 +184,20 @@ void WiFiConfig::Normalize()
 
 bool WiFiConfig::LoadNvs(const char* partition)
 {
+  // A name that does not read is its default and does not fail the section, which would drop the saved networks
   auto handle = Nvs::Handle::OpenForLoad(partition, kNamespaceCfg);
-  if (!handle || !Nvs::Load(*handle, kKeyApSsid, accessPointSSID, CONFIG_OPENSHOCK_FW_AP_PREFIX) || !Nvs::Load(*handle, kKeyHostname, hostname, CONFIG_OPENSHOCK_FW_HOSTNAME)) {
-    return false;
+  if (!handle || !Nvs::Load(*handle, kKeyApSsid, accessPointSSID, CONFIG_OPENSHOCK_FW_AP_PREFIX)) {
+    OS_LOGW(TAG, "Failed to read the access point SSID, using the default");
+    accessPointSSID = CONFIG_OPENSHOCK_FW_AP_PREFIX;
+  }
+  if (!handle || !Nvs::Load(*handle, kKeyHostname, hostname, CONFIG_OPENSHOCK_FW_HOSTNAME)) {
+    OS_LOGW(TAG, "Failed to read the hostname, using the default");
+    hostname = CONFIG_OPENSHOCK_FW_HOSTNAME;
   }
 
   credentialsList.clear();
-  handle = Nvs::Handle::OpenForLoad(partition, kNamespaceCreds);
+  s_credentialsUnread = true;  // Until they have been read
+  handle              = Nvs::Handle::OpenForLoad(partition, kNamespaceCreds);
   if (!handle) {
     return false;
   }
@@ -200,6 +225,7 @@ bool WiFiConfig::LoadNvs(const char* partition)
     credentialsList.push_back(std::move(creds));
   }
   std::sort(credentialsList.begin(), credentialsList.end(), [](const WiFiCredentials& a, const WiFiCredentials& b) { return a.id < b.id; });
+  s_credentialsUnread = false;
   return true;
 }
 
@@ -220,7 +246,8 @@ bool WiFiConfig::SaveNvs(const char* partition, const WiFiConfig* previous) cons
     return false;
   }
 
-  // Credentials that are gone: the previous list's, or - with no previous list to go by - whatever is stored.
+  // Credentials that are gone: the previous list's, or - with no previous list to go by - whatever is stored. But not
+  // when the stored ones could not be read at boot: the user never got to see, let alone remove, them.
   char key[4];
   if (previous != nullptr) {
     for (const auto& old : previous->credentialsList) {
@@ -229,7 +256,7 @@ bool WiFiConfig::SaveNvs(const char* partition, const WiFiConfig* previous) cons
         if (!handle->Erase(key)) return false;
       }
     }
-  } else {
+  } else if (!s_credentialsUnread) {
     std::vector<std::string> stale;
     if (!handle->ForEachKey(
           NVS_TYPE_ANY,
@@ -257,20 +284,6 @@ bool WiFiConfig::SaveNvs(const char* partition, const WiFiConfig* previous) cons
     }
   }
   return handle->Commit();
-}
-
-// 802.11 SSIDs are 1-32 bytes; WPA passphrases are up to 63 characters, or 64 for a raw hex PSK.
-static bool isValidWiFiCredentials(std::string_view ssid, std::string_view password)
-{
-  if (ssid.empty() || ssid.size() > 32) {
-    OS_LOGE(TAG, "Invalid SSID length %zu", ssid.size());
-    return false;
-  }
-  if (password.size() > 64) {
-    OS_LOGE(TAG, "Invalid password length %zu", password.size());
-    return false;
-  }
-  return true;
 }
 
 WiFiConfig OpenShock::Config::GetWiFiConfig()

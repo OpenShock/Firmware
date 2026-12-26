@@ -11,6 +11,7 @@ const char* const TAG = "GatewayConnectionManager";
 #include "events/Events.h"
 #include "GatewayClient.h"
 #include "http/JsonAPI.h"
+#include "LinkCode.h"
 #include "Logging.h"
 #include "serialization/WSLocal.h"
 #include "Temporal.h"
@@ -81,6 +82,34 @@ static void DestroyClient()
   }
 }
 
+// The backend answered 401 to the token in use as of `generation`: it was revoked, or the hub was deleted. Drops the
+// session and shows the hub as unlinked. The token stays stored and is checked again after the auth backoff, since a
+// rejection can also be the backend's mistake. Nothing happens if the client was torn down meanwhile (a new token,
+// unlinked, WiFi lost): the answer is about a session that is gone.
+static void HandleTokenRejected(uint32_t generation)
+{
+  std::shared_ptr<OpenShock::GatewayClient> client;
+  uint8_t previousFlags;
+  {
+    OpenShock::ScopedLock lock__(&s_clientMutex);
+    if (s_clientGeneration != generation) {
+      return;
+    }
+    ++s_clientGeneration;
+    client        = std::move(s_wsClient);  // Leaves s_wsClient null
+    previousFlags = s_flags.fetch_and(static_cast<uint8_t>(~FLAG_LINKED), std::memory_order_relaxed);
+  }
+
+  if (client != nullptr) {
+    client->retire();  // Outside s_clientMutex: it posts an event
+    s_retiredClients.retire(std::move(client));
+  }
+
+  if ((previousFlags & FLAG_LINKED) != 0) {
+    OpenShock::Serialization::Local::SerializeAccountLinkStatusEvent(false, OpenShock::AppHooks::CaptivePortalBroadcastMessageBIN);
+  }
+}
+
 static void handleWiFiStateChanged(void* arg, esp_event_base_t base, int32_t id, void* data)
 {
   (void)arg;
@@ -143,6 +172,11 @@ AccountLinkResultCode GatewayConnectionManager::Link(std::string_view linkCode)
   if (linkCode.length() != LINK_CODE_LENGTH) {
     OS_LOGE(TAG, "Invalid link code length: expected %zu, got %zu", static_cast<size_t>(LINK_CODE_LENGTH), linkCode.length());
     return AccountLinkResultCode::InvalidCodeLength;
+  }
+  // The code becomes part of the request path, so anything else in it could change which endpoint is called
+  if (!LinkCode::HasValidCharacters(linkCode)) {
+    OS_LOGE(TAG, "Invalid link code: only letters and digits are allowed");
+    return AccountLinkResultCode::InvalidCode;
   }
 
   auto response = HTTP::JsonAPI::LinkAccount(linkCode);
@@ -238,7 +272,7 @@ bool GatewayConnectionManager::SendMessageBIN(std::span<const uint8_t> data)
   return client->sendMessageBIN(data);
 }
 
-static bool FetchHubInfo(std::string authToken)
+static bool FetchHubInfo(std::string authToken, uint32_t generation)
 {
   // TODO: this function is very slow, should be optimized!
   if ((s_flags.load(std::memory_order_relaxed) & FLAG_HAS_IP) == 0) {
@@ -252,8 +286,9 @@ static bool FetchHubInfo(std::string authToken)
   auto response = HTTP::JsonAPI::GetHubInfo(std::move(authToken));
 
   if (response.code == 401) {
-    OS_LOGD(TAG, "Auth token is invalid, waiting 5 minutes before checking again");
+    OS_LOGW(TAG, "The backend rejected the auth token, checking it again in %d s", CONFIG_OPENSHOCK_GATEWAY_AUTH_RETRY_MS / 1000);
     s_authBackoff.backOff(OpenShock::millis());
+    HandleTokenRejected(generation);  // Still marked linked when the token was revoked while the WiFi was down
     return false;
   }
 
@@ -282,6 +317,8 @@ static bool FetchHubInfo(std::string authToken)
 
 static bool StartConnectingToLCG()
 {
+  const uint32_t generation = GetClientGeneration();  // Before the client: only this task creates one, so they belong together
+
   auto client = GetClient();
   if (client == nullptr) {
     OS_LOGD(TAG, "wsClient is null");
@@ -306,8 +343,9 @@ static bool StartConnectingToLCG()
   auto response = HTTP::JsonAPI::AssignLcg(Config::GetBackendAuthToken());
 
   if (response.code == 401) {
-    OS_LOGD(TAG, "Auth token is invalid, waiting 5 minutes before retrying");
+    OS_LOGW(TAG, "The backend rejected the auth token, checking it again in %d s", CONFIG_OPENSHOCK_GATEWAY_AUTH_RETRY_MS / 1000);
     s_authBackoff.backOff(OpenShock::millis());
+    HandleTokenRejected(generation);
     return false;
   }
 
@@ -346,7 +384,7 @@ static void InitializeClient()
   }
 
   const std::string authToken = Config::GetBackendAuthToken();
-  if (!FetchHubInfo(authToken)) {
+  if (!FetchHubInfo(authToken, generation)) {
     // Back off on failure so an unreachable backend isn't polled on every update tick.
     s_hubInfoBackoff.backOff(OpenShock::millis());
     return;

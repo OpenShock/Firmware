@@ -66,7 +66,7 @@ jobs:
           set -euo pipefail
           echo "as: $(command -v as)"
           failed=()
-          for dir in components/*/host_test; do
+          for dir in components/*/host_test components/*/host_test_*; do
             name="$(basename "$(dirname "$dir")")"
             echo "::group::$name"
             if idf.py -C "$dir" --preview set-target linux build \

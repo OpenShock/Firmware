@@ -59,10 +59,14 @@ TEST_CASE("A malformed hub info response never logs IDs, names or RF IDs", "[jso
     logOfRejected(JsonAPI::ParseHubInfoJsonResponse, json);
   }
 
-  // The realistic one: the backend knows a shocker model this firmware doesn't
-  std::string log = logOfRejected(JsonAPI::ParseHubInfoJsonResponse, R"({"data":{"id":"SENTINEL","name":"SENTINEL","shockers":[{"id":"SENTINEL","rfId":54321,"model":"SENTINEL"}]}})");
-  TEST_ASSERT_NOT_EQUAL(std::string::npos, log.find("'shocker.model' is not a valid shocker model"));
-  TEST_ASSERT_NOT_EQUAL(std::string::npos, log.find("got string, 8 bytes"));
+  JSON::JsonDocument doc;
+  TEST_ASSERT_TRUE(doc.parse(R"({"data":{"id":"SENTINEL","name":"SENTINEL","shockers":[{"id":"SENTINEL","rfId":54321,"model":"SENTINEL"}]}})"));
+  LogCapture::text.clear();
+  auto info = JsonAPI::ParseHubInfoJsonResponse(200, doc.root());
+  TEST_ASSERT_TRUE(info.has_value());
+  TEST_ASSERT_TRUE(info->shockers.empty());
+  TEST_ASSERT_EQUAL(std::string::npos, LogCapture::text.find("SENTINEL"));
+  TEST_ASSERT_NOT_EQUAL(std::string::npos, LogCapture::text.find("got string, 8 bytes"));
 }
 
 TEST_CASE("Malformed version and gateway responses never log their contents", "[json_api][redaction]")
