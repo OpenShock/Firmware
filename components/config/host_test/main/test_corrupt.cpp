@@ -134,6 +134,9 @@ TEST_CASE("jsonconfig set rejects malformed JSON without touching the store", "[
     "{\"wifi\":{\"credentials\":[{\"id\":256,\"ssid\":\"ok\"}]}}",
     "{\"wifi\":{\"credentials\":[{\"id\":1,\"ssid\":\"123456789012345678901234567890123\"}]}}",
     "{\"wifi\":{\"credentials\":[{\"id\":1,\"ssid\":\"ok\",\"password\":\"12345678901234567890123456789012345678901234567890123456789012345\"}]}}",
+    "{\"wifi\":{\"accessPointSSID\":false,\"credentials\":[]}}",
+    "{\"wifi\":{\"accessPointPassword\":null,\"credentials\":[]}}",
+    "{\"wifi\":{\"hostname\":123,\"credentials\":[]}}",
     "{\"wifi\":{\"accessPointPassword\":\"1234567\",\"credentials\":[]}}",
     "{\"wifi\":{\"accessPointPassword\":\"caf\\u00e9-latte\",\"credentials\":[]}}",
   };

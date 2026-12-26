@@ -75,16 +75,16 @@ bool WiFiConfig::FromJSON(JSON::JsonView json)
     return *done;
   }
 
-  accessPointSSID = json["accessPointSSID"].tryGetStr().value_or(CONFIG_OPENSHOCK_FW_AP_PREFIX);
-
-  accessPointPassword = json["accessPointPassword"].tryGetStr().value_or(CONFIG_OPENSHOCK_FW_AP_PASSWORD);
+  if (!Parse::JsonStr(accessPointSSID, json, "accessPointSSID", CONFIG_OPENSHOCK_FW_AP_PREFIX, TAG)
+      || !Parse::JsonStr(accessPointPassword, json, "accessPointPassword", CONFIG_OPENSHOCK_FW_AP_PASSWORD, TAG)
+      || !Parse::JsonStr(hostname, json, "hostname", CONFIG_OPENSHOCK_FW_HOSTNAME, TAG)) {
+    return false;
+  }
   // Refused here, not left to Normalize(), which would save the build default in place of a password the import meant to set.
   if (!AccessPoint::IsValidPassword(accessPointPassword)) {
     OS_LOGE(TAG, "accessPointPassword is not empty or 8-63 printable ASCII characters");
     return false;
   }
-
-  hostname = json["hostname"].tryGetStr().value_or(CONFIG_OPENSHOCK_FW_HOSTNAME);
 
   JSON::JsonView credentialsListJson = json["credentials"];
   if (!credentialsListJson.valid()) {
