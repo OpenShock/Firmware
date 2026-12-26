@@ -6,6 +6,7 @@
 
 import hashlib
 import json
+import re
 import time
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import requests
+import semver
 
 from utils.boards import parse_board_list
 from utils.channels import CHANNELS
@@ -29,17 +31,16 @@ BUILD_ARTIFACTS = {
     'partitions': 'partition-table.bin',
 }
 STATICFS_FIELD = 'staticfs'
-# What the staticfs field carries: a 1.x-numbered release (the 1.9.x pivot) is installed by 1.x firmware, whose OTA
-# flashes staticfs into its littlefs static0 partition and checks it by mounting it, so it gets the littlefs image;
-# every later release gets the flat www image. The build-staticfs action builds both.
+# The flat www image, always: no 1.x hub reads this server. The littlefs image those install goes to the 1.x CDN only
+# (scripts/legacy_cdn.py). The build-staticfs action builds both.
 STATICFS_FILE = 'www.bin'
-STATICFS_FILE_1X = 'staticfs.bin'
 MERGED_FIELD = 'merged'
 
+# A version heading in CHANGELOG.md: release-tool's `## [1.6.0] - 2026-10-29`, and `# Version 1.5.2 Release Notes` before it.
+CHANGELOG_HEADING = re.compile(r'^#{1,2} (?:Version )?\[?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\]?(?=\s|$)')
 
-def staticfs_file_for(version: str) -> str:
-    return STATICFS_FILE_1X if version.split('.', 1)[0] == '1' else STATICFS_FILE
-
+# What a proxy in front of the server answers when the server itself did not, so the request may have gone through.
+GATEWAY_ERRORS = (502, 503, 504)
 
 UPLOAD_RETRIES = 3
 UPLOAD_BACKOFF_SECONDS = 5
@@ -66,23 +67,27 @@ def die(message: str, resp: requests.Response) -> NoReturn:
     raise SystemExit(1)
 
 
-def extract_changelog(path: Path) -> str:
-    """The newest `# ` section: the release being built on a tag, the previous release on a branch."""
+def extract_changelog(path: Path, version: str) -> str:
+    """The release notes for `version`.
+
+    A final release needs its own section, which release-tool writes. Anything else has none (release-tool only
+    updates the file for a stable release), so it gets the newest section, labelled as the previous release's.
+    """
     if not path.is_file():
         fail(f"Changelog file '{path}' not found.")
     lines = path.read_text(encoding='utf-8').splitlines()
-    section: list[str] = []
-    for line in lines:
-        if line.startswith('# '):
-            if section:
-                break
-            section.append(line)
-        elif section:
-            section.append(line)
-    text = '\n'.join(section).strip()
-    if not text:
-        fail(f"No '# ' heading found in '{path}'; init would reject an empty changelog.")
-    print(f'Changelog section: {section[0]} ({len(section)} lines)', flush=True)
+    headings = [(i, m.group(1)) for i, line in enumerate(lines) if (m := CHANGELOG_HEADING.match(line))]
+    if not headings:
+        fail(f"No version heading found in '{path}'; init would reject an empty changelog.")
+
+    (start, newest), *rest = headings
+    text = '\n'.join(lines[start : rest[0][0] if rest else None]).strip()
+    parsed = semver.Version.parse(version)
+    if parsed.prerelease or parsed.build:
+        text = f'# {version}\n\nTest build. The notes below are those of the last stable release, {newest}.\n\n{text}'
+    elif newest != version:
+        fail(f"The newest section of '{path}' is for {newest}, not for {version}.")
+    print(f'Changelog: the {newest} section', flush=True)
     return text
 
 
@@ -94,7 +99,7 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def resolve_artifacts(artifacts: Path, board: str, version: str) -> dict[str, Path]:
+def resolve_artifacts(artifacts: Path, board: str) -> dict[str, Path]:
     """Every artifact the server wants for one board, or a failure naming the first one missing."""
     build = artifacts / 'firmware_boards' / board
     # The package job merges every board at once, so the merged binaries share a directory and are told apart by the board in their filename.
@@ -104,7 +109,7 @@ def resolve_artifacts(artifacts: Path, board: str, version: str) -> dict[str, Pa
         fail(f'{board} is missing its {MERGED_FIELD} artifact (expected {artifacts}/firmware_merged/{merged_glob})')
 
     found = {field: build / filename for field, filename in BUILD_ARTIFACTS.items()}
-    found[STATICFS_FIELD] = artifacts / 'firmware_staticfs' / staticfs_file_for(version)
+    found[STATICFS_FIELD] = artifacts / 'firmware_staticfs' / STATICFS_FILE
     found[MERGED_FIELD] = merged[0]
     for field, path in found.items():
         if not path.is_file():
@@ -112,14 +117,12 @@ def resolve_artifacts(artifacts: Path, board: str, version: str) -> dict[str, Pa
     return found
 
 
-def upload_board(
-    session: requests.Session, server: str, release_id: str, board: str, artifacts: Path, version: str
-) -> None:
+def upload_board(session: requests.Session, server: str, release_id: str, board: str, artifacts: Path) -> None:
     """PUT one board's artifacts with a sha256 manifest.
 
     Retried on transport errors and 5xx, since a repeated PUT replaces rather than appends; init and publish are POSTs and are not retried.
     """
-    paths = resolve_artifacts(artifacts, board, version)
+    paths = resolve_artifacts(artifacts, board)
     manifest = {field: sha256_of(path) for field, path in paths.items()}
 
     url = f'{server}/2/firmware/releases/{release_id}/boards/{board}'
@@ -181,19 +184,27 @@ def init_release(
 
 
 class PublishOutcomeUnknown(Exception):
-    """The publish request was sent but no answer came back, so the release may or may not be live."""
+    """The publish request was sent but the server's answer did not come back, so the release may or may not be live."""
 
 
 def promote(session: requests.Session, server: str, release_id: str) -> None:
+    # Set for as long as the answer is outstanding: a run cancelled here is killed before it can report anything, and
+    # the abort job must not delete a release that may be live. The last value written wins.
+    set_output('outcome-unknown', 'true')
     try:
         resp = session.post(
             f'{server}/2/firmware/releases/{release_id}/publish',
             json={},
             timeout=(30, 120),
         )
-    except requests.RequestException as e:
-        error(f'Publish request for {release_id} got no response ({e}); the release may already be live')
+    except (requests.RequestException, KeyboardInterrupt) as e:
+        error(f'Publish request for {release_id} got no response ({e!r}); the release may already be live')
         raise PublishOutcomeUnknown(release_id) from e
+    if resp.status_code in GATEWAY_ERRORS:
+        error(f'Publish request for {release_id} got HTTP {resp.status_code} from a gateway; the release may be live')
+        show_response(resp)
+        raise PublishOutcomeUnknown(release_id)
+    set_output('outcome-unknown', 'false')
     if resp.status_code != 201:
         die(f'Publish failed (HTTP {resp.status_code})', resp)
     print(f'Published {release_id}', flush=True)
@@ -244,6 +255,12 @@ def do_init(session: requests.Session, server: str) -> int:
         fail(f"CHANNEL must be one of {'/'.join(CHANNELS)}, got '{channel}'")
     if not boards:
         fail('BOARDS is empty; there is nothing to declare.')
+    try:
+        major = semver.Version.parse(version).major
+    except ValueError:
+        fail(f'VERSION {version!r} is not a semver version')
+    if major < 2:
+        fail(f'This firmware has to be numbered 2.0.0 or later, not {version}: it publishes www images only.')
 
     release_id = init_release(
         session,
@@ -251,7 +268,7 @@ def do_init(session: requests.Session, server: str) -> int:
         version=version,
         channel=channel,
         boards=boards,
-        changelog=extract_changelog(Path('CHANGELOG.md')),
+        changelog=extract_changelog(Path('CHANGELOG.md'), version),
     )
     set_output('release-id', release_id)
     return 0
@@ -259,9 +276,8 @@ def do_init(session: requests.Session, server: str) -> int:
 
 def do_publish(session: requests.Session, server: str) -> int:
     """Upload every board into the release init opened, then promote it; discard it on any failure."""
-    require_env('RELEASE_ID', 'VERSION')
+    require_env('RELEASE_ID')
     release_id = env('RELEASE_ID')
-    version = env('VERSION')
     boards = read_boards()
     artifacts = Path('artifacts')
 
@@ -270,11 +286,10 @@ def do_publish(session: requests.Session, server: str) -> int:
 
     try:
         for board in boards:
-            upload_board(session, server, release_id, board, artifacts, version)
+            upload_board(session, server, release_id, board, artifacts)
         promote(session, server, release_id)
     except PublishOutcomeUnknown:
         # Discarding now could delete a release that did go live; leave it for a human to check.
-        set_output('outcome-unknown', 'true')
         fail(f'Not discarding {release_id}: verify on the repository server whether it was published.')
     except BaseException:
         report_discard(discard(session, server, release_id), release_id)

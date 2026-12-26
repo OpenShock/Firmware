@@ -83,8 +83,11 @@ runs it first, right after setup.
 3. Config writes are held, the WiFi driver's stale `nvs.net80211` store is dropped, NVS is closed, and the table sector
    is erased and written through the OTA path and read back. A write that will not stick puts the old table back; the
    hub never restarts without a table that parses.
-4. The hub restarts; `Store` erases the littlefs left in `cfg` (the 1.x config file with it: from here a downgrade to
-   1.x starts from defaults) and moves the config in.
+4. The hub restarts; `Store` erases the littlefs left in `cfg` (the 1.x config file with it) and moves the config in.
+
+From here 1.x firmware must not be installed again: it panics at boot when the `config` partition is missing. It does
+not start from defaults. A hub whose bootloader supports rollback returns to this firmware; any other one restarts
+until it is flashed over USB (see Recovery).
 
 ## Portal assets
 
@@ -96,11 +99,10 @@ served.
 The same image serves every board. The OTA update skips flashing it when the hash on flash already matches the
 release's.
 
-Releases from 2.0.0 publish the image as `www.bin` under the repository server's `staticfs` artifact. A 1.x-numbered
-release (the 1.9.x pivot that every fielded hub installs first) publishes the littlefs `staticfs.bin` there instead,
-packed from the same assets by `gen_staticfs.py --legacy-output`: a 1.x hub installs an update with its own OTA code,
-which writes `staticfs` over its littlefs `static0` and aborts unless that then mounts. `scripts/repo_server_publish.py`
-picks the file by the release's major version.
+Every release publishes the image as `www.bin` under the repository server's `staticfs` artifact. The migration
+firmware is also published to the 1.x CDN, with the same assets as a littlefs `staticfs.bin`
+(`gen_staticfs.py --legacy-output`): a 1.x hub installs an update with its own OTA code, which writes `staticfs` over
+its littlefs `static0` and aborts unless that then mounts. See [From 1.x to 2.0](#from-1x-to-20).
 
 On the 1.x table, which has no `www`, this firmware serves the portal from the littlefs `static0` and its OTA update
 flashes `static0` and verifies it by mounting, as the 1.x firmware does. That holds until the www migration below
@@ -122,6 +124,46 @@ runs it once `cfg` exists and the hub is online, with the portal closed and no O
    old table back; the hub never restarts without a table that parses.
 5. The hub restarts and the portal serves from `www`.
 
+## From 1.x to 2.0
+
+There is one route, and the migration firmware (the bridge) on it is numbered 2.x:
+
+| Hub runs | Reads updates from | Installs | Portal image |
+| --- | --- | --- | --- |
+| 1.x | the 1.x CDN, `firmware.openshock.org` | the bridge, 2.x | littlefs `staticfs.bin`, into `static0` |
+| the bridge, on the 1.x table | the repository server | nothing: it migrates `config`, then `static0` | its own release's `www.bin`, into `www` |
+| the bridge, migrated | the repository server | 2.0 and later | `www.bin`, into `www` |
+
+- The bridge cannot be numbered 1.9.x. Such a build looks up no www image for itself, so it would stay on littlefs and
+  refuse every 2.x `www.bin`. `scripts/repo_server_publish.py` refuses to publish a version below 2.0.0.
+- The bridge has to be on both servers. The CDN gets it to the hub, and the hub then asks `repo.openshock.dev`, the
+  domain compiled into it, for the www image of the version it runs.
+- 2.0 itself must never be offered to a 1.x hub. Its portal image does not mount as littlefs, so the 1.x update aborts
+  after erasing `static0`. Only the bridge goes on the 1.x CDN.
+- Only the CDN's develop pointer is advanced. A 1.x hub on the stable or beta channel is not offered the bridge: switch
+  its update channel to develop, or flash it over USB. After the migration it can go back to its own channel.
+
+### Rolling the bridge out
+
+This starts updates on hubs in the field. Hold it while a release blocker is open.
+
+1. Tag a commit of `migration/firmware-2.0` as `2.x.y-dev.N`, above the version `version-develop.txt` names. The build
+   that the tag push starts stops at the policy step, since the commit is not in `develop`. That is expected.
+2. Dispatch `ci-build` on that tag with `server=prod` and `legacy-cdn=true`. The gate refuses `legacy-cdn` on a branch
+   or for the dev server, and the policy step checks the version, the channel and the branch before anything is built.
+3. The `legacy-cdn` job (`scripts/legacy_cdn.py`) moves the pointer only after all of these hold:
+   - the build has every board, a littlefs image that mounts and a valid www image;
+   - for every board, `repo.openshock.dev` lists this version and serves the same app and `www.bin`, checked against
+     the trust store compiled into the firmware;
+   - for every board, `firmware.openshock.org` serves the files a 1.x hub downloads;
+   - the pointer reads back as an older version. An unreadable, empty, equal-precedence or newer one stops the job.
+
+   A failed job leaves the pointer as it was, unless it says to check it. Re-run the failed job to try again; a new
+   dispatch needs a new version, since the repository server accepts each only once.
+
+The `cdn` environment needs the variable `BUNNY_STOR_KNOWN_HOSTS`: the SFTP endpoint's host key as `known_hosts` lines,
+checked against a source other than the endpoint itself. Without it, or with another key, the upload is refused.
+
 ## The storage migration task
 
 `Migration::Start()` (`migration/StorageMigration.h`, called from `app_main` after setup) reads the live table and,
@@ -131,8 +173,8 @@ partition. Each step takes the OTA manager's flash-write lock for its whole run,
 or runs while the table changes, and backs off while an install is running. A step that returns without restarting
 is retried after ten minutes; `migrate now` over serial retries at once.
 
-The www image is the running release's `staticfs` artifact, which from 2.0.0 is `www.bin`. A build with no such
-release (a dev build, a 1.x-numbered one) logs that and waits for `migrate www <url> <sha256>` over the serial
+The www image is the running release's `staticfs` artifact, `www.bin`. A build with no such release (a local or dev
+build) logs that and waits for `migrate www <url> <sha256>` over the serial
 console, which downloads that image instead (plain `http://` works, for a server on the LAN). `migrate` alone says
 whether anything is still pending. On the 2.x table nothing starts.
 
@@ -146,4 +188,5 @@ writing the board's table restores the hub with its config:
 esptool write_flash 0x8000 partition-table.bin    # this board's, from its release
 ```
 
-Flashing the merged image for the board at 0x0 also works but erases the config.
+Flashing the merged image for the board at 0x0 also works but erases the config: WiFi networks, the account link and
+every setting have to be entered again.

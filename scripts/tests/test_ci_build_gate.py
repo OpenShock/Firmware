@@ -285,6 +285,48 @@ def test_dispatch_without_inputs_publishes_to_dev():
     assert outcome(d) == (True, True, 'dev', '')
 
 
+# --- a rollout to 1.x hubs ---
+
+
+def rollout(ref='refs/tags/2.0.0-dev.1', **inputs):
+    inputs = {'server': 'prod', 'channel': 'derive', 'legacy-cdn': 'true', **inputs}
+    return decide('workflow_dispatch', ref, SHA, {'inputs': inputs}, FakeApi())
+
+
+def test_a_rollout_builds_every_board_and_publishes_to_prod():
+    d = rollout()
+    assert outcome(d) == (True, True, 'prod', '')
+    assert d.legacy_cdn
+
+
+@pytest.mark.parametrize(
+    'ref, server',
+    [
+        ('refs/heads/migration/firmware-2.0', 'dev'),
+        ('refs/heads/migration/firmware-2.0', 'prod'),
+        ('refs/tags/2.0.0-dev.1', 'dev'),
+    ],
+)
+def test_a_rollout_is_refused_rather_than_sent_to_dev(capsys, ref, server):
+    with fails_with(capsys, 'legacy-cdn needs server=prod and a tag'):
+        rollout(ref, server=server)
+
+
+def test_a_rollout_is_refused_on_another_channel(capsys):
+    with fails_with(capsys, 'advances the develop channel only, not stable'):
+        rollout(channel='stable')
+
+
+@pytest.mark.parametrize('value', ['false', '', False])
+def test_a_dispatch_without_legacy_cdn_is_no_rollout(value):
+    assert not rollout(**{'legacy-cdn': value}).legacy_cdn
+
+
+def test_no_other_event_is_a_rollout():
+    assert not decide('push', 'refs/tags/2.0.0-dev.1', SHA, {}, FakeApi()).legacy_cdn
+    assert not nightly('develop', FakeApi()).legacy_cdn
+
+
 # --- the real API wrapper, over a faked github_get ---
 
 
@@ -345,4 +387,5 @@ def test_main_writes_every_output(tmp_path, monkeypatch):
         'publish=false',
         'server=dev',
         f'boards={CANARY_BOARD}',
+        'legacy-cdn=false',
     ]

@@ -33,7 +33,7 @@ on:
         default: derive
         options: [derive, develop, beta, stable]
       legacy-cdn:
-        description: 'Also publish to the 1.x CDN and offer it to 1.x hubs on the develop channel (needs a ref the cdn environment admits)'
+        description: 'Also offer this build to fielded 1.x hubs on the develop channel (needs server=prod, a 2.x tag of the migration branch, and a ref the cdn environment admits)'
         required: false
         type: boolean
         default: false
@@ -68,6 +68,7 @@ jobs:
       publish: ${{ steps.decide.outputs.publish }}
       server: ${{ steps.decide.outputs.server }}
       boards: ${{ steps.decide.outputs.boards }}
+      legacy-cdn: ${{ steps.decide.outputs.legacy-cdn }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -123,6 +124,17 @@ jobs:
           BOARDS_INPUT: ${{ needs.gate.outputs.boards }}
         run: python scripts/get_vars.py
 
+  # Their own runs only cover the paths a push touched, so a publish runs them against the exact commit.
+  host-tests:
+    needs: [gate]
+    if: ${{ needs.gate.outputs.publish == 'true' }}
+    uses: ./.github/workflows/host-tests.yml
+
+  script-tests:
+    needs: [gate]
+    if: ${{ needs.gate.outputs.publish == 'true' }}
+    uses: ./.github/workflows/script-tests.yml
+
   # Opens and reserves the release before anything is built, so the server's checks fail in a minute, not after the matrix.
   stage:
     name: Stage release on ${{ needs.gate.outputs.server }}
@@ -167,6 +179,7 @@ jobs:
           SERVER: ${{ needs.gate.outputs.server }}
           CHANNEL: ${{ needs.plan.outputs.release-channel }}
           VERSION: ${{ needs.plan.outputs.version }}
+          LEGACY_CDN: ${{ needs.gate.outputs.legacy-cdn }}
         run: python scripts/repo_server_policy.py
 
       - uses: ./.github/actions/repo-server-token
@@ -182,7 +195,7 @@ jobs:
           boards: ${{ needs.plan.outputs.board-list }}
           mode: init
 
-  # The frontend packed into the www asset image, once for every board (its checks are frontend-checks.yml's).
+  # The frontend packed into the www asset image, once for every board (checked again for a publish).
   # The jobs below wait on stage so a prod release is approved before compute is spent: a skipped stage
   # (nothing to publish) lets them run, a failed one stops them.
   staticfs:
@@ -206,7 +219,7 @@ jobs:
 
       - uses: ./.github/actions/build-frontend
         with:
-          checks: 'false'
+          checks: ${{ needs.gate.outputs.publish }}
 
       - uses: ./.github/actions/build-staticfs
 
@@ -274,7 +287,7 @@ jobs:
   repo-server:
     name: Repository server (publish to ${{ needs.gate.outputs.server }})
     runs-on: ubuntu-latest
-    needs: [gate, plan, stage, package]
+    needs: [gate, plan, stage, package, host-tests, script-tests]
     timeout-minutes: 20
     if: ${{ needs.gate.outputs.publish == 'true' }}
     permissions:
@@ -304,14 +317,15 @@ jobs:
           mode: publish
 
   # TEMPORARY: 1.x hubs only update from the old CDN, so the migration firmware has to be published there as well.
-  # After repo-server: once a 2.x-numbered build is installed, its www migration fetches the image from that release.
-  # Opt-in on a dispatch only: this starts a rollout to fielded hubs.
+  # After repo-server: once the 2.x-numbered build is installed, its www migration fetches the image from that release.
+  # Opt-in on a dispatch only: this starts a rollout to fielded hubs. The gate and the policy step refuse anything but a
+  # 2.x tag of the migration branch on prod, and the action moves the pointer only once every board is fetchable.
   legacy-cdn:
     name: Legacy 1.x CDN (develop channel)
     runs-on: ubuntu-latest
     needs: [gate, plan, repo-server]
     timeout-minutes: 20
-    if: ${{ inputs.legacy-cdn && needs.gate.outputs.publish == 'true' }}
+    if: ${{ needs.gate.outputs.legacy-cdn == 'true' && needs.gate.outputs.publish == 'true' }}
     environment: cdn # Carries the Bunny credentials; its branch policy has to admit the dispatched ref
     permissions:
       contents: read
@@ -326,12 +340,18 @@ jobs:
           fetch-depth: 0 # The pointer guard compares this commit with the one the channel is on
           sparse-checkout: |
             .github
+            boards
+            certificates
+            components/common
+            partitions
+            scripts
 
       - uses: ./.github/actions/legacy-cdn-publish
         with:
           hostname: ${{ vars.BUNNY_STOR_HOSTNAME }}
           username: ${{ secrets.BUNNY_STOR_USERNAME }}
           password: ${{ secrets.BUNNY_STOR_PASSWORD }}
+          known-hosts: ${{ vars.BUNNY_STOR_KNOWN_HOSTS }}
           api-key: ${{ secrets.BUNNY_APIKEY }}
           cdn-url: ${{ vars.BUNNY_CDN_URL }}
           version: ${{ needs.plan.outputs.version }}
@@ -455,7 +475,7 @@ jobs:
   # because a skipped required check would count as passing.
   checkpoint-build:
     runs-on: ubuntu-slim
-    needs: [gate, plan, stage, staticfs, build, package, repo-server, legacy-cdn, release, announce]
+    needs: [gate, plan, host-tests, script-tests, stage, staticfs, build, package, repo-server, legacy-cdn, release, announce]
     if: ${{ always() }}
     timeout-minutes: 1
     steps:

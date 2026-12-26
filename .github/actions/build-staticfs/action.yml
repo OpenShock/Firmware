@@ -7,7 +7,7 @@ runs:
     - uses: ./.github/actions/install-python-deps
 
     # One flat image serves every board; checked to fit the www partition of partitions/ota_4mb.csv. The littlefs
-    # staticfs.bin is what a 1.x hub's OTA installs, published for 1.x-numbered releases only.
+    # staticfs.bin is what a 1.x hub's OTA installs, published to the 1.x CDN only (legacy-cdn-publish).
     - name: Build asset images
       shell: bash
       run: |

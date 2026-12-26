@@ -75,6 +75,7 @@ class Decision:
     publish: bool = False
     server: str = 'dev'
     boards: str = ''
+    legacy_cdn: bool = False
 
 
 def last_build_sha(api: Api, branch: str) -> str:
@@ -146,6 +147,9 @@ def _decide_nightly(ref: str, sha: str, api: Api) -> Decision:
 
 
 def _decide_dispatch(ref: str, inputs: dict) -> Decision:
+    # Dispatch inputs arrive in the event payload as strings, booleans included.
+    if str(inputs.get('legacy-cdn', '')).lower() == 'true':
+        return _decide_rollout(ref, inputs)
     # A manual dispatch always publishes; the channel and the ref are chosen by hand.
     d = Decision(build=True, publish=True, server='prod' if inputs.get('server') == 'prod' else 'dev')
     # The ref picker offers tags as well as branches, so prod still means running against the tag being released.
@@ -153,6 +157,16 @@ def _decide_dispatch(ref: str, inputs: dict) -> Decision:
         warn(f'prod was requested on {ref}; only a tag may dispatch to prod, publishing to dev instead.')
         d.server = 'dev'
     return d
+
+
+def _decide_rollout(ref: str, inputs: dict) -> Decision:
+    # A rollout to fielded 1.x hubs. Refused rather than downgraded: a dev publish would leave those hubs on a
+    # version the server they ask does not have.
+    if inputs.get('server') != 'prod' or parse_ref(ref).kind != 'tag':
+        fail(f'legacy-cdn needs server=prod and a tag, got server={inputs.get("server") or "dev"} on {ref}.')
+    if (inputs.get('channel') or 'derive') not in ('derive', 'develop'):
+        fail(f'legacy-cdn advances the develop channel only, not {inputs["channel"]}.')
+    return Decision(build=True, publish=True, server='prod', legacy_cdn=True)
 
 
 def _decide_push(ref: str) -> Decision:
@@ -186,11 +200,12 @@ def main() -> int:
     set_output('publish', str(d.publish).lower())
     set_output('server', d.server)
     set_output('boards', d.boards)
+    set_output('legacy-cdn', str(d.legacy_cdn).lower())
     boards = d.boards or 'all'
     print(f'decision: build={str(d.build).lower()} publish={str(d.publish).lower()} server={d.server} boards={boards}')
     summary(
         f'### Gate\n\n- Build: `{str(d.build).lower()}`\n- Publish: `{str(d.publish).lower()}`\n'
-        f'- Server: `{d.server}`\n- Boards: `{boards}`'
+        f'- Server: `{d.server}`\n- Boards: `{boards}`\n- Legacy CDN rollout: `{str(d.legacy_cdn).lower()}`'
     )
     return 0
 

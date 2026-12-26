@@ -20,9 +20,12 @@ on:
   pull_request:
     paths: *paths
   workflow_dispatch:
+  # ci-build runs it before a publish
+  workflow_call:
 
+# A literal name: in a called workflow github.workflow is the caller's, and this would cancel it
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: host-tests-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

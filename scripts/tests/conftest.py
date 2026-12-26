@@ -31,6 +31,8 @@ SCRUBBED_ENV = (
     'BOARDS_INPUT',
     'BOARDS',
     'RELEASE_ID',
+    'LEGACY_CDN',
+    'CERT_AUDIT_EXTRA_DOMAINS',
 )
 
 

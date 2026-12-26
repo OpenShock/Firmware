@@ -1,16 +1,18 @@
 name: pinned-cert-audit
 
 # Audits certificates/pinned_certs/*.pem against reality (certificates/cert_bundle.py audit):
-#   - probes api.openshock.app / api.openshock.dev and retires any pinned root no live
-#     endpoint chains through anymore (opens a PR that deletes it + regenerates cacert-merged.pem);
-#   - fails the job (-> notifies) when a still-needed pinned root is expired or nearing expiry.
+#   - probes the endpoints hubs connect to and retires any pinned root none of them chains through anymore (opens a
+#     PR that deletes it + regenerates cacert-merged.pem). The gateways and the artifact host are not in the source, so
+#     the repository variable CERT_AUDIT_EXTRA_DOMAINS has to list them; while it is unset nothing is retired;
+#   - fails the job (-> notifies) when a still-needed pinned root is expired or nearing expiry, or when the bundle
+#     holds an expired base root.
 on:
   schedule:
     - cron: '17 6 * * 1' # Weekly, Monday 06:17 UTC
   workflow_dispatch: # Manually invoked.
   push:
     branches: [develop, beta, master]
-    paths: ['certificates/pinned_certs/**', 'certificates/cert_bundle.py', '.github/workflows/pinned-cert-audit.yml']
+    paths: ['certificates/pinned_certs/**', 'certificates/*.pem', 'certificates/cert_bundle.py', '.github/workflows/pinned-cert-audit.yml']
 
 concurrency:
   group: ${{ github.workflow }}
@@ -51,6 +53,8 @@ jobs:
       - name: Audit
         id: audit
         continue-on-error: true
+        env:
+          CERT_AUDIT_EXTRA_DOMAINS: ${{ vars.CERT_AUDIT_EXTRA_DOMAINS }}
         run: python certificates/cert_bundle.py audit
 
       - name: Summarize audit
@@ -58,12 +62,14 @@ jobs:
         env:
           OUTCOME: ${{ steps.audit.outcome }}
           ALERT: ${{ steps.audit.outputs.alert }}
+          BASE_EXPIRED: ${{ steps.audit.outputs.base-expired }}
           REMOVABLE: ${{ steps.audit.outputs.removable }}
         run: |
           {
             echo '### Pinned certificate audit'
             echo "- Outcome: \`$OUTCOME\`"
-            echo "- Expiry alert: \`${ALERT:-false}\`"
+            echo "- Pin expiry alert: \`${ALERT:-false}\`"
+            echo "- Expired base root: \`${BASE_EXPIRED:-false}\`"
             echo "- Removable pins: \`${REMOVABLE:-none}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -96,7 +102,7 @@ jobs:
             --base "$REF_NAME" \
             --head "$branch" \
             --title "chore(certs): retire unneeded pinned root(s)" \
-            --body "Automated by \`pinned-cert-audit\`: \`cert_bundle.py audit\` found pinned root(s) that no monitored endpoint (api.openshock.app / api.openshock.dev) chains through anymore. Deleted them from \`certificates/pinned_certs/\` and regenerated \`certificates/cacert-merged.pem\`. Merge only after confirming the endpoints still verify against the base trust store (i.e. the server chain was intentionally trimmed)."
+            --body "Automated by \`pinned-cert-audit\`: \`cert_bundle.py audit\` found pinned root(s) that no monitored endpoint (\`MONITORED_DOMAINS\` and the \`CERT_AUDIT_EXTRA_DOMAINS\` variable) chains through anymore. Deleted them from \`certificates/pinned_certs/\` and regenerated \`certificates/cacert-merged.pem\`. Merge only after confirming the endpoints still verify against the base trust store (i.e. the server chain was intentionally trimmed)."
 
       # Fail last so the retire-PR step above still runs. A still-needed pinned root that
       # is expired / nearing expiry means we must rotate it.
@@ -106,9 +112,15 @@ jobs:
           echo "::error::A still-needed pinned certificate is expired or nearing expiry; rotate it in certificates/pinned_certs/ and regenerate cacert-merged.pem."
           exit 1
 
+      - name: Fail on an expired base root
+        if: steps.audit.outputs.base-expired == 'true'
+        run: |
+          echo "::error::cacert-merged.pem holds an expired curl root. No pin needs rotating: rebuild the bundle with 'cert_bundle.py merge', or 'generate' to refresh curl's roots as well (certificates/README.md)."
+          exit 1
+
       # Exit 1 with an alert is handled above; anything else (exit 2, a crash) means the audit never ran.
       - name: Fail on audit error
-        if: steps.audit.outcome == 'failure' && steps.audit.outputs.alert != 'true'
+        if: steps.audit.outcome == 'failure' && steps.audit.outputs.alert != 'true' && steps.audit.outputs.base-expired != 'true'
         run: |
           echo "::error::The certificate audit crashed; see the Audit step."
           exit 1

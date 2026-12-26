@@ -24,8 +24,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 REQUIREMENTS = ROOT / 'requirements.txt'
 
-# `name==version [; marker] [\]`; hash continuation lines are indented and do not match.
-_PIN = re.compile(r'^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s\\;]+)\s*(?:;\s*([^\\]*?))?\s*\\?\s*$', re.MULTILINE)
+# `name[extra,...]==version [; marker] [\]`; hash continuation lines are indented and do not match.
+_PIN = re.compile(
+    r'^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s\\;]+)\s*(?:;\s*([^\\]*?))?\s*\\?\s*$', re.MULTILINE
+)
 
 
 @dataclass(frozen=True)

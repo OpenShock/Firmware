@@ -4,7 +4,7 @@ inputs:
   checks:
     required: false
     default: 'true'
-    description: 'Run svelte-check and the unit tests before building'
+    description: 'Run svelte-check, the linters and the unit tests before building'
 
 runs:
   using: composite
@@ -29,6 +29,13 @@ runs:
       working-directory: ./frontend
       shell: bash
       run: pnpm run check
+
+    # prettier and eslint
+    - name: Lint
+      if: ${{ inputs.checks == 'true' }}
+      working-directory: ./frontend
+      shell: bash
+      run: pnpm run lint
 
     # TODO: run e2e tests once playwright installs on the runner
     - name: Test

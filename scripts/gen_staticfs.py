@@ -12,8 +12,8 @@ padded to any partition size, only checked to fit.
 
 With --legacy-output it also packs the same assets as a littlefs image of the 1.x `static0` partition
 (partitions/legacy/ota_4mb_v1.csv, under /www/<path>.gz). That is what a 1.x hub's OTA installs as the `staticfs`
-artifact and verifies by mounting it, so it is published for 1.x-numbered releases (the 1.9.x pivot) only; it goes
-away with release/1.9.
+artifact and verifies by mounting it, so it is published to the 1.x CDN with the 2.x-numbered migration firmware
+(scripts/legacy_cdn.py), and nowhere else; it goes away with that rollout.
 
 Invoked by CMake (see the root CMakeLists.txt), and by CI with --skip-frontend-build.
 """
@@ -198,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         '--legacy-output',
         type=Path,
-        help=f'also write the assets as the 1.x littlefs {LEGACY_PARTITION} image here (1.x-numbered releases)',
+        help=f'also write the assets as the 1.x littlefs {LEGACY_PARTITION} image here (for the 1.x CDN)',
     )
     args = p.parse_args(argv)
 

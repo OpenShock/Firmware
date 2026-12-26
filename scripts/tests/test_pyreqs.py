@@ -12,6 +12,8 @@ cffi==2.1.1 ; platform_python_implementation != 'PyPy' \\
     # via cryptography
 colorama==0.4.6 ; sys_platform == 'win32' \\
     --hash=sha256:cccc
+esp-pylib[cli,ide,serial]==1.2.1 \\
+    --hash=sha256:9999
 littlefs-python==0.19.0 \\
     --hash=sha256:dddd
 pycparser==3.11 ; python_full_version < '3.11' and implementation_name != 'PyPy' \\
@@ -27,6 +29,7 @@ def test_parse_pins_reads_name_version_and_marker_and_skips_hash_lines():
     assert [str(p) for p in pins] == [
         'cffi==2.1.1',
         'colorama==0.4.6',
+        'esp-pylib==1.2.1',
         'littlefs-python==0.19.0',
         'pycparser==3.11',
         'pycparser==3.12',
@@ -34,7 +37,7 @@ def test_parse_pins_reads_name_version_and_marker_and_skips_hash_lines():
     ]
     assert pins[0].marker == "platform_python_implementation != 'PyPy'"
     assert pins[2].marker is None
-    assert pins[5].marker is None
+    assert pins[6].marker is None
 
 
 def test_missing_pins_honours_markers_and_versions(monkeypatch):
@@ -50,7 +53,7 @@ def test_missing_pins_honours_markers_and_versions(monkeypatch):
     monkeypatch.setattr(pyreqs, 'marker_holds', holds.__getitem__)
 
     missing = pyreqs.missing_pins(pyreqs.parse_pins(PINNED))
-    assert [str(p) for p in missing] == ['littlefs-python==0.19.0']
+    assert [str(p) for p in missing] == ['esp-pylib==1.2.1', 'littlefs-python==0.19.0']
 
 
 def test_marker_evaluation_uses_the_real_environment():
@@ -87,3 +90,23 @@ def test_main_requires_a_file(capsys):
         pyreqs.main([])
     assert exc.value.code == 2  # argparse's usage error
     assert '--check' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('name', ['requirements.txt', 'requirements-dev.txt'])
+def test_every_pin_in_the_locks_is_checked(name):
+    text = (pyreqs.ROOT / name).read_text(encoding='utf-8')
+    pinned = [line for line in text.splitlines() if '==' in line and not line.startswith((' ', '#'))]
+    assert len(pyreqs.parse_pins(text)) == len(pinned)
+
+
+@pytest.mark.parametrize('name', ['requirements', 'requirements-dev'])
+def test_the_locks_hold_the_versions_asked_for(name):
+    asked = pyreqs.parse_pins((pyreqs.ROOT / f'{name}.in').read_text(encoding='utf-8'))
+    locked = pyreqs.parse_pins((pyreqs.ROOT / f'{name}.txt').read_text(encoding='utf-8'))
+    assert asked
+    assert {str(p) for p in asked} <= {str(p) for p in locked}
+
+
+def test_the_lock_keeps_what_only_windows_needs():
+    pins = pyreqs.parse_pins((pyreqs.ROOT / 'requirements.txt').read_text(encoding='utf-8'))
+    assert [p.marker for p in pins if p.name == 'colorama'] == ["sys_platform == 'win32'"]

@@ -9,18 +9,27 @@ on:
       - 'partitions/**'
       - 'boards/**'
       - 'sdkconfig.defaults'
-      - 'certificates/cert_bundle.py'
+      - 'certificates/**'
+      - 'components/common/Kconfig'
+      - 'docs/**'
+      - 'CHANGELOG.md'
+      - 'CMakePresets.json'
       - 'pyproject.toml'
-      - 'requirements*.txt'
+      - 'requirements*'
       - '.python-version'
-      - '.github/workflows/script-tests.yml'
+      - '.vscode/tasks.json'
+      - '.github/actions/**'
+      - '.github/workflows/**'
   # Same-repo PR branches are covered by their push run, pull_request is for forks
   pull_request:
     paths: *paths
   workflow_dispatch:
+  # ci-build runs it before a publish
+  workflow_call:
 
+# A literal name: in a called workflow github.workflow is the caller's, and this would cancel it
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: script-tests-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -58,3 +67,56 @@ jobs:
 
       - name: Run tests
         run: python -m pytest
+
+  # The update bots edit the locks without recompiling them, which loses the markers other platforms need.
+  python-locks:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - name: Recompile the locks
+        run: |
+          set -euo pipefail
+          pip install uv==0.12.4
+          for name in requirements requirements-dev; do
+            uv pip compile "$name.in" --universal --python-version 3.10 --generate-hashes -o "$name.txt" -q
+          done
+          if ! git diff --exit-code -- requirements.txt requirements-dev.txt; then
+            echo "::error::The Python locks do not match their .in files; recompile them (docs/DEVELOPING.md, Updating dependencies)."
+            exit 1
+          fi
+
+  # The platforms the locks promise: Windows, and the oldest supported Python.
+  python-install:
+    name: 'python-install (${{ matrix.os }}, ${{ matrix.python }})'
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, python: '3.13' }
+          - { os: ubuntu-latest, python: '3.10' }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      # On its own first: requirements-dev.txt pins colorama too, which would hide a missing pin
+      - name: Install requirements.txt
+        run: pip install --require-hashes -r requirements.txt
+
+      - name: Install requirements-dev.txt and test
+        run: |
+          pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+          python scripts/utils/pyreqs.py --check requirements.txt
+          python -m pytest

@@ -2,6 +2,7 @@
 
 import datetime
 import hashlib
+import re
 
 import cert_bundle
 import pytest
@@ -9,6 +10,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from support import ROOT
 
 NOW = datetime.datetime.now(datetime.timezone.utc)
 
@@ -184,10 +186,68 @@ def test_a_required_pin_alerts_inside_the_warning_window(days_left, alert):
     assert result == cert_bundle.AuditResult(removable=[], alert=alert)
 
 
-@pytest.mark.parametrize('days_left, alert', [(400, False), (30, False), (-1, True)])
-def test_a_base_root_is_never_removable_and_alerts_only_once_expired(days_left, alert):
+@pytest.mark.parametrize('days_left, expired', [(400, False), (30, False), (-1, True)])
+def test_an_expired_base_root_is_not_reported_as_a_pin_to_rotate(days_left, expired):
     root, _ = make_cert('Base', days_left=days_left)
-    assert classify([root]) == cert_bundle.AuditResult(removable=[], alert=alert)
+    assert classify([root]) == cert_bundle.AuditResult(removable=[], alert=False, base_expired=expired)
+
+
+def test_the_hosts_compiled_into_the_firmware_are_monitored():
+    kconfig = (ROOT / 'components' / 'common' / 'Kconfig').read_text(encoding='utf-8')
+    domains = re.findall(r'config OPENSHOCK_(?:API|FW_CDN)_DOMAIN\n.*\n\s*default "([^"]+)"', kconfig)
+    assert len(domains) == 2
+    assert set(domains) <= set(cert_bundle.MONITORED_DOMAINS)
+
+
+@pytest.fixture
+def audited(monkeypatch, tmp_path):
+    """audit() over a bundle of one pin, with each host's anchor faked; returns the removable output."""
+    _, pem = make_cert('Pin')
+    monkeypatch.setattr(cert_bundle, 'HERE', tmp_path)
+    (tmp_path / 'pinned_certs').mkdir()
+    (tmp_path / 'pinned_certs' / 'pin.pem').write_bytes(pem)
+    (tmp_path / cert_bundle.MERGED_PEM_FILE).write_bytes(pem)
+    monkeypatch.setattr(cert_bundle, '_openssl_name', lambda data, field: 'CN=Pin')
+    output = tmp_path / 'output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output))
+
+    def run(anchors, extra=''):
+        monkeypatch.setenv(cert_bundle.EXTRA_DOMAINS_ENV, extra)
+        monkeypatch.setattr(cert_bundle, 'required_anchor_subject', lambda domain: anchors.get(domain, 'CN=Other'))
+        assert cert_bundle.audit() == 0
+        removable, alert, base_expired = output.read_text(encoding='utf-8').splitlines()[-3:]
+        assert (alert, base_expired) == ('alert=false', 'base-expired=false')
+        return removable
+
+    return run
+
+
+def test_a_pin_only_the_repository_server_needs_is_kept(audited):
+    assert audited({'repo.openshock.dev': 'CN=Pin'}, 'gw.example') == 'removable='
+
+
+def test_a_pin_only_a_listed_gateway_needs_is_kept(audited):
+    assert audited({'gw2.example': 'CN=Pin'}, 'gw1.example, gw2.example') == 'removable='
+
+
+def test_no_pin_is_retired_while_the_gateways_are_not_listed(audited):
+    assert audited({}) == 'removable='
+    assert audited({}, 'gw.example') == 'removable=pinned_certs/pin.pem'
+
+
+def test_the_shipped_bundle_is_the_base_plus_the_pins():
+    """What `merge` would write, by certificate; a root that expired after the last rebuild may still be in it."""
+
+    def expiries(name):
+        blocks = cert_bundle.extract_pem_cert_blocks((cert_bundle.HERE / name).read_bytes(), source=str(name))
+        certs = cert_bundle.load_all_certs(blocks)
+        return {c.public_bytes(serialization.Encoding.DER): c.not_valid_after_utc for c in certs}
+
+    sources = expiries(cert_bundle.BASE_PEM_FILE)
+    for path, _ in cert_bundle.load_dir_cert_blocks(cert_bundle.PINNED_CERTS_DIR, '*.pem'):
+        sources |= expiries(path)
+    merged = set(expiries(cert_bundle.MERGED_PEM_FILE))
+    assert {der for der, expiry in sources.items() if expiry >= NOW} <= merged <= set(sources)
 
 
 # --- generate: the merged bundle, from a faked download ---
@@ -225,6 +285,30 @@ def test_generate_writes_the_verbatim_base_and_the_merged_bundle(certs_dir):
     # The base's blocks, then the one new pin: the duplicate is gone.
     blocks = [b.strip() for b in cert_bundle.extract_pem_cert_blocks(merged, source='merged')]
     assert blocks == [base_a.strip(), base_b.strip(), pin.strip()]
+
+
+@pytest.mark.parametrize('position', [0, 1, 2])
+def test_an_expired_base_root_is_left_out_with_its_label(certs_dir, position):
+    pems = [make_cert(f'Base {i}', days_left=-1 if i == position else 365)[1] for i in range(3)]
+    curl = b'## curl header\n' + b''.join(b'\nBase %d\n=====\n%s' % (i, pem) for i, pem in enumerate(pems))
+
+    assert cert_bundle.generate(download=downloader(curl)) == 0
+
+    assert (certs_dir / cert_bundle.BASE_PEM_FILE).read_bytes() == curl  # still curl's checksum
+    merged = (certs_dir / cert_bundle.MERGED_PEM_FILE).read_bytes()
+    blocks = [b.strip() for b in cert_bundle.extract_pem_cert_blocks(merged, source='merged')]
+    assert blocks == [pem.strip() for i, pem in enumerate(pems) if i != position]
+    assert b'Base %d\n' % position not in merged
+
+
+def test_merge_rebuilds_the_bundle_from_the_committed_base(certs_dir):
+    _, base = make_cert('Base')
+    (certs_dir / cert_bundle.BASE_PEM_FILE).write_bytes(b'## curl header\n\nBase\n=====\n' + base)
+    _, pin = make_cert('Pin')
+    (certs_dir / 'pinned_certs' / 'pin.pem').write_bytes(pin)
+    assert cert_bundle.main(['merge']) == 0
+    merged = (certs_dir / cert_bundle.MERGED_PEM_FILE).read_bytes()
+    assert [b.strip() for b in cert_bundle.extract_pem_cert_blocks(merged, source='x')] == [base.strip(), pin.strip()]
 
 
 def test_generate_refuses_a_download_that_does_not_match_its_digest(certs_dir):

@@ -19,8 +19,8 @@ The hub keeps its settings in the chip's NVS key-value store instead of a single
 - A boolean field of the wrong type in a `jsonconfig set` document rejects the document instead of storing the default, in every section
 - The config accessors return the value itself (a section always has one); the WiFi section hands a network saved without an id the lowest free one on every path, so `networks` over serial no longer allocates ids itself
 - An OTA check interval of zero and a hostname esp_netif would refuse become their defaults on every path (NVS, JSON and the setters), not only through the captive portal
-- `Config::MigrateToCfgPartition` retypes the `config` partition as `cfg`; nothing calls it yet
+- `Config::MigrateToCfgPartition` retypes the `config` partition as `cfg`; the storage migration runs it
 
 ## Notices
-- warning: **1.x firmware does not see settings changed after this update.** Downgrading to 1.x brings back the settings the hub had before updating, as long as the partition layout has not been migrated yet. Re-enter any WiFi networks or pairing you changed since.
+- warning: **1.x firmware does not see settings changed after this update.** Downgrading to 1.x brings back the settings the hub had before updating, as long as the partition layout has not been migrated yet. That normally happens right after the update, and from then on 1.x does not start at all. Re-enter any WiFi networks or pairing you changed since.
 - warning: Until the partition layout is migrated the settings live in the chip's shared NVS partition. If that partition has to be erased (it fills up, or a newer firmware wrote it in a format this one cannot read), the hub imports the 1.x settings again and anything changed since the update is lost.

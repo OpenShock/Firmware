@@ -2,9 +2,12 @@
 
 import json
 import os
+import shutil
 import subprocess
+import sys
 
 import pytest
+from support import ROOT
 
 from utils import idfenv
 
@@ -117,3 +120,65 @@ def test_dump_without_an_install_fails(monkeypatch, capsys):
     monkeypatch.setattr(idfenv, 'activate', lambda environ: None)
     assert idfenv.main(['--dump']) == 1
     assert 'no ESP-IDF install found' in capsys.readouterr().err
+
+
+# --- the shell helpers, over a stand-in for the utils/idfenv.py they run ---
+
+DUMP = ['IDF_PATH=/opt/esp idf', 'STARRED=a * b', 'EQUALS=x=y', 'PYTHON=/venv/python']
+
+
+def install_helper(tmp_path, name, exit_code):
+    """scripts/<name> next to a fake utils/idfenv.py that prints a dump and exits with exit_code."""
+    root = tmp_path / 'with space'
+    (root / 'scripts' / 'utils').mkdir(parents=True)
+    shutil.copy(ROOT / 'scripts' / name, root / 'scripts' / name)
+    dump = '\n'.join(DUMP if exit_code == 0 else ['IDF_PATH=/broken'])
+    (root / 'scripts' / 'utils' / 'idfenv.py').write_text(
+        f'import sys\nprint({dump!r})\nsys.exit({exit_code})\n', encoding='utf-8'
+    )
+    return root
+
+
+def shell_env():
+    env = {k: v for k, v in os.environ.items() if k not in ('IDF_PATH', 'STARRED', 'EQUALS', 'PYTHON')}
+    env['PATH'] = os.pathsep.join([os.path.dirname(sys.executable), env['PATH']])
+    return env
+
+
+@pytest.mark.parametrize('shell', ['sh', 'dash', 'bash', 'zsh'])
+@pytest.mark.parametrize('exit_code', [0, 3])
+def test_idfenv_sh(tmp_path, shell, exit_code):
+    # On Windows a bare `bash` may be WSL's, which cannot see this interpreter
+    if sys.platform == 'win32' or shutil.which(shell) is None:
+        pytest.skip(f'no {shell} here')
+    root = install_helper(tmp_path, 'idfenv.sh', exit_code)
+    script = (
+        '. scripts/idfenv.sh; echo "exit=$?"; '
+        'printf "%s\\n" "${IDF_PATH-unset}" "${STARRED-}" "${EQUALS-}" "${PYTHON-unset}"'
+    )
+    result = subprocess.run([shell, '-c', script], cwd=root, env=shell_env(), capture_output=True, text=True)
+    if exit_code == 0:
+        assert result.stdout.splitlines() == ['exit=0', '/opt/esp idf', 'a * b', 'x=y', 'unset'], result.stderr
+    else:
+        assert result.stdout.splitlines() == ['exit=1', 'unset', '', '', 'unset']
+        assert 'no ESP-IDF install found' in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='cmd.exe only')
+@pytest.mark.parametrize('stale', [0, 3])
+@pytest.mark.parametrize('exit_code', [0, 5])
+def test_idfenv_bat(tmp_path, stale, exit_code):
+    root = install_helper(tmp_path, 'idfenv.bat', exit_code)
+    (root / 'caller.bat').write_text(
+        f'@echo off\ncmd /c exit {stale}\ncall scripts\\idfenv.bat\necho exit=%errorlevel%\n'
+        'echo [%IDF_PATH%] [%STARRED%] [%EQUALS%] [%PYTHON%]\n',
+        encoding='utf-8',
+    )
+    result = subprocess.run(
+        ['cmd', '/d', '/c', r'.\caller.bat'], cwd=root, env=shell_env(), capture_output=True, text=True
+    )
+    if exit_code == 0:
+        assert result.stdout.splitlines() == ['exit=0', '[/opt/esp idf] [a * b] [x=y] []'], result.stderr
+    else:
+        assert result.stdout.splitlines() == ['exit=1', '[] [] [] []']
+        assert 'no ESP-IDF install found' in result.stderr

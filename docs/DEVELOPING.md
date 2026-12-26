@@ -35,6 +35,8 @@ shell. The activation only lasts for that shell. Two helpers do the same discove
 call scripts\idfenv.bat      # cmd.exe
 ```
 
+Both fail (a non-zero exit) and leave the shell as it was when no ESP-IDF could be activated.
+
 On Windows use PowerShell or cmd. ESP-IDF refuses MSYS shells such as Git Bash, and the
 installer's environment is in Windows path form, which those shells cannot use.
 
@@ -317,13 +319,16 @@ reconfigure prints what it ignored.
 
 ### Python
 
-`requirements.txt` is compiled from `requirements.in` with hashes:
+`requirements.txt` is compiled from `requirements.in`, and `requirements-dev.txt` (the test and lint tools) from
+`requirements-dev.in`, with hashes. Change the version in the `.in` file, then recompile both:
 
 ```sh
 uv pip compile requirements.in --universal --python-version 3.10 --generate-hashes -o requirements.txt
+uv pip compile requirements-dev.in --universal --python-version 3.10 --generate-hashes -o requirements-dev.txt
 ```
 
-`requirements-dev.txt` adds the test and lint tools on top of it; the refresh command is in its header.
+Never edit a `.txt` alone, and recompile a bot's pull request that did: `--universal` keeps the pins that only Windows
+or an older Python needs. The script-tests workflow recompiles both, fails on a difference, and installs them there.
 
 ### Frontend
 
@@ -360,5 +365,8 @@ checksum check against curl's site. Follow `certificates/README.md` exactly.
 - Component dependency graph: `python scripts/gen_dep_graph.py` emits Mermaid.
 - `build/compile_commands.json` is the compile database of the last build, by script or preset;
   `.clangd` points at it.
+- Rolling the migration firmware out to 1.x hubs is described in [STORAGE.md](STORAGE.md#rolling-the-bridge-out).
+- `release.yml` failed after pushing its tag: dispatch it again on the same branch with `resume-run` set to the failed
+  run's id. It stages the draft from the files that run kept. Then re-run the failed jobs of the tag's `ci-build` run.
 - CHANGELOG.md and RELEASE.md hold release notes and the flashing instructions shipped with a
   release.

@@ -1,4 +1,4 @@
-# Per-commit captive-portal check: svelte-check, unit tests and a production build.
+# Per-commit captive-portal check: svelte-check, linters, unit tests and a production build.
 name: frontend-checks
 
 on:
