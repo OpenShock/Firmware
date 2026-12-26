@@ -39,7 +39,8 @@ menu "OpenShock HTTP client"
         default 5000
         help
             A kept-alive connection can be dead without either end knowing. After this long, or half
-            of the request's time if that is less, the request is sent again on a new connection.
+            of the request's time if that is less, a GET is retried on a new connection.
+            POST requests are never replayed.
 
     config OPENSHOCK_HTTP_RETRY_AFTER_MIN_S
         int "Shortest Retry-After honoured (s)"

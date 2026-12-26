@@ -205,8 +205,9 @@ esp_err_t HTTP::Client::writeBody(std::size_t length, HTTP::UploadCallback& uplo
 
   std::size_t offset = 0;
   while (offset < length) {
-    int produced = upload(offset, buffer.get(), std::min(kChunkSize, length - offset));
-    if (produced <= 0 || static_cast<std::size_t>(produced) > length - offset) {
+    const std::size_t capacity = std::min(kChunkSize, length - offset);
+    const int produced         = upload(offset, buffer.get(), capacity);
+    if (produced <= 0 || static_cast<std::size_t>(produced) > capacity) {
       cancelled = true;
       return ESP_FAIL;
     }

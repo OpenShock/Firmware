@@ -192,6 +192,17 @@ TEST_CASE("An upload is sent whole, once", "[http][upload]")
   TEST_ASSERT_TRUE(http.posted[0]);
 }
 
+TEST_CASE("An upload callback cannot send more than the supplied buffer", "[http][upload]")
+{
+  Fake::Reset({{.length = 0}});
+  HTTP::Client client;
+  auto overreport = [](std::size_t, uint8_t*, std::size_t capacity) { return static_cast<int>(capacity + 1); };
+  auto response   = client.Upload("https://a.test/up", {}, 10'000, overreport, kOk);
+  TEST_ASSERT_EQUAL(static_cast<int>(RequestResult::Cancelled), static_cast<int>(response.result));
+  TEST_ASSERT_TRUE(http.uploaded.empty());
+  TEST_ASSERT_EQUAL(1, http.requested.size());
+}
+
 TEST_CASE("A 413 sent before the whole upload was read is reported", "[http][upload]")
 {
   for (bool stalls : {false, true}) {
