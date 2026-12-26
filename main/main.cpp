@@ -130,13 +130,8 @@ extern "C" void app_main()
     OS_LOGE(TAG, "Failed to initialize the serial console driver");
   }
 
-  // WiFi persists calibration/config in the default NVS partition, so NVS must be
-  // initialized before esp_wifi_init() (or any other NVS user) runs. Arduino used
-  // to do this implicitly during startup; under the IDF entry point we do it
-  // explicitly. A damaged or newer-format partition is reformatted: everything in it regenerates.
-  if (!OpenShock::Config::Nvs::InitPartition(NVS_DEFAULT_PART_NAME, true)) {
-    OS_PANIC(TAG, "Failed to initialize NVS");
-  }
+  // A trial image must not erase the previous firmware's settings before it can roll back.
+  const bool sharedNvsReady = OpenShock::Config::Nvs::InitPartition(NVS_DEFAULT_PART_NAME, false);
 
   // Who we are. The descriptor is stamped into the image per board (BoardDescriptor.h); everything that needs a
   // pin or the board name reads it from there, so it is read and validated once here, before any other task
@@ -162,8 +157,16 @@ extern "C" void app_main()
   }
 
   if (OpenShock::OtaUpdateManager::IsValidatingApp()) {
+    if (!sharedNvsReady) {
+      OS_LOGE(TAG, "Shared NVS unavailable during trial boot, rolling back");
+      OpenShock::OtaUpdateManager::InvalidateAndRollback();
+      return;
+    }
     otaSetup();
   } else {
+    if (!sharedNvsReady && !OpenShock::Config::Nvs::InitPartition(NVS_DEFAULT_PART_NAME, true)) {
+      OS_PANIC(TAG, "Failed to initialize NVS");
+    }
     appSetup();
   }
 

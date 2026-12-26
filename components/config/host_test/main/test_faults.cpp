@@ -41,7 +41,7 @@ namespace {
 TEST_CASE("Without a usable cfg the hub runs on defaults and every save fails", "[config][faults]")
 {
   InitWith(MakeSampleConfig());
-  for (esp_err_t err : {ESP_ERR_NVS_NEW_VERSION_FOUND, ESP_ERR_NOT_FOUND, ESP_FAIL}) {
+  for (esp_err_t err : {ESP_ERR_NVS_NEW_VERSION_FOUND, ESP_ERR_NVS_NO_FREE_PAGES, ESP_ERR_NOT_FOUND, ESP_FAIL}) {
     NvsFaults faults;
     faults.initCfg = err;
     Reload();

@@ -12,14 +12,10 @@ const char* const TAG = "Config::Nvs";
 
 using namespace OpenShock::Config;
 
-bool Nvs::InitPartition(const char* label, bool eraseNewer)
+bool Nvs::InitPartition(const char* label, bool allowReformat)
 {
   esp_err_t err = nvs_flash_init_partition(label);
-  if (err == ESP_ERR_NVS_NEW_VERSION_FOUND && !eraseNewer) {
-    OS_LOGE(TAG, "NVS partition %s was written by a newer firmware; leaving it untouched", label);
-    return false;
-  }
-  if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+  if (allowReformat && (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND)) {
     OS_LOGW(TAG, "NVS partition %s unusable (%s), erasing and reformatting", label, esp_err_to_name(err));
     if (nvs_flash_erase_partition(label) != ESP_OK) {
       OS_LOGE(TAG, "Failed to erase NVS partition %s", label);
