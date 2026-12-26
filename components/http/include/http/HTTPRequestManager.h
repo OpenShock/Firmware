@@ -85,7 +85,7 @@ namespace OpenShock::HTTP {
   using GotContentLengthCallback = Util::FunctionRef<bool(int contentLength)>;
   using DownloadCallback         = Util::FunctionRef<bool(std::size_t offset, const uint8_t* data, std::size_t len)>;
   // Fills `buffer` with up to `capacity` request-body bytes starting at `offset`; returns how many it wrote (more than 0),
-  // or 0 or less to cancel. Called again from offset 0 if a reused connection has to be re-established.
+  // or 0 or less to cancel. Offsets only go up: an upload is never sent twice.
   using UploadCallback = Util::FunctionRef<int(std::size_t offset, uint8_t* buffer, std::size_t capacity)>;
 
   // A reusable HTTP client. URLs are NUL-terminated C strings: esp_http_client parses them as such, and every caller
@@ -106,11 +106,19 @@ namespace OpenShock::HTTP {
     Client(Client&&)                 = delete;
     Client& operator=(Client&&)      = delete;
 
-    Response<std::size_t> Download(const char* url, std::initializer_list<Header> headers, GotContentLengthCallback contentLengthCallback, DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs = 10'000);
+    /// @param timeoutMs Bounds the whole request.
+    /// @param bodyStallTimeoutMs For large bodies: when nonzero, timeoutMs only has to cover the request up to its
+    ///        headers. The body may then take as long as it keeps coming: it times out when no data arrives for this
+    ///        long, or when it takes longer in total than CONFIG_OPENSHOCK_HTTP_MIN_BODY_RATE allows for its size.
+    Response<std::size_t> Download(
+      const char* url, std::initializer_list<Header> headers, GotContentLengthCallback contentLengthCallback, DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs = 10'000, uint32_t bodyStallTimeoutMs = 0
+    );
     Response<std::string> GetString(const char* url, std::initializer_list<Header> headers, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs = 10'000);
 
     /// @brief POSTs a `contentLength`-byte body produced by `uploadCallback`. The response body is read and discarded;
-    ///        the returned size is its length.
+    ///        the returned size is its length. Never retried here, as the server may have acted on a request that failed.
+    ///        A server that answers before it has the whole body (413, 429) gets its answer reported like any other,
+    ///        except that an accepted code is then RequestFailed.
     Response<std::size_t> Upload(std::string_view url, const std::map<std::string, std::string>& headers, std::size_t contentLength, UploadCallback uploadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs = 30'000);
 
     template<typename T>
@@ -139,14 +147,22 @@ namespace OpenShock::HTTP {
   private:
     // GET when `upload` is null, otherwise POST with its `uploadLength`-byte body.
     Response<std::size_t> perform(
-      const char* url, std::span<const Header> headers, std::size_t uploadLength, UploadCallback* upload, GotContentLengthCallback contentLengthCallback, DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs
+      const char* url,
+      std::span<const Header> headers,
+      std::size_t uploadLength,
+      UploadCallback* upload,
+      GotContentLengthCallback contentLengthCallback,
+      DownloadCallback downloadCallback,
+      std::span<const uint16_t> acceptedCodes,
+      uint32_t timeoutMs,
+      uint32_t bodyStallTimeoutMs
     );
     esp_err_t writeBody(std::size_t length, UploadCallback& upload, int64_t deadline, bool& cancelled);
     static esp_err_t eventHandler(esp_http_client_event_t* evt);
     void drop();
 
     esp_http_client_handle_t m_handle;
-    std::string m_host;                     // host m_handle was created for; its saved TLS session belongs to it
+    std::string m_origin;                   // scheme://host:port m_handle was created for; its transport and TLS session belong to it
     std::optional<uint32_t> m_retryAfterS;  // "Retry-After" delay-seconds, captured by eventHandler
     bool m_connectionClose;                 // server sent "Connection: close"
   };
