@@ -7,7 +7,11 @@
 #include "host_fakes.h"
 #include "radio/RFTransmitter.h"
 
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
+#include <optional>
+#include <thread>
 #include <vector>
 
 using namespace OpenShock;
@@ -400,4 +404,120 @@ TEST_CASE("PET998DR zero level cancels queued output and zero duration stays sil
   TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId + 2, ShockerCommandType::Vibrate, 10, 0));
   TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
   TEST_ASSERT_EQUAL(0, HostFake::Transmissions.size());
+}
+
+TEST_CASE("RFTransmitter doesn't resume after an e-stop that came and went within one frame", "[device_control][rf][estop]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+
+  auto live   = TestFrames::Payload(kModel, kShockerId, ShockerCommandType::Shock, 80);
+  auto queued = TestFrames::Payload(kModel, kShockerId + 1, ShockerCommandType::Shock, 80);
+  auto fresh  = TestFrames::Payload(kModel, kShockerId + 2, ShockerCommandType::Vibrate, 20);
+
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Shock, 80, 10'000));
+
+  HostFake::OnTransmit = [&] {
+    if (HostFake::Transmissions.size() != 3) return;
+    tx.SendCommand(kModel, kShockerId + 1, ShockerCommandType::Shock, 80, 10'000);  // Issued before the trip, still queued
+    HostFake::EStopped = true;
+    HostFake::EStopped = false;
+    tx.SendCommand(kModel, kShockerId + 2, ShockerCommandType::Vibrate, 20, 200);  // Issued after it cleared
+  };
+
+  int64_t start = HostFake::Now;
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+
+  TEST_ASSERT_EQUAL(3, TestFrames::Count(live));
+  TEST_ASSERT_EQUAL(0, TestFrames::Count(queued));
+  TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Terminator(kModel, kShockerId)) > 0);
+  TEST_ASSERT_TRUE(TestFrames::Count(fresh) > 0);
+  TEST_ASSERT_TRUE(HostFake::Transmissions.back().at < start + 1000);
+}
+
+TEST_CASE("RFTransmitter drops a command whose e-stop check predates a short e-stop", "[device_control][rf][estop]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+
+  // The sender saw the e-stop clear, then it tripped and cleared before the command was queued.
+  const uint32_t before = EStopManager::ActivationCount();
+  HostFake::EStopped    = true;
+  HostFake::EStopped    = false;
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Shock, 80, 1000, true, before));
+
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+  TEST_ASSERT_TRUE(HostFake::Transmissions.empty());
+}
+
+TEST_CASE("RFTransmitter exits on a stop request even while the kill command is missing", "[device_control][rf]")
+{
+  HostFake::Reset();
+  std::optional<RFTransmitter> tx(kPin);
+  TaskHandle_t task = transmitTask();
+  TEST_ASSERT_TRUE(tx->SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 10, 60'000));
+  QueueHandle_t queue = HostFake::NewestQueue();
+
+  // The two threads take turns: the second one stops the transmitter mid-frame and waits in the join until the task
+  // returned.
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool stopping = false;
+  bool finished = false;
+
+  HostFake::OnStopTask = [&] {
+    xQueueReset(queue);  // As if the task got to run before the kill command was queued
+    std::unique_lock lock(mutex);
+    stopping = true;
+    changed.notify_all();
+    changed.wait(lock, [&] { return finished; });
+  };
+
+  std::thread stopper;
+  HostFake::OnTransmit = [&] {
+    if (HostFake::Transmissions.size() != 2) return;
+    stopper = std::thread([&] { tx.reset(); });
+    std::unique_lock lock(mutex);
+    changed.wait(lock, [&] { return stopping; });
+  };
+
+  const bool returned = HostFake::RunTask(task, kBudget);
+  const size_t frames = HostFake::Transmissions.size();
+  {
+    std::scoped_lock lock(mutex);
+    finished = true;
+    changed.notify_all();
+  }
+  stopper.join();
+  HostFake::Reset();
+
+  TEST_ASSERT_TRUE(returned);
+  TEST_ASSERT_EQUAL(2, frames);
+}
+
+TEST_CASE("RFTransmitter rebuilds its channel when it can't be re-enabled after a timeout", "[device_control][rf]")
+{
+  HostFake::Reset();
+  const int channelsBefore = HostFake::LiveRmtChannels;
+  {
+    RFTransmitter tx(kPin);
+    TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 40, 60'000));
+
+    HostFake::RmtTimeout    = true;
+    HostFake::FailRmtEnable = true;
+    TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+    TEST_ASSERT_FALSE(tx.ok());  // Reported, not silently dead
+    TEST_ASSERT_EQUAL(channelsBefore, HostFake::LiveRmtChannels);
+
+    // The next command brings it back
+    HostFake::RmtTimeout    = false;
+    HostFake::FailRmtEnable = false;
+    HostFake::Transmissions.clear();
+    TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 40, 300));
+    TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+    TEST_ASSERT_TRUE(tx.ok());
+    TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Payload(kModel, kShockerId, ShockerCommandType::Vibrate, 40)) > 0);
+    TEST_ASSERT_EQUAL(channelsBefore + 1, HostFake::LiveRmtChannels);
+  }
+  TEST_ASSERT_EQUAL(channelsBefore, HostFake::LiveRmtChannels);
 }

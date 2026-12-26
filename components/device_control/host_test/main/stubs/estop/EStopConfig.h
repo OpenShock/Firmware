@@ -8,8 +8,14 @@ namespace OpenShock::Config {
   struct EStopConfig {
     bool enabled;
     gpio_num_t gpioPin;
+    bool latching = false;
   };
 
   [[nodiscard]] EStopConfig GetEStopConfig();
+  [[nodiscard]] bool GetEStopEnabled();
+  bool SetEStopEnabled(bool enabled);
   [[nodiscard]] gpio_num_t GetEStopGpioPin();
+  bool SetEStopGpioPin(gpio_num_t gpioPin);
+  [[nodiscard]] bool GetEStopLatching();
+  bool SetEStopLatching(bool latching);
 }  // namespace OpenShock::Config

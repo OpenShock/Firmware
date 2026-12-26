@@ -25,9 +25,15 @@ static void resetCommandHandler()
 
   static bool initialized = false;
   if (!initialized) {
-    HostFake::RfConfig = {.txPin = kTxPin, .keepAliveEnabled = false};
+    // Init only runs once, so its pin conflict handling is checked here: RF stays off and the setting is kept
+    HostFake::RfConfig = {.txPin = static_cast<gpio_num_t>(13), .keepAliveEnabled = false};
+    HostFake::EStopCfg = {.enabled = false, .gpioPin = static_cast<gpio_num_t>(13)};
     TEST_ASSERT_TRUE(CommandHandler::Init());
-    initialized = true;
+    TEST_ASSERT_FALSE(CommandHandler::Ok());
+    TEST_ASSERT_EQUAL(13, HostFake::RfConfig.txPin);
+    TEST_ASSERT_EQUAL(SetGPIOResultCode::PinInUse, CommandHandler::SetRfTxPin(static_cast<gpio_num_t>(13)));
+    HostFake::EStopCfg = {.enabled = false, .gpioPin = GPIO_NUM_NC};
+    initialized        = true;
   }
 
   TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
@@ -420,4 +426,53 @@ TEST_CASE("Repeated live pin swaps release the previous transmitter and its queu
     TEST_ASSERT_EQUAL(queues, HostFake::LiveQueueCount());
     TEST_ASSERT_NULL(HostFake::FindTask(pin == kTxPin ? "RFTx-13" : "RFTx-4"));
   }
+}
+
+TEST_CASE("CommandHandler doesn't wait for a full keep-alive queue", "[device_control][command][keepalive]")
+{
+  resetCommandHandler();
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(true));
+  QueueHandle_t keepAliveQueue = HostFake::NewestQueue();
+
+  int64_t start = HostFake::Now;
+  for (int i = 0; i < CONFIG_OPENSHOCK_KEEPALIVE_QUEUE_SIZE + 5; i++) {
+    HostFake::LastQueueSendTimeout = portMAX_DELAY;
+    TEST_ASSERT_TRUE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 10, 100));
+    TEST_ASSERT_EQUAL(0, HostFake::LastQueueSendTimeout);  // The keep-alive queue is the last one it sends to
+  }
+  TEST_ASSERT_EQUAL(CONFIG_OPENSHOCK_KEEPALIVE_QUEUE_SIZE, HostFake::QueueLength(keepAliveQueue));
+  TEST_ASSERT_EQUAL_INT64(start, HostFake::Now);
+
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
+  HostFake::RunTask(transmitTask(), kBudget);
+}
+
+TEST_CASE("CommandHandler keep-alive forgets shockers after an e-stop it never saw", "[device_control][command][keepalive][estop]")
+{
+  resetCommandHandler();
+  QueueHandle_t rfQueue = HostFake::NewestQueue();
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(true));
+  TaskHandle_t keepAlive = HostFake::FindTask("KeepAliveTask");
+
+  TEST_ASSERT_TRUE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 10, 100));
+  HostFake::RunTask(transmitTask(), kBudget);
+  HostFake::EStopped = true;
+  HostFake::EStopped = false;
+  TEST_ASSERT_FALSE(runKeepAliveUntil(keepAlive, rfQueue, HostFake::Now + 2 * kKeepAliveMs));
+
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
+}
+
+TEST_CASE("CommandHandler keep-alive stays as it was when saving fails", "[device_control][command][keepalive]")
+{
+  resetCommandHandler();
+
+  HostFake::FailKeepAliveSave = true;
+  TEST_ASSERT_FALSE(CommandHandler::SetKeepAliveEnabled(true));
+  TEST_ASSERT_NULL(HostFake::FindTask("KeepAliveTask"));
+  HostFake::FailKeepAliveSave = false;
+
+  HostFake::FailTaskCreate = true;
+  TEST_ASSERT_FALSE(CommandHandler::SetKeepAliveEnabled(true));
+  TEST_ASSERT_FALSE(HostFake::RfConfig.keepAliveEnabled);
 }

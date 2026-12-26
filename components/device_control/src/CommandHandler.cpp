@@ -10,6 +10,7 @@ const char* const TAG = "CommandHandler";
 #include "estop/EStopManager.h"
 #include "events/Events.h"
 #include "Logging.h"
+#include "PinOwnership.h"
 #include "radio/RFConfig.h"
 
 #include "OpenShock.h"
@@ -41,11 +42,12 @@ struct KnownShocker {
   OpenShock::ShockerModelType model;
   uint16_t shockerId;
   int64_t lastActivityTimestamp;
+  uint32_t estopCount;  // EStopManager::ActivationCount() when the command was issued
 };
 
-// Serializes creating and replacing the transmitter (Init, SetRfTxPin from httpd or serial). Never taken by the
-// command path. Lock order: s_rfLifecycleMutex before s_rfTransmitterMutex.
-static OpenShock::SimpleMutex s_rfLifecycleMutex = {};
+// Creating and replacing the transmitter (Init, SetRfTxPin from httpd or serial) is serialized by PinOwnership::Lock(),
+// which the command path never takes. Lock order: PinOwnership::Lock() before s_rfTransmitterMutex.
+
 // Guards only the pointer; held for a copy or a swap, never across the transmitter's destructor.
 static OpenShock::SimpleMutex s_rfTransmitterMutex               = {};
 static std::shared_ptr<OpenShock::RFTransmitter> s_rfTransmitter = nullptr;
@@ -54,11 +56,6 @@ static std::shared_ptr<OpenShock::RFTransmitter> GetTransmitter()
 {
   OpenShock::ScopedLock lock__(&s_rfTransmitterMutex);
   return s_rfTransmitter;
-}
-static bool reservedPin(gpio_num_t pin)
-{
-  const auto& board = OpenShock::Board::Get();
-  return pin == OpenShock::Config::GetEStopGpioPin() || pin == board.ledGpio || pin == board.ws2812bGpio;
 }
 
 static bool TryCreateTransmitter(gpio_num_t txPin, bool persist = false)
@@ -78,7 +75,8 @@ static bool TryCreateTransmitter(gpio_num_t txPin, bool persist = false)
   s_rfTransmitter = std::move(transmitter);
   return true;
 }
-// Requires s_rfLifecycleMutex. Unpublishes the transmitter and destroys it on the calling task, so its RMT channel is
+
+// Requires PinOwnership::Lock(). Unpublishes the transmitter and destroys it on the calling task, so its RMT channel is
 // free before a new one is created and its destructor (a task join and RMT teardown) never runs under
 // s_rfTransmitterMutex or on a command sender that happened to hold the last copy.
 static void DestroyTransmitter()
@@ -139,6 +137,8 @@ static void commandhandler_keepalivetask()
     // Update the time to now
     int64_t now = OpenShock::millis();
 
+    const uint32_t estopCount = EStopManager::ActivationCount();  // Before IsEStopped(), see ActivationCount()
+
     // The task stays up through an E-Stop (stopping it from the event loop would join a task there) and simply sends
     // nothing. Shockers seen before the E-Stop are forgotten; only commands accepted after it count again.
     if (EStopManager::IsEStopped()) {
@@ -146,6 +146,7 @@ static void commandhandler_keepalivetask()
       timeToKeepAlive = now + CONFIG_OPENSHOCK_KEEPALIVE_INTERVAL_MS;
       continue;
     }
+    std::erase_if(activityMap, [estopCount](const auto& entry) { return entry.second.estopCount != estopCount; });
 
     // Keep track of the minimum activity time, so we know when to wake up
     timeToKeepAlive = now + CONFIG_OPENSHOCK_KEEPALIVE_INTERVAL_MS;
@@ -163,7 +164,7 @@ static void commandhandler_keepalivetask()
           break;
         }
 
-        if (!transmitter->SendCommand(cmdRef.model, cmdRef.shockerId, ShockerCommandType::Vibrate, 0, CONFIG_OPENSHOCK_KEEPALIVE_DURATION_MS, false)) {
+        if (!transmitter->SendCommand(cmdRef.model, cmdRef.shockerId, ShockerCommandType::Vibrate, 0, CONFIG_OPENSHOCK_KEEPALIVE_DURATION_MS, false, estopCount)) {
           OS_LOGW(TAG, "Failed to send keep-alive for shocker %u", cmdRef.shockerId);
         }
 
@@ -260,10 +261,19 @@ bool CommandHandler::Init()
     internalSetKeepAliveEnabled(true);
   }
 
+  ScopedLock pinLock(&PinOwnership::Lock());
+
   gpio_num_t txPin = rfConfig.txPin;
-  if (!OpenShock::IsValidOutputPin(txPin) || reservedPin(txPin)) {
+  if (OpenShock::IsValidOutputPin(txPin) && PinOwnership::IsReservedForRf(txPin)) {
+    // Kept in config rather than replaced: the board's default may not be where the transmitter is wired, and commands
+    // would then report success while nothing goes out. Ok() is false until a free pin is set.
+    OS_LOGE(TAG, "Configured RF TX pin (%hhi) is also the E-Stop or an LED pin, RF stays off until a free pin is set", txPin);
+    return true;
+  }
+
+  if (!OpenShock::IsValidOutputPin(txPin)) {
     const int8_t boardTxPin = Board::Get().rfTxGpio;
-    if (!OpenShock::IsValidOutputPin(boardTxPin) || reservedPin(static_cast<gpio_num_t>(boardTxPin))) {
+    if (!OpenShock::IsValidOutputPin(boardTxPin) || PinOwnership::IsReservedForRf(static_cast<gpio_num_t>(boardTxPin))) {
       OS_LOGE(TAG, "Configured RF TX pin (%hhi) is invalid, and default pin (%hhi) is invalid. Unable to initialize RF transmitter", txPin, boardTxPin);
 
       OS_LOGD(TAG, "Setting RF TX pin to GPIO_INVALID");
@@ -278,7 +288,6 @@ bool CommandHandler::Init()
     }
   }
 
-  ScopedLock lifecycleLock(&s_rfLifecycleMutex);
   if (!TryCreateTransmitter(txPin)) {
     OS_LOGE(TAG, "Failed to initialize RF Transmitter");
     return false;
@@ -289,7 +298,8 @@ bool CommandHandler::Init()
 
 bool CommandHandler::Ok()
 {
-  return GetTransmitter() != nullptr;
+  auto transmitter = GetTransmitter();
+  return transmitter != nullptr && transmitter->ok();
 }
 
 SetGPIOResultCode CommandHandler::SetRfTxPin(gpio_num_t txPin)
@@ -298,21 +308,20 @@ SetGPIOResultCode CommandHandler::SetRfTxPin(gpio_num_t txPin)
     return SetGPIOResultCode::InvalidPin;
   }
 
-  // Driving the E-Stop input as the RF output would defeat the kill switch. Checked against the configured pin even
-  // while the E-Stop is disabled, so enabling it later can't collide either.
-  if (reservedPin(txPin)) {
+  // Held throughout so concurrent changes can't leave config and the live pin disagreeing, or give the E-Stop this pin
+  ScopedLock pinLock(&PinOwnership::Lock());
+
+  // Driving the E-Stop input as the RF output would defeat the kill switch.
+  if (PinOwnership::IsReservedForRf(txPin)) {
     return SetGPIOResultCode::PinInUse;
   }
-
-  // Held throughout so concurrent changes can't leave config and the live pin disagreeing
-  ScopedLock lifecycleLock(&s_rfLifecycleMutex);
 
   gpio_num_t oldPin = static_cast<gpio_num_t>(OPENSHOCK_GPIO_INVALID);
   if (auto current = GetTransmitter(); current != nullptr) {
     oldPin = current->GetTxPin();
   }
 
-  if (oldPin != txPin) {
+  if (oldPin != txPin || !Ok()) {  // Setting the same pin again rebuilds a broken transmitter
     // Free the old RMT channel first: two live channels can exhaust TX channels on smaller chips.
     DestroyTransmitter();
 
@@ -337,12 +346,17 @@ SetGPIOResultCode CommandHandler::SetRfTxPin(gpio_num_t txPin)
 
 bool CommandHandler::SetKeepAliveEnabled(bool enabled)
 {
-  if (!internalSetKeepAliveEnabled(enabled)) {
+  // Saved first, so a failed save leaves the running task as it was
+  const bool wasEnabled = Config::GetRFConfigKeepAliveEnabled();
+  if (!Config::SetRFConfigKeepAliveEnabled(enabled)) {
+    OS_LOGE(TAG, "Failed to set keep-alive enabled in config");
     return false;
   }
 
-  if (!Config::SetRFConfigKeepAliveEnabled(enabled)) {
-    OS_LOGE(TAG, "Failed to set keep-alive enabled in config");
+  if (!internalSetKeepAliveEnabled(enabled)) {
+    if (!Config::SetRFConfigKeepAliveEnabled(wasEnabled)) {
+      OS_LOGE(TAG, "Failed to restore keep-alive enabled in config");
+    }
     return false;
   }
 
@@ -361,6 +375,7 @@ gpio_num_t CommandHandler::GetRfTxPin()
 
 bool CommandHandler::HandleCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs)
 {
+  const uint32_t estopCount = EStopManager::ActivationCount();  // Before IsEStopped(), see ActivationCount()
   if (EStopManager::IsEStopped()) {
     OS_LOGD(TAG, "Ignoring shocker command due to EmergencyStop being activated");
     return false;
@@ -372,7 +387,7 @@ bool CommandHandler::HandleCommand(ShockerModelType model, uint16_t shockerId, S
     return false;
   }
 
-  bool ok = transmitter->SendCommand(model, shockerId, type, intensity, durationMs);
+  bool ok = transmitter->SendCommand(model, shockerId, type, intensity, durationMs, true, estopCount);
 
   ScopedLock lock__ka(&s_keepAliveMutex);
 
@@ -381,9 +396,10 @@ bool CommandHandler::HandleCommand(ShockerModelType model, uint16_t shockerId, S
   }
 
   if (ok && model != ShockerModelType::Petrainer998DR && s_keepAliveQueue != nullptr) {
-    KnownShocker cmd {.killTask = false, .model = model, .shockerId = shockerId, .lastActivityTimestamp = OpenShock::millis() + durationMs};
-    if (xQueueSend(s_keepAliveQueue, &cmd, pdMS_TO_TICKS(10)) != pdTRUE) {
-      OS_LOGE(TAG, "Failed to send keep-alive command to queue");
+    KnownShocker cmd {.killTask = false, .model = model, .shockerId = shockerId, .lastActivityTimestamp = OpenShock::millis() + durationMs, .estopCount = estopCount};
+    // Never waits: one message can carry hundreds of commands, and a missed entry only costs a keep-alive
+    if (xQueueSend(s_keepAliveQueue, &cmd, 0) != pdTRUE) {
+      OS_LOGW(TAG, "Keep-alive queue is full, not tracking shocker %u", shockerId);
     }
   }
 

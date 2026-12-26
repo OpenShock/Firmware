@@ -84,7 +84,9 @@ bool EStopConfig::LoadNvs(const char* partition)
   }
   gpioPin  = *pin;
   latching = storedLatching;
-  return Nvs::Load(*handle, kKeyEnabled, enabled, OpenShock::IsValidInputPin(gpioPin));
+  // The board's default, not one derived from the stored pin: SaveNvs leaves out a value that equals the default, so
+  // only the default may stand in for a missing key. Otherwise choosing a pin would enable the E-Stop on reboot.
+  return Nvs::Load(*handle, kKeyEnabled, enabled, EStopConfig().enabled);
 }
 
 bool EStopConfig::SaveNvs(const char* partition, const EStopConfig* previous) const
@@ -92,6 +94,10 @@ bool EStopConfig::SaveNvs(const char* partition, const EStopConfig* previous) co
   auto handle = Nvs::Handle::OpenForWrite(partition, kNamespace);
   if (!handle) {
     return false;
+  }
+  // A new pin is stored together with its enable state, even an unchanged one: the two only mean something together.
+  if (previous != nullptr && previous->gpioPin != gpioPin) {
+    previous = nullptr;
   }
   // The pin first: NVS commits key by key, so a power cut between the two leaves the old enable state on the new pin
   // (disabled stays disabled; enabled moves to the pin that was asked for), never the E-Stop enabled on the old pin

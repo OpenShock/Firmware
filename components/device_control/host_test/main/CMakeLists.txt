@@ -5,14 +5,17 @@
 # TaskUtils and EStopManager are faked in
 # host_fakes.cpp too, so a test can run the transmit/keep-alive task loops
 # deterministically. EStopManager's debounce/hold-to-clear logic is tested through
-# the pure EStopStateMachine.h.
+# the pure EStopStateMachine.h, and its task and setters through real_estop_manager.cpp.
 idf_component_register(
   SRCS         "test_main.cpp"
                "host_fakes.cpp"
                "test_estop_state_machine.cpp"
                "test_rf_transmitter.cpp"
                "test_command_handler.cpp"
+               "test_estop_manager.cpp"
+               "real_estop_manager.cpp"     # The real EStopManager.cpp, renamed to live next to the fake one
                "../../src/CommandHandler.cpp"
+               "../../src/PinOwnership.cpp"
                "../../src/radio/RFTransmitter.cpp"
                "../../../common/src/SimpleMutex.cpp"
                "../../../events/src/Events.cpp"

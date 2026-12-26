@@ -16,6 +16,7 @@
 extern "C" {
 #include "Mockesp_event.h"
 #include "Mockesp_timer.h"
+#include "Mockgpio.h"
 #include "Mockqueue.h"
 #include "Mockrmt_common.h"
 #include "Mockrmt_encoder.h"
@@ -67,11 +68,25 @@ namespace {
 }  // namespace
 
 namespace HostFake {
-  int64_t Now          = 1'000'000;
-  bool EStopped        = false;
-  int64_t RmtFrameMs   = 10;
-  bool FailPinSave     = false;
-  bool FailRmtChannel  = false;
+  int64_t Now = 1'000'000;
+  EStopSwitch EStopped;
+  int64_t RmtFrameMs              = 10;
+  bool FailPinSave                = false;
+  bool FailRmtChannel             = false;
+  bool FailKeepAliveSave          = false;
+  bool FailEStopSave              = false;
+  bool FailRmtEnable              = false;
+  bool RmtTimeout                 = false;
+  int LiveRmtChannels             = 0;
+  bool FailTaskCreate             = false;
+  TickType_t LastQueueSendTimeout = 0;
+  std::function<void()> OnConfigSave;
+  std::function<int()> OnGpioSample;
+  std::vector<OpenShock::EStopState> EStopEvents;
+  TickType_t LastEStopPostTimeout = 0;
+  std::vector<gpio_num_t> ConfiguredPins;
+  std::vector<gpio_num_t> ReleasedPins;
+  std::function<void()> OnStopTask;
   bool FailRmtTransmit = false;
   int TaskDelays       = 0;
   std::vector<Transmission> Transmissions;
@@ -85,16 +100,28 @@ namespace HostFake {
 
   static std::vector<FakeQueue*> s_liveQueues;  // Queues only; mutexes are not counted
   static std::vector<std::unique_ptr<FakeTask>> s_tasks;
-  static FakeTask* s_runningTask = nullptr;     // Set while RunTask() runs a task body
-  static int s_idleBudget        = 0;           // Only consulted while s_runningTask is set
+  // Per thread, so a test can stop a task from a second thread while RunTask() runs it
+  static thread_local FakeTask* s_runningTask = nullptr;  // Set while RunTask() runs a task body
+  static thread_local int s_idleBudget        = 0;        // Only consulted while s_runningTask is set
 
   void Reset()
   {
-    EStopped        = false;
-    EStopCfg        = {.enabled = false, .gpioPin = GPIO_NUM_NC};
-    RmtFrameMs      = 10;
-    FailPinSave     = false;
-    FailRmtChannel  = false;
+    EStopped          = false;
+    EStopCfg          = {.enabled = false, .gpioPin = GPIO_NUM_NC};
+    RmtFrameMs        = 10;
+    FailPinSave       = false;
+    FailRmtChannel    = false;
+    FailKeepAliveSave = false;
+    FailEStopSave     = false;
+    FailRmtEnable     = false;
+    RmtTimeout        = false;
+    FailTaskCreate    = false;
+    OnConfigSave      = nullptr;
+    OnGpioSample      = nullptr;
+    OnStopTask        = nullptr;
+    EStopEvents.clear();
+    ConfiguredPins.clear();
+    ReleasedPins.clear();
     FailRmtTransmit = false;
     TaskDelays      = 0;
     ActivityPosts   = 0;
@@ -178,7 +205,7 @@ static QueueHandle_t fakeQueueCreateMutexStatic(const uint8_t type, StaticQueue_
 }
 
 // xQueueSend, and xSemaphoreGive on a mutex.
-static BaseType_t fakeQueueGenericSend(QueueHandle_t handle, const void* const item, TickType_t, const BaseType_t position, int)
+static BaseType_t fakeQueueGenericSend(QueueHandle_t handle, const void* const item, TickType_t ticksToWait, const BaseType_t position, int)
 {
   FakeQueue* queue = AsQueue(handle);
   if (queue->isMutex) {
@@ -189,6 +216,7 @@ static BaseType_t fakeQueueGenericSend(QueueHandle_t handle, const void* const i
     return pdTRUE;
   }
 
+  LastQueueSendTimeout = ticksToWait;
   if (queue->items.size() >= queue->length) {
     return pdFALSE;
   }
@@ -280,6 +308,23 @@ static void fakeTaskDelay(const TickType_t ticks, int)
   Now += TicksToMs(ticks);
 }
 
+static TickType_t fakeTaskGetTickCount(int)
+{
+  return static_cast<TickType_t>(Now / portTICK_PERIOD_MS);
+}
+
+// As FreeRTOS: no wait when the wake time already passed, but the wake time still only moves on by one period
+static BaseType_t fakeTaskDelayUntil(TickType_t* const previousWake, const TickType_t increment, int)
+{
+  *previousWake += increment;
+  int64_t wait = TicksToMs(*previousWake) - Now;
+  if (wait <= 0) {
+    return pdFALSE;
+  }
+  Now += wait;
+  return pdTRUE;
+}
+
 // ManagedTask wakes a task it stops with a notification; fake tasks only run inside RunTask(), so there is nothing to wake.
 static BaseType_t fakeTaskGenericNotify(TaskHandle_t, UBaseType_t, uint32_t, eNotifyAction, uint32_t*, int)
 {
@@ -306,10 +351,16 @@ static esp_err_t fakeRmtNewTxChannel(const rmt_tx_channel_config_t* config, rmt_
   }
 
   *ret_chan = new rmt_channel_t {.pin = config->gpio_num};
+  ++LiveRmtChannels;
   return ESP_OK;
 }
 
-static esp_err_t fakeRmtEnableDisable(rmt_channel_handle_t, int)
+static esp_err_t fakeRmtEnable(rmt_channel_handle_t, int)
+{
+  return FailRmtEnable ? ESP_FAIL : ESP_OK;
+}
+
+static esp_err_t fakeRmtDisable(rmt_channel_handle_t, int)
 {
   return ESP_OK;
 }
@@ -317,6 +368,7 @@ static esp_err_t fakeRmtEnableDisable(rmt_channel_handle_t, int)
 static esp_err_t fakeRmtDelChannel(rmt_channel_handle_t channel, int)
 {
   delete channel;
+  --LiveRmtChannels;
   return ESP_OK;
 }
 
@@ -355,8 +407,31 @@ static esp_err_t fakeRmtTransmit(rmt_channel_handle_t, rmt_encoder_handle_t, con
 
 static esp_err_t fakeRmtTxWaitAllDone(rmt_channel_handle_t, int, int)
 {
+  if (RmtTimeout) {
+    Now += 100;
+    return ESP_ERR_TIMEOUT;
+  }
   Now += RmtFrameMs;
   return ESP_OK;
+}
+
+// --- GPIO (tools/mocks/driver) ---
+
+static esp_err_t fakeGpioConfig(const gpio_config_t* config, int)
+{
+  ConfiguredPins.push_back(static_cast<gpio_num_t>(__builtin_ctzll(config->pin_bit_mask)));
+  return ESP_OK;
+}
+
+static esp_err_t fakeGpioResetPin(gpio_num_t pin, int)
+{
+  ReleasedPins.push_back(pin);
+  return ESP_OK;
+}
+
+static int fakeGpioGetLevel(gpio_num_t, int)
+{
+  return OnGpioSample ? OnGpioSample() : 1;
 }
 
 // --- esp_event (tools/mocks/esp_event) ---
@@ -369,13 +444,20 @@ static esp_err_t fakeEventHandlerRegister(esp_event_base_t, int32_t event_id, es
   return ESP_OK;
 }
 
-static esp_err_t fakeEventPost(esp_event_base_t event_base, int32_t event_id, const void*, size_t, TickType_t, int)
+static esp_err_t fakeEventPost(esp_event_base_t event_base, int32_t event_id, const void* data, size_t, TickType_t timeout, int)
 {
+  const bool isEStop = event_base == OPENSHOCK_EVENTS && event_id == OPENSHOCK_EVENT_ESTOP_STATE_CHANGED;
+  if (isEStop) {
+    LastEStopPostTimeout = timeout;
+  }
   if (FailEventPost) {
     return ESP_FAIL;
   }
   if (event_base == OPENSHOCK_EVENTS && event_id == OPENSHOCK_EVENT_DEVICE_ACTIVITY) {
     ++ActivityPosts;
+  }
+  if (isEStop) {
+    EStopEvents.push_back(*static_cast<const OpenShock::EStopState*>(data));
   }
   return ESP_OK;
 }
@@ -394,12 +476,18 @@ __attribute__((constructor(101))) static void installMockCallbacks()
   vQueueDelete_Stub(fakeQueueDelete);
   vTaskDelay_Stub(fakeTaskDelay);
   xTaskGenericNotify_Stub(fakeTaskGenericNotify);
+  xTaskGetTickCount_Stub(fakeTaskGetTickCount);
+  xTaskDelayUntil_Stub(fakeTaskDelayUntil);
+
+  gpio_config_Stub(fakeGpioConfig);
+  gpio_reset_pin_Stub(fakeGpioResetPin);
+  gpio_get_level_Stub(fakeGpioGetLevel);
 
   esp_timer_get_time_Stub(fakeTimerGetTime);
 
   rmt_new_tx_channel_Stub(fakeRmtNewTxChannel);
-  rmt_enable_Stub(fakeRmtEnableDisable);
-  rmt_disable_Stub(fakeRmtEnableDisable);
+  rmt_enable_Stub(fakeRmtEnable);
+  rmt_disable_Stub(fakeRmtDisable);
   rmt_del_channel_Stub(fakeRmtDelChannel);
   rmt_new_copy_encoder_Stub(fakeRmtNewCopyEncoder);
   rmt_del_encoder_Stub(fakeRmtDelEncoder);
@@ -414,6 +502,9 @@ __attribute__((constructor(101))) static void installMockCallbacks()
 
 BaseType_t OpenShock::TaskUtils::TaskCreateUniversal(TaskFunction_t pvTaskCode, const char* const pcName, const uint32_t, void* const pvParameters, UBaseType_t, TaskHandle_t* const pvCreatedTask, const BaseType_t)
 {
+  if (FailTaskCreate) {
+    return pdFAIL;
+  }
   s_tasks.push_back(std::make_unique<FakeTask>(FakeTask {.fn = pvTaskCode, .arg = pvParameters, .name = pcName, .stopped = false}));
   if (pvCreatedTask != nullptr) {
     *pvCreatedTask = reinterpret_cast<TaskHandle_t>(s_tasks.back().get());
@@ -445,6 +536,9 @@ void OpenShock::TaskUtils::TaskExiting(TaskExitFlag& exited)
 
 void OpenShock::TaskUtils::StopTask(TaskHandle_t taskHandle, TaskExitFlag& exited, const char*, const char*, TickType_t)
 {
+  if (OnStopTask) {
+    OnStopTask();
+  }
   if (taskHandle != nullptr) {
     AsTask(taskHandle)->stopped = true;
   }
@@ -452,6 +546,19 @@ void OpenShock::TaskUtils::StopTask(TaskHandle_t taskHandle, TaskExitFlag& exite
 }
 
 // --- Config ---
+
+template<typename T>
+static bool fakeSave(bool fail, T& field, T value)
+{
+  if (OnConfigSave) {
+    OnConfigSave();
+  }
+  if (fail) {
+    return false;
+  }
+  field = value;
+  return true;
+}
 
 OpenShock::Config::RFConfig OpenShock::Config::GetRFConfig()
 {
@@ -465,9 +572,7 @@ gpio_num_t OpenShock::Config::GetRFConfigTxPin()
 
 bool OpenShock::Config::SetRFConfigTxPin(gpio_num_t txPin)
 {
-  if (FailPinSave) return false;
-  RfConfig.txPin = txPin;
-  return true;
+  return fakeSave(FailPinSave, RfConfig.txPin, txPin);
 }
 
 bool OpenShock::Config::GetRFConfigKeepAliveEnabled()
@@ -477,8 +582,7 @@ bool OpenShock::Config::GetRFConfigKeepAliveEnabled()
 
 bool OpenShock::Config::SetRFConfigKeepAliveEnabled(bool enabled)
 {
-  RfConfig.keepAliveEnabled = enabled;
-  return true;
+  return fakeSave(FailKeepAliveSave, RfConfig.keepAliveEnabled, enabled);
 }
 
 OpenShock::Config::EStopConfig OpenShock::Config::GetEStopConfig()
@@ -491,7 +595,32 @@ gpio_num_t OpenShock::Config::GetEStopGpioPin()
   return EStopCfg.gpioPin;
 }
 
-// --- EStopManager (the real one samples GPIO from its own task; see EStopStateMachine for its logic) ---
+bool OpenShock::Config::SetEStopGpioPin(gpio_num_t gpioPin)
+{
+  return fakeSave(FailEStopSave, EStopCfg.gpioPin, gpioPin);
+}
+
+bool OpenShock::Config::GetEStopEnabled()
+{
+  return EStopCfg.enabled;
+}
+
+bool OpenShock::Config::SetEStopEnabled(bool enabled)
+{
+  return fakeSave(FailEStopSave, EStopCfg.enabled, enabled);
+}
+
+bool OpenShock::Config::GetEStopLatching()
+{
+  return EStopCfg.latching;
+}
+
+bool OpenShock::Config::SetEStopLatching(bool latching)
+{
+  return fakeSave(FailEStopSave, EStopCfg.latching, latching);
+}
+
+// --- EStopManager, as CommandHandler and RFTransmitter see it (the real one is tested as RealEStopManager) ---
 
 bool OpenShock::EStopManager::Init()
 {
@@ -511,6 +640,11 @@ bool OpenShock::EStopManager::SetEStopPin(gpio_num_t)
 bool OpenShock::EStopManager::IsEStopped()
 {
   return EStopped;
+}
+
+uint32_t OpenShock::EStopManager::ActivationCount()
+{
+  return EStopped.count();
 }
 
 int64_t OpenShock::EStopManager::LastEStopped()

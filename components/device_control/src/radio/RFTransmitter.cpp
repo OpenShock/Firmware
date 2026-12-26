@@ -35,6 +35,7 @@ using namespace OpenShock;
 struct RFTransmitter::Command {
   int64_t transmitEnd;
   uint32_t seq;
+  uint32_t estopCount;  // EStopManager::ActivationCount() when the command was issued
   ShockerModelType modelType;
   ShockerCommandType type;
   uint16_t shockerId;
@@ -52,22 +53,15 @@ RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
   , m_queueHandle(nullptr)
   , m_nextSeq(0)
   , m_rmtChannel(nullptr)
+  , m_channelOk(false)
   , m_rmtEncoder(nullptr)
   , m_task(TAG, "RFTransmitter task")
 {
   OS_LOGD(TAG, "[pin-%hhi] Creating RFTransmitter", m_txPin);
 
-  // 1 MHz resolution => 1 us tick (RF protocol timings are in microseconds).
-  rmt_tx_channel_config_t channelConfig = {
-    .gpio_num          = gpioPin,
-    .clk_src           = RMT_CLK_SRC_DEFAULT,
-    .resolution_hz     = 1'000'000,
-    .mem_block_symbols = SOC_RMT_MEM_WORDS_PER_CHANNEL,  // exactly 1 memory block
-    .trans_queue_depth = 4,
-  };
-  esp_err_t err = rmt_new_tx_channel(&channelConfig, &m_rmtChannel);
+  esp_err_t err = openChannel();
   if (err != ESP_OK) {
-    OS_LOGE(TAG, "[pin-%hhi] Failed to create RMT TX channel: %s", m_txPin, esp_err_to_name(err));
+    OS_LOGE(TAG, "[pin-%hhi] Failed to open RMT TX channel: %s", m_txPin, esp_err_to_name(err));
     destroy();
     return;
   }
@@ -76,13 +70,6 @@ RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
   err                                     = rmt_new_copy_encoder(&encoderConfig, &m_rmtEncoder);
   if (err != ESP_OK) {
     OS_LOGE(TAG, "[pin-%hhi] Failed to create RMT copy encoder: %s", m_txPin, esp_err_to_name(err));
-    destroy();
-    return;
-  }
-
-  err = rmt_enable(m_rmtChannel);
-  if (err != ESP_OK) {
-    OS_LOGE(TAG, "[pin-%hhi] Failed to enable RMT channel: %s", m_txPin, esp_err_to_name(err));
     destroy();
     return;
   }
@@ -110,7 +97,7 @@ RFTransmitter::~RFTransmitter()
   destroy();
 }
 
-bool RFTransmitter::SendCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs, bool overwriteExisting)
+bool RFTransmitter::SendCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs, bool overwriteExisting, uint32_t estopCount)
 {
   if (m_queueHandle == nullptr) {
     OS_LOGE(TAG, "[pin-%hhi] Queue is null", m_txPin);
@@ -140,6 +127,7 @@ bool RFTransmitter::SendCommand(ShockerModelType model, uint16_t shockerId, Shoc
   Command cmd = Command {
     .transmitEnd = OpenShock::millis() + durationMs,
     .seq         = m_nextSeq++,
+    .estopCount  = estopCount,
     .modelType   = model,
     .type        = type,
     .shockerId   = shockerId,
@@ -197,14 +185,71 @@ void RFTransmitter::destroy()
     vQueueDelete(m_queueHandle);
     m_queueHandle = nullptr;
   }
-  if (m_rmtChannel != nullptr) {
-    rmt_disable(m_rmtChannel);
-    rmt_del_channel(m_rmtChannel);
-    m_rmtChannel = nullptr;
-  }
+  closeChannel();
   if (m_rmtEncoder != nullptr) {
     rmt_del_encoder(m_rmtEncoder);
     m_rmtEncoder = nullptr;
+  }
+}
+
+esp_err_t RFTransmitter::openChannel()
+{
+  // 1 MHz resolution => 1 us tick (RF protocol timings are in microseconds).
+  rmt_tx_channel_config_t channelConfig = {
+    .gpio_num          = m_txPin,
+    .clk_src           = RMT_CLK_SRC_DEFAULT,
+    .resolution_hz     = 1'000'000,
+    .mem_block_symbols = SOC_RMT_MEM_WORDS_PER_CHANNEL,  // exactly 1 memory block
+    .trans_queue_depth = 4,
+  };
+
+  esp_err_t err = rmt_new_tx_channel(&channelConfig, &m_rmtChannel);
+  if (err != ESP_OK) {
+    m_rmtChannel = nullptr;
+    return err;
+  }
+
+  err = rmt_enable(m_rmtChannel);
+  if (err != ESP_OK) {
+    closeChannel();
+    return err;
+  }
+
+  m_channelOk.store(true, std::memory_order_relaxed);
+  return ESP_OK;
+}
+
+void RFTransmitter::closeChannel()
+{
+  m_channelOk.store(false, std::memory_order_relaxed);
+  if (m_rmtChannel == nullptr) {
+    return;
+  }
+
+  rmt_disable(m_rmtChannel);  // Fails harmlessly on a channel that isn't enabled
+  esp_err_t err = rmt_del_channel(m_rmtChannel);
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "[pin-%hhi] Failed to delete RMT channel: %s", m_txPin, esp_err_to_name(err));
+  }
+  m_rmtChannel = nullptr;
+}
+
+// Aborts whatever is in flight and leaves a channel that works, or none (ok() is then false).
+void RFTransmitter::restartChannel()
+{
+  if (m_rmtChannel != nullptr) {
+    rmt_disable(m_rmtChannel);
+    esp_err_t err = rmt_enable(m_rmtChannel);
+    if (err == ESP_OK) {
+      return;
+    }
+    OS_LOGE(TAG, "[pin-%hhi] Failed to re-enable RMT channel, rebuilding it: %s", m_txPin, esp_err_to_name(err));
+    closeChannel();
+  }
+
+  esp_err_t err = openChannel();
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "[pin-%hhi] Failed to rebuild RMT channel: %s", m_txPin, esp_err_to_name(err));
   }
 }
 
@@ -236,14 +281,18 @@ static bool modifySequence(std::vector<Rmt::Sequence>& sequences, ShockerModelTy
 // Returns false if the frame didn't go out. A failing rmt_transmit returns at once, so on failure this blocks for a
 // growing back-off: the task runs above the network tasks and would otherwise spin, starving its core and flooding the
 // log. `failures` counts failures in a row and is reset by a success.
-static bool transmitSymbols(rmt_channel_handle_t channel, rmt_encoder_handle_t encoder, const rmt_symbol_word_t* symbols, size_t count, uint32_t& failures)
+bool RFTransmitter::transmitSymbols(const rmt_symbol_word_t* symbols, std::size_t count, uint32_t& failures)
 {
+  if (m_rmtChannel == nullptr) {
+    restartChannel();
+  }
+
   rmt_transmit_config_t txConfig = {};
   txConfig.flags.eot_level       = 0;
 
-  esp_err_t err = rmt_transmit(channel, encoder, symbols, count * sizeof(rmt_symbol_word_t), &txConfig);
+  esp_err_t err = m_rmtChannel == nullptr ? ESP_ERR_INVALID_STATE : rmt_transmit(m_rmtChannel, m_rmtEncoder, symbols, count * sizeof(rmt_symbol_word_t), &txConfig);
   if (err == ESP_OK) {
-    err = rmt_tx_wait_all_done(channel, kRmtTimeoutMs);  // Blocks by itself, so no back-off needed on its failure
+    err = rmt_tx_wait_all_done(m_rmtChannel, kRmtTimeoutMs);  // Blocks by itself, so no back-off needed on its failure
     if (err == ESP_OK) {
       failures = 0;
       return true;
@@ -252,9 +301,8 @@ static bool transmitSymbols(rmt_channel_handle_t channel, rmt_encoder_handle_t e
       OS_LOGE(TAG, "rmt_tx_wait_all_done failed: %s", esp_err_to_name(err));
     }
     // The frame may still be in flight, reading `symbols`, which the caller is free to rewrite or free once this
-    // returns. Disabling the channel aborts it; enable it again for the next frame.
-    rmt_disable(channel);
-    rmt_enable(channel);
+    // returns. Restarting the channel aborts it.
+    restartChannel();
     return false;
   }
 
@@ -269,11 +317,12 @@ static bool transmitSymbols(rmt_channel_handle_t channel, rmt_encoder_handle_t e
 // Sends one frame for the sequence at `cursor` (its payload, or its terminator once it expired) and advances the cursor
 // round-robin. One frame per call lets the task check its queue between frames instead of between whole rounds, so a
 // new command or Stop waits at most one frame rather than a frame per active shocker.
-static void writeNextFrame(rmt_channel_handle_t channel, rmt_encoder_handle_t encoder, std::vector<Rmt::Sequence>& sequences, std::size_t& cursor, uint32_t& failures)
+void RFTransmitter::writeNextFrame(std::vector<Rmt::Sequence>& sequences, std::size_t& cursor, uint32_t& failures)
 {
   if (failures >= kMaxConsecutiveFailures) {
-    // Nothing is getting out; dropping them beats retrying forever. New commands get a fresh run.
+    // Nothing is getting out; dropping them beats retrying forever. New commands get a fresh run on a restarted channel.
     OS_LOGE(TAG, "RMT keeps failing, dropping %zu pending sequences", sequences.size());
+    restartChannel();
     sequences.clear();
     failures = 0;
     cursor   = 0;
@@ -287,18 +336,11 @@ static void writeNextFrame(rmt_channel_handle_t channel, rmt_encoder_handle_t en
   // Indexed, not an iterator: commands received between frames may push_back and reallocate the vector.
   Rmt::Sequence& seq = sequences[cursor];
 
-  int64_t now = OpenShock::millis();
-
-  // Re-check EStop per frame so no payload goes out after activation.
-  if (seq.transmitEnd() > now && OpenShock::EStopManager::IsEStopped()) {
-    seq.setTransmitEnd(now);
-  }
-
-  int64_t timeToLive = seq.transmitEnd() - now;
+  int64_t timeToLive = seq.transmitEnd() - OpenShock::millis();
 
   if (timeToLive > 0) {
     // Send the command
-    transmitSymbols(channel, encoder, seq.payload(), seq.size(), failures);
+    transmitSymbols(seq.payload(), seq.size(), failures);
     ++cursor;
     return;
   }
@@ -318,7 +360,7 @@ static void writeNextFrame(rmt_channel_handle_t channel, rmt_encoder_handle_t en
 
   // Send the termination sequence to stop the shocker. Only a terminator that went out counts: after a failure it is
   // retried on its next turn, and kMaxConsecutiveFailures bounds the retries.
-  if (transmitSymbols(channel, encoder, seq.terminator(), seq.size(), failures)) {
+  if (transmitSymbols(seq.terminator(), seq.size(), failures)) {
     seq.markTerminatorSent();
   }
   ++cursor;
@@ -328,26 +370,44 @@ void RFTransmitter::TransmitTask()
 {
   OS_LOGD(TAG, "[pin-%hhi] RMT loop running on core %d", m_txPin, xPortGetCoreID());
 
-  bool wasEstopped     = false;
-  uint32_t rmtFailures = 0;  // Transmit failures in a row
-  std::size_t cursor   = 0;  // Next sequence to send a frame for
+  uint32_t estopCount  = EStopManager::ActivationCount();  // Every live sequence was issued under this count
+  uint32_t rmtFailures = 0;                                // Transmit failures in a row
+  std::size_t cursor   = 0;                                // Next sequence to send a frame for
   std::vector<Rmt::Sequence> sequences;
   // (shocker key, seq) of Stops taken from the front of the queue while older commands may still be behind them.
   // Cleared once the queue drains, so it stays as small as the number of distinct shockers stopped in one backlog.
   std::vector<std::pair<uint32_t, uint32_t>> stops;
   // On the task watchdog only while it has frames to send: idle, it blocks on its queue indefinitely
   TaskUtils::TaskWatchdog watchdog(false);
-  while (true) {
+
+  // Cuts every live sequence short if the E-Stop is active, or was at any time since the last call: it can come and go
+  // within one frame. Returns whether it is active now.
+  auto cancelIfEstopped = [&] {
+    const uint32_t count = EStopManager::ActivationCount();  // Before IsEStopped(), see ActivationCount()
+    const bool estopped  = EStopManager::IsEStopped();
+    if (estopped || count != estopCount) {
+      const int64_t now = OpenShock::millis();
+      for (auto& seq : sequences) {
+        seq.setTransmitEnd(std::min(seq.transmitEnd(), now));
+      }
+      estopCount = count;
+    }
+    return estopped;
+  };
+
+  // Once stop() is requested no further frames go out (the shocker stops on its own). Checked here as well as through
+  // the kill command stop() queues: with sequences left the loop doesn't block on the queue, and spinning until that
+  // command arrives could keep the task calling stop() from ever sending it.
+  while (!m_task.stopRequested()) {
     if (sequences.empty()) {
       watchdog.unsubscribe();
     }
 
     // Receive commands
     Command cmd;
-    bool drained = true;
     while (xQueueReceive(m_queueHandle, &cmd, sequences.empty() ? portMAX_DELAY : 0) == pdTRUE) {
       // Destroy task if we receive destroy command
-      if ((cmd.flags & kFlagDeleteTask) != 0) {
+      if ((cmd.flags & kFlagDeleteTask) != 0 || m_task.stopRequested()) {
         return;
       }
 
@@ -363,20 +423,10 @@ void RFTransmitter::TransmitTask()
         continue;  // Sent before a Stop that overtook it
       }
 
-      // Discard any command received while estopped
-      if (OpenShock::EStopManager::IsEStopped()) {
-        // Immediately break out to stop sequences; we can empty the queue later
-        if (!wasEstopped) {
-          drained = false;
-          break;
-        }
-
-        // Discard next item in queue
+      // Discard any command received while estopped, or issued before an EStop that has cleared since
+      if (cancelIfEstopped() || cmd.estopCount != estopCount) {
         continue;
       }
-
-      // EStop is clear when accepting a command; keep wasEstopped in sync so a re-trip is seen as a new edge.
-      wasEstopped = false;
 
       if ((cmd.flags & kFlagOverwrite) != 0) {
         // Replace the sequence if it already exists
@@ -390,32 +440,13 @@ void RFTransmitter::TransmitTask()
       }
     }
 
-    if (drained) {
-      stops.clear();
-    }
+    stops.clear();
 
-    // Terminate all remaining sequences
-    bool isEstopped = OpenShock::EStopManager::IsEStopped();
-    if (isEstopped != wasEstopped) {
-      wasEstopped = isEstopped;
-
-      if (isEstopped) {
-        // Set all sequences to transmit their terminators
-        int64_t now = OpenShock::millis();
-        for (auto seq = sequences.begin(); seq != sequences.end(); ++seq) {
-          seq->setTransmitEnd(now);
-        }
-      }
-    }
-
-    if (!sequences.empty()) {
-      watchdog.subscribe();
-    }
-    // Once stop() is requested no further frames go out (the shocker stops on its own); the task exits on the kill
-    // command stop() queues.
     if (!sequences.empty() && !m_task.stopRequested()) {
+      watchdog.subscribe();
       watchdog.feed();
-      writeNextFrame(m_rmtChannel, m_rmtEncoder, sequences, cursor, rmtFailures);
+      cancelIfEstopped();  // Right before the frame, so no payload goes out after activation
+      writeNextFrame(sequences, cursor, rmtFailures);
     }
   }
 }
