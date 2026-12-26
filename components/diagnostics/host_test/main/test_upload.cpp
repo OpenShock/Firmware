@@ -224,7 +224,7 @@ TEST_CASE("The hub token only goes to the linked backend", "[upload]")
   TEST_ASSERT_EQUAL_size_t(1, Fakes::g.requests.size());
   TEST_ASSERT_FALSE(Fakes::g.requests[0].headers.contains("DeviceToken"));
 
-  TEST_ASSERT_TRUE(Config::SetBackendDomain(CONFIG_OPENSHOCK_DIAG_UPLOAD_DOMAIN));
+  TEST_ASSERT_TRUE(Config::SetBackendConfig({CONFIG_OPENSHOCK_DIAG_UPLOAD_DOMAIN, "tok_SENTINEL"}));
   Fakes::Log('E', "two");
   Tick(kHourMs);
   TEST_ASSERT_EQUAL_size_t(2, Fakes::g.requests.size());

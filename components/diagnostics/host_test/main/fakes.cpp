@@ -100,6 +100,22 @@ HTTP::Response<std::size_t> HTTP::Client::Upload(std::string_view url, const std
 
 // ---- Upload task
 
+// On the POSIX port the idle task cleans up after a task that deleted itself, with pthread_join() and free(). A tick can
+// preempt it while it holds glibc's heap lock. The next task to allocate then waits for that lock without blocking as far
+// as FreeRTOS knows, so the idle task, at a lower priority, never runs again to release it: the suite hangs. Park such a
+// task instead, so the idle task never touches the heap. The few dozen tasks of a run go away with the process.
+extern "C" void __real_vTaskDelete(TaskHandle_t task);
+extern "C" void __wrap_vTaskDelete(TaskHandle_t task)
+{
+  if (task != nullptr && task != xTaskGetCurrentTaskHandle()) {
+    __real_vTaskDelete(task);  // Cleaned up by the caller
+    return;
+  }
+  while (true) {
+    vTaskSuspend(nullptr);
+  }
+}
+
 BaseType_t TaskUtils::TaskCreateExpensive(TaskFunction_t code, const char* const name, const uint32_t, void* const parameters, UBaseType_t priority, TaskHandle_t* const createdTask)
 {
   Fakes::g.taskCreates++;

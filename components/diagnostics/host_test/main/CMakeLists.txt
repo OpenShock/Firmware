@@ -50,3 +50,6 @@ idf_component_register(
 
 # Same as the config component itself.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error)
+
+# Tasks that delete themselves are parked instead (fakes.cpp), and Unity doesn't fsync() its output (test_main.cpp).
+target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=vTaskDelete" "-Wl,--wrap=unity_flush")
