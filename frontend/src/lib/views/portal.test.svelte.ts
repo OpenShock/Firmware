@@ -167,6 +167,18 @@ describe('AccessPointSection', () => {
 });
 
 describe('Success', () => {
+  it('explains an always-enabled portal without disconnecting or offering retries', async () => {
+    vi.useFakeTimers();
+    vi.mocked(portalClose.closePortal).mockResolvedValue('always-enabled');
+    const disconnect = vi.spyOn(WebSocketClient.Instance, 'Disconnect');
+    render(Success, { onFixHardware: vi.fn() });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(screen.getByRole('status')).toHaveTextContent('set to stay open');
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    expect(disconnect).not.toHaveBeenCalled();
+    disconnect.mockRestore();
+  });
+
   it('shows a failed close and retries it', async () => {
     vi.useFakeTimers();
     const close = vi.mocked(portalClose.closePortal).mockResolvedValue('refused');

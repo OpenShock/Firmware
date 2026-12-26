@@ -48,6 +48,12 @@ it('describes hub error codes', () => {
   expect(describeError(null)).toBe('Unknown error');
 });
 
+it('does not retry when the portal is set to stay open', async () => {
+  fetchMock.mockResolvedValueOnce(new Response('{"error":"PortalAlwaysEnabled"}', { status: 409 }));
+  expect(await closePortal()).toBe('always-enabled');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
 it('retries closing the portal and tells why it failed', async () => {
   const run = async () => {
     const result = closePortal();

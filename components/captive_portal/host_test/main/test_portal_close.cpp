@@ -8,8 +8,14 @@
 
 using namespace OpenShock;
 
-static bool s_rfReady   = true;
-static int s_closeCalls = 0;
+static bool s_rfReady       = true;
+static int s_closeCalls     = 0;
+static bool s_alwaysEnabled = false;
+
+bool CaptivePortal::IsAlwaysEnabled()
+{
+  return s_alwaysEnabled;
+}
 
 bool CommandHandler::Ok()
 {
@@ -43,4 +49,16 @@ TEST_CASE("Closing the portal is refused, and not remembered, without a working 
   TEST_ASSERT_EQUAL_STRING("200 OK", FakeHttpd::Status.c_str());
   TEST_ASSERT_EQUAL_STRING("", FakeHttpd::Body.c_str());
   TEST_ASSERT_EQUAL(1, s_closeCalls);
+}
+
+TEST_CASE("Always enabled portals reject close without remembering it", "[portal][close]")
+{
+  s_closeCalls    = 0;
+  s_rfReady       = true;
+  s_alwaysEnabled = true;
+  postClose();
+  s_alwaysEnabled = false;
+  TEST_ASSERT_EQUAL_STRING("409 Conflict", FakeHttpd::Status.c_str());
+  TEST_ASSERT_EQUAL_STRING("{\"error\":\"PortalAlwaysEnabled\"}", FakeHttpd::Body.c_str());
+  TEST_ASSERT_EQUAL(0, s_closeCalls);
 }

@@ -45,6 +45,8 @@
           stays open. Check the RF transmit pin in the hardware settings, then try again.
         </p>
         <Button onclick={onFixHardware}>Hardware settings</Button>
+      {:else if result === 'always-enabled'}
+        <p>This portal is set to stay open. You can close this tab.</p>
       {:else if result === 'refused'}
         <p class="text-warning">The hub could not close this portal.</p>
       {:else if result === 'unreachable'}
@@ -55,7 +57,7 @@
       {:else}
         <p class="text-muted-foreground">This portal will close shortly.</p>
       {/if}
-      {#if result !== null && result !== 'closing'}
+      {#if result !== null && result !== 'closing' && result !== 'always-enabled'}
         <Button variant="outline" onclick={close}>Try again</Button>
       {/if}
     </div>
