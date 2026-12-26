@@ -97,7 +97,7 @@ namespace {
   enum class LegacyKind : uint8_t {
     Unknown   = 0,  // no record: a store filled by a build that kept none
     None      = 1,  // there was no 1.x file; filled with the defaults
-    Imported  = 2,  // filled from the file the fingerprint names
+    Imported  = 2,  // filled from the file the fingerprint names, or preferred over it (prepareStore)
     Discarded = 3,  // a factory reset: the user gave up whatever the file holds
   };
 
@@ -381,6 +381,17 @@ static bool fillStore(const char* partition, const std::string* document, const 
   return true;
 }
 
+// Whether the filled store in `partition` holds nothing but the defaults. Leaves the sections on them, unloaded.
+static bool holdsDefaults(const char* partition)
+{
+  bool same = true;
+  for (auto* section = Config::SectionBase::First(); section != nullptr; section = section->Next()) {
+    (void)section->Reset(nullptr);
+    same = same && section->VerifyStored(partition);
+  }
+  return same;
+}
+
 // Makes sure `partition` holds the config, importing the 1.x file in `legacyPartition` when that is what the hub ran
 // last. `retyped`: legacyPartition is the 1.x partition after the table rewrite, which no 1.x firmware can have written
 // to since.
@@ -417,11 +428,19 @@ static StoreState prepareStore(const char* partition, const esp_partition_t* leg
     return StoreState::Settled;
   }
 
-  // The store was never filled, or the hub ran 1.x again since and its file is the newer one
+  // The store was never filled, or its file is not the one it was filled from
   const auto document = Config::HubConfigToJSON(file.blob, Config::BadStrings::Drop);
   if (!document) {
     OS_LOGE(TAG, "The 1.x config file (%zu bytes) is not a valid config; leaving it as it is", file.blob.size());
     return *filled ? StoreState::Filled : StoreState::Unfilled;
+  }
+  if (*filled && record->kind == LegacyKind::Unknown && !holdsDefaults(partition)) {
+    // Filled by an early 2.x build, which imported the file once and kept no record of it. Nothing says which of the two
+    // is newer, but the store is what the hub has been running on, and importing would undo every change made since. The
+    // file is recorded as seen, so an edit made on 1.x from here on is noticed. A store of plain defaults has nothing to
+    // lose: those builds also wrote one when the file did not read.
+    OS_LOGW(TAG, "Keeping the config in %s over the 1.x file, which it has no record of", partition);
+    return markFilled(partition, current) ? StoreState::Settled : StoreState::Filled;
   }
   if (*filled && !unmark(partition)) {
     return StoreState::Filled;

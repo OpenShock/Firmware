@@ -46,6 +46,7 @@ namespace ConfigTest {
     }  // namespace Ns
     namespace Root {
       inline constexpr const char* kSchema = "schema";
+      inline constexpr const char* kLegacy = "legacy";
     }
     inline constexpr uint8_t kSchemaVersion = 1;
     namespace Backend {

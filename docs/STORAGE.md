@@ -67,7 +67,9 @@ Where the store is:
   section reads back from flash as written; a fill that failed part-way is redone on the next boot.
 - While the 1.x `config` partition is there, every boot compares its file with the one in the `legacy` record. A
   different one means the hub was rolled back to 1.x and its settings changed there: it is imported again, over the
-  store. A filled store with no record (from a build before it) is treated the same.
+  store. A filled store with no record (from an early 2.x build) wins over the file, which is then recorded as seen:
+  it is what the hub has been running on. Only when it holds nothing but the defaults is the file imported. Settings
+  changed on 1.x between such a build and this one are therefore not picked up.
 - Nothing is erased, reformatted or marked on a guess. When a partition does not read, the 1.x file does not mount,
   read or parse, or an import fails, the hub runs on defaults in RAM, refuses every save, and tries again on the next
   boot. If that is the first boot of an update, it rolls back to the previous firmware. A factory reset gives up what
@@ -97,9 +99,8 @@ runs it first, right after setup.
    (`components/partition_layout`). Every offset and size stays, so the bootloader that boots the 1.x table boots it.
 3. Config writes are held, the WiFi driver's stale `nvs.net80211` store is dropped, NVS is closed, and the table sector
    is erased and written through the OTA path and read back. A write that will not stick puts the old table back; the
-   hub never restarts without a table that parses. It then opens NVS again and keeps running. Attempts are counted in
-   the shared `nvs` before the write: each failed one adds nine minutes of uptime to the wait for the next, and after
-   five the migration gives up until a factory reset, since every attempt risks the window under Recovery.
+   hub never restarts without a table that parses. It then opens NVS again and keeps running. How often this is tried
+   is the storage migration task's to decide (below).
 4. The hub restarts; `Store` erases the littlefs left in `cfg` (the 1.x config file with it) and moves the config in.
 
 From here 1.x firmware must not be installed again: it panics at boot when the `config` partition is missing. It does
@@ -123,10 +124,10 @@ the legacy CDN always carries the littlefs `staticfs.bin`, packed from the same 
 (`scripts/repo_server_publish.py` picks the file by the major version); that is where the bridge finds the image for
 its own www migration. The image format is byte for byte that of firmware 2.0.
 
-On the 1.x table, which has no `www`, this firmware serves the portal from the littlefs `static0` and its OTA update
-flashes `static0` and verifies it by mounting, as the 1.x firmware does. That holds until the www migration below
-runs, whichever of the two migrations goes first: the config migration above only retypes `config` as `cfg` and
-leaves `static0` as it is.
+While the table has no `www`, this firmware serves the portal from the littlefs `static0`, before and after the config
+migration above, which leaves `static0` as it is. An OTA update writes `static0` only on the untouched 1.x table, where
+just a 1.x release can be installed: it is verified by mounting, as the 1.x firmware does. Once `config` is retyped
+nothing is installed until `www` is there too (Updates and the layout, below).
 
 ## The www partition migration
 
@@ -140,7 +141,8 @@ runs it once `cfg` exists and no OTA install is running.
    its header before the first erase, then its SHA-256 as downloaded and as read back from flash, and that it parses.
    `static0` keeps the 1.x assets.
 4. Config writes are held, NVS is closed, and the table sector is erased and written through the OTA path and read
-   back. A write that will not stick puts the old table back; the hub never restarts without a table that parses.
+   back. A write that will not stick puts the old table back and restarts on it; the hub never restarts without a
+   table that parses.
 5. The hub restarts, copies the staged image over the littlefs left in `www`, verifies the copy, and the portal serves
    from it.
 
@@ -196,9 +198,12 @@ partition. Each step takes the OTA manager's flash-write lock for its whole run,
 or runs while the table changes, and backs off while an install is running. A step that returns without restarting
 is retried after ten minutes; `migrate now` over serial retries at once.
 
-A table write that puts the old table back ends in a restart, so those are bounded: three tries per step and firmware
-version, counted in the shared `nvs`, the second only after ten minutes of uptime and the third after an hour. After
-that the hub stays on the table it has until `migrate now` or another firmware version.
+Every table write risks the window under Recovery, so they are bounded, for both steps by the same count
+(`components/migration/src/TableAttempts.h`): three tries per step and firmware version, kept in the shared `nvs`, the
+second only after ten minutes of uptime and the third after an hour. After that the hub stays on the table it has until
+`migrate now`, which makes one more try whatever the count, another firmware version, or a factory reset. A try is
+counted right before the write, so a step refused earlier (a config not known to be safe, a download that failed) costs
+none, and one that was counted stands even when the old table was put back.
 
 Only a 2.x-numbered firmware migrates by itself. A 1.x-numbered or dev build waits for `migrate now`.
 
@@ -213,12 +218,18 @@ What the bridge installs over the air depends on how far the hub is (`components
 
 - A 2.x release needs both partitions migrated and `Config::IsMigrationComplete()`. The repository server's 2.x releases
   carry the www image, and firmware 2.0 reads its config from `cfg` alone.
-- A 1.x release is only possible before the first step: 1.x does not start without its `config` partition.
+- A 1.x release is only possible before the first step: 1.x does not start without its `config` partition. It runs with
+  the settings of its own file, not with those changed on 2.x, and what it changes there is imported by the next update.
 
 An update writes the app first, then the portal, and selects the new app last. The version the portal belongs to is
 recorded in the shared `nvs` before it is written; a firmware that finds another version there (an update that failed
 half way, or was rolled back), or a `www` that does not parse, downloads its own portal again. A version that was
 rolled back is not installed again by the automatic checks, only when the backend or the user asks for it.
+
+The first boot of an update runs its checks whatever the bootloader does. A 1.x hub keeps the bootloader it was flashed
+with, and one without rollback support cannot undo a crash; there the firmware itself marks its image invalid when a
+check fails, and an image whose checks were cut short is checked again on the next boot. Should there be no other
+firmware to go back to, the hub keeps running this one, on defaults in RAM when its config store is unusable.
 
 ## Recovery
 

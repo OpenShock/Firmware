@@ -124,13 +124,33 @@ TEST_CASE("A boot is judged by what runs, not only by the recorded step", "[ota]
     TEST_ASSERT_TRUE(verdict.targetFailed == failed);
   };
   // Installed by 1.x, which records no target
-  expect({OtaUpdateStep::Updated, false, false, false}, OtaUpdateStep::Updated, false);
+  expect({OtaUpdateStep::Updated, false, false, false, true}, OtaUpdateStep::Updated, false);
   // The new firmware's first boot, whatever state an older image left on the other slot
-  expect({OtaUpdateStep::Updated, true, true, true}, OtaUpdateStep::Updated, false);
+  expect({OtaUpdateStep::Updated, true, true, true, true}, OtaUpdateStep::Updated, false);
+  // Downgraded to 1.x, which leaves its own version recorded as the target, and updated from there again
+  expect({OtaUpdateStep::Updated, true, false, false, true}, OtaUpdateStep::Updated, false);
+  expect({OtaUpdateStep::Updated, true, false, true, true}, OtaUpdateStep::Updated, false);
+  // Cut short during its checks, on a bootloader that does not roll back: still this image's first boot
+  expect({OtaUpdateStep::Validating, true, true, false, true}, OtaUpdateStep::Updated, false);
   // Power cut between recording the update and selecting its slot: the old firmware runs
-  expect({OtaUpdateStep::Updated, true, false, false}, OtaUpdateStep::None, false);
+  expect({OtaUpdateStep::Updated, true, false, false, false}, OtaUpdateStep::None, false);
   // Rolled back by the bootloader before, during and after the new firmware's Init
-  expect({OtaUpdateStep::Updated, true, false, true}, OtaUpdateStep::RollingBack, true);
-  expect({OtaUpdateStep::Validating, true, false, true}, OtaUpdateStep::Validating, true);
-  expect({OtaUpdateStep::RollingBack, true, false, true}, OtaUpdateStep::RollingBack, true);
+  expect({OtaUpdateStep::Updated, true, false, true, false}, OtaUpdateStep::RollingBack, true);
+  expect({OtaUpdateStep::Validating, true, false, true, false}, OtaUpdateStep::Validating, true);
+  expect({OtaUpdateStep::RollingBack, true, false, true, false}, OtaUpdateStep::RollingBack, true);
+}
+
+TEST_CASE("The first boot is checked with and without bootloader rollback", "[ota]")
+{
+  for (auto step : {OtaUpdateStep::None, OtaUpdateStep::Updated, OtaUpdateStep::Validating, OtaUpdateStep::Validated, OtaUpdateStep::RollingBack}) {
+    for (bool store : {false, true}) {
+      TEST_ASSERT_TRUE(NeedsValidation(true, false, step, store));
+      TEST_ASSERT_FALSE(NeedsValidation(false, false, step, store));  // valid, or flashed over USB
+    }
+  }
+  // NEW: no rollback support
+  TEST_ASSERT_TRUE(NeedsValidation(false, true, OtaUpdateStep::Updated, true));
+  TEST_ASSERT_TRUE(NeedsValidation(false, true, OtaUpdateStep::Validating, true));
+  TEST_ASSERT_FALSE(NeedsValidation(false, true, OtaUpdateStep::None, true));  // failed, with nothing to go back to
+  TEST_ASSERT_TRUE(NeedsValidation(false, true, OtaUpdateStep::None, false));  // the step of a store that is not there
 }

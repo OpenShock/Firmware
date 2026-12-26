@@ -14,7 +14,8 @@
 //      www <url> <sha256>` over the serial console.
 //   3. `www` holds no valid image but one is staged: Www::RestoreFromStaging writes it. No restart.
 //
-// A table write that fails puts the old table back and restarts; TableAttempts.h bounds how often that is tried.
+// A table write that fails puts the old table back; TableAttempts.h bounds how often each of the two table steps is
+// tried, and is the only thing that counts it.
 //
 // Each step takes the OTA flash-write lock for its whole run, so an install never writes static0 or runs while the
 // table changes, and backs off while an install is running.

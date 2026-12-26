@@ -56,5 +56,10 @@ namespace OpenShock::OtaUpdateManager {
   bool IsPendingImageForThisBoard();
 
   void InvalidateAndRollback();
+
+  /// @brief Rolls back on a hub whose config store is unusable, so without recording it. Returns only when there is
+  ///        nothing to roll back to and the bootloader would keep starting this image: it then counts as validated,
+  ///        since restarting could not end differently.
+  void RollbackWithoutConfig();
   void ValidateApp();
 }  // namespace OpenShock::OtaUpdateManager

@@ -4,7 +4,7 @@
 # in app_main.
 idf_component_register(
   SRCS "main.cpp"
-  REQUIRES core captive_portal ota serial serial_console device_control events logging common chipset app_update esp_system config migration
+  REQUIRES core captive_portal ota serial serial_console device_control events logging common chipset esp_system config migration
 )
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error)

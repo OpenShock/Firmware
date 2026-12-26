@@ -13,6 +13,7 @@ The hub keeps its settings in the chip's NVS key-value store instead of a single
 - An empty store is filled from the 1.x config file, which is never modified, otherwise from the defaults
 - A 1.x file that does not mount, read or parse is never replaced by the defaults: the hub runs on defaults in RAM, refuses saves and tries again on the next boot, or rolls back when that is the first boot of an update
 - Settings changed on 1.x after a rollback are imported by the next update, and replace those in NVS
+- Settings an early 2.x build already moved to NVS are kept, not replaced by the 1.x file they came from
 - A WiFi network from 1.x whose name or password is not UTF-8 is dropped on its own instead of failing the import
 - `Config::IsMigrationComplete` says whether the config is verified in `cfg`, for the OTA update to 2.0 to wait on
 - The shared NVS partition is erased whole after the move, so no password or token stays readable in deleted entries

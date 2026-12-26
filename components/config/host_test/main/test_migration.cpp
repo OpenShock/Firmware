@@ -35,6 +35,8 @@ namespace {
   PT::Bytes s_table;
   PT::ReplaceResult s_replaceResult = PT::ReplaceResult::Written;
   int s_replaceCalls                = 0;
+  bool s_allowWrite                 = true;  // what the BeforeTableWrite callback answers
+  int s_writesAsked                 = 0;
 
   void put32(uint8_t* p, uint32_t value)
   {
@@ -104,13 +106,20 @@ namespace {
     s_table                         = LegacyTable();
     s_replaceResult                 = PT::ReplaceResult::Written;
     s_replaceCalls                  = 0;
+    s_allowWrite                    = true;
+    s_writesAsked                   = 0;
   }
 
   // The migration step as its task calls it. True when it rewrote the table and restarted.
   bool Migrate(Config::MigrationResult expected = Config::MigrationResult::Refused)
   {
+    auto beforeTableWrite = [] {
+      ++s_writesAsked;
+      TEST_ASSERT_TRUE(HasSchema("nvs"));  // still open: the task counts its tries there
+      return s_allowWrite;
+    };
     try {
-      TEST_ASSERT_EQUAL(static_cast<int>(expected), static_cast<int>(Config::MigrateToCfgPartition()));
+      TEST_ASSERT_EQUAL(static_cast<int>(expected), static_cast<int>(Config::MigrateToCfgPartition(beforeTableWrite)));
       return false;
     } catch (const Faults::Restarted&) {
       return true;
@@ -329,6 +338,70 @@ TEST_CASE("Settings edited on 1.x after a rollback are imported by the next upda
   AssertConfigEqual(edited, Snapshot());
 }
 
+// What a 2.x build from before the `legacy` record leaves on the 1.x table
+static void DropRecord()
+{
+  auto root = Nvs::Handle::Open("nvs", Keys::Ns::kRoot, true);
+  TEST_ASSERT_TRUE(root && root->Erase(Keys::Root::kLegacy) && root->Commit());
+}
+
+TEST_CASE("Settings kept by an early 2.x build are not replaced by the 1.x file", "[config][migration]")
+{
+  LegacyHub(kFile);
+  Reload();
+  TEST_ASSERT_TRUE(Config::SetWiFiHostname("changed-on-2x"));
+  const Full expected = Snapshot();
+  DropRecord();
+
+  // Without the record on flash the file is not given up either
+  Faults::nvsSet = {.where = Keys::Root::kLegacy, .count = 1};
+  Reload();
+  TEST_ASSERT_EQUAL_STRING("nvs", Config::StorageLabel());
+  AssertConfigEqual(expected, Snapshot());
+  TEST_ASSERT_FALSE(Migrate());
+
+  Reload();
+  AssertConfigEqual(expected, Snapshot());
+
+  // From here on an edit made on 1.x is noticed
+  Full edited                   = MakeSampleConfig();
+  edited.wifi.hostname          = "edited-on-1x";
+  HostLfs::files()[kLegacyPath] = Serialize(edited);
+  Reload();
+  AssertConfigEqual(edited, Snapshot());
+
+  // The same when that build retyped the table as well
+  DropRecord();
+  HostLfs::files()[kLegacyPath] = kFile;
+  Retyped();
+  Reload();
+  AssertConfigEqual(edited, Snapshot());
+  TEST_ASSERT_TRUE(Config::IsMigrationComplete());
+}
+
+TEST_CASE("The defaults an early 2.x build stored for an unreadable 1.x file are replaced by it", "[config][migration]")
+{
+  LegacyHub({});
+  HostLfs::files().clear();
+  Reload();
+  DropRecord();
+  HostLfs::files()[kLegacyPath] = kFile;
+  Reload();
+  AssertConfigEqual(FileConfig(kFile), Snapshot());
+  TEST_ASSERT_TRUE(Migrate());
+}
+
+TEST_CASE("A 1.x file that is not a config is kept although the store has no record", "[config][migration]")
+{
+  LegacyHub(kFile);
+  Reload();
+  DropRecord();
+  HostLfs::files()[kLegacyPath] = {1, 2, 3};
+  Reload();
+  AssertConfigEqual(FileConfig(kFile), Snapshot());
+  TEST_ASSERT_FALSE(Migrate());
+}
+
 TEST_CASE("A store that cannot be checked against the 1.x file is used but not migrated", "[config][migration]")
 {
   LegacyHub(kFile);
@@ -362,9 +435,23 @@ TEST_CASE("The migration asks flash again right before the table write", "[confi
   TEST_ASSERT_TRUE(Nvs::EraseNamespace("nvs", Keys::Ns::kRoot));
   TEST_ASSERT_FALSE(Migrate());
   TEST_ASSERT_EQUAL_INT(0, s_replaceCalls);
+  TEST_ASSERT_EQUAL_INT(0, s_writesAsked);  // a refusal does not cost a try
 }
 
-TEST_CASE("A table that will not change is tried a few times, further and further apart", "[config][migration]")
+TEST_CASE("The table is not written when the caller calls it off", "[config][migration]")
+{
+  LegacyHub(kFile);
+  Reload();
+  s_allowWrite = false;
+  TEST_ASSERT_FALSE(Migrate());
+  TEST_ASSERT_EQUAL_INT(1, s_writesAsked);
+  TEST_ASSERT_EQUAL_INT(0, s_replaceCalls);
+  TEST_ASSERT_TRUE(Config::SetWiFiHostname("still-saves"));
+  s_allowWrite = true;
+  TEST_ASSERT_TRUE(Migrate());
+}
+
+TEST_CASE("A table that will not change comes back to a running hub", "[config][migration]")
 {
   for (auto result : {PT::ReplaceResult::Restored, PT::ReplaceResult::Untouched}) {
     LegacyHub(kFile);
@@ -376,17 +463,16 @@ TEST_CASE("A table that will not change is tried a few times, further and furthe
     TEST_ASSERT_EQUAL_INT(1, s_replaceCalls);
     TEST_ASSERT_TRUE(Config::SetWiFiHostname("still-saves"));
 
-    // A reboot does not start the count over, nor skip the wait
+    // How often is the caller's to say (TableAttempts.h): there is no second count in here
+    for (int i = 2; i < 10; ++i) {
+      TEST_ASSERT_FALSE(Migrate());
+      TEST_ASSERT_EQUAL_INT(i, s_replaceCalls);
+      TEST_ASSERT_EQUAL_INT(i, s_writesAsked);
+    }
     Reload();
     TEST_ASSERT_EQUAL_STRING("still-saves", Config::GetWiFiHostname().c_str());
-    TEST_ASSERT_FALSE(Migrate());
-    TEST_ASSERT_EQUAL_INT(1, s_replaceCalls);
-
-    for (int i = 0; i < 100; ++i) {
-      Faults::uptimeSeconds += 10 * 60;
-      TEST_ASSERT_FALSE(Migrate());
-    }
-    TEST_ASSERT_EQUAL_INT(Config::kMaxCfgAttempts, s_replaceCalls);
+    s_replaceResult = PT::ReplaceResult::Written;
+    TEST_ASSERT_TRUE(Migrate());
   }
 }
 
