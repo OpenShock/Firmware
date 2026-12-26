@@ -52,3 +52,7 @@ if(NOT _rc EQUAL 0)
 endif()
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE "WWW_FIXTURE_DIR=\"${_fixture_dir}\"")
+
+# Images packed by other firmware: firmware-2.0.www by 2.0 (9fa6167c), pre-2.0-draft.www by the format this branch had
+# before it, under the same magic and version (f637815e).
+file(COPY ${CMAKE_CURRENT_LIST_DIR}/../golden DESTINATION ${_fixture_dir})

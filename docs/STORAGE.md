@@ -113,11 +113,12 @@ served.
 The same image serves every board. The OTA update skips flashing it when the hash on flash already matches the
 release's.
 
-Releases from 2.0.0 publish the image as `www.bin` under the repository server's `staticfs` artifact. A 1.x-numbered
-release (the 1.9.x pivot that every fielded hub installs first) publishes the littlefs `staticfs.bin` there instead,
-packed from the same assets by `gen_staticfs.py --legacy-output`: a 1.x hub installs an update with its own OTA code,
-which writes `staticfs` over its littlefs `static0` and aborts unless that then mounts. `scripts/repo_server_publish.py`
-picks the file by the release's major version.
+This firmware is the bridge between the two layouts, and is itself 2.x-numbered. A 1.x hub installs it from the legacy
+CDN with its own OTA code, which writes `staticfs` over its littlefs `static0` and aborts unless that then mounts, so
+the legacy CDN always carries the littlefs `staticfs.bin`, packed from the same assets by `gen_staticfs.py
+--legacy-output`. The repository server publishes `www.bin` as the `staticfs` artifact of every 2.x-numbered release
+(`scripts/repo_server_publish.py` picks the file by the major version); that is where the bridge finds the image for
+its own www migration. The image format is byte for byte that of firmware 2.0.
 
 On the 1.x table, which has no `www`, this firmware serves the portal from the littlefs `static0` and its OTA update
 flashes `static0` and verifies it by mounting, as the 1.x firmware does. That holds until the www migration below
@@ -127,17 +128,21 @@ leaves `static0` as it is.
 ## The www partition migration
 
 `Www::MigrateToWwwPartition()` (`www/Migration.h`) moves a 1.x hub onto `www`. The storage migration task (below)
-runs it once `cfg` exists and the hub is online, with the portal closed and no OTA install running.
+runs it once `cfg` exists and no OTA install is running.
 
 1. It refuses unless the live table has the 1.x littlefs `static0` partition and no `www`.
 2. It retypes `static0` as `www` (type 0x40) in a copy of the live table and re-seals the MD5
    (`components/partition_layout`). Every offset and size stays, so the bootloader that boots the 1.x table boots it.
-3. It downloads the release's www image into the inactive OTA app slot, checks its SHA-256 against the published one,
-   and checks that it parses and hashes the same. Only then does it copy the image over `static0` and verify the
-   copied bytes, so a failed download or invalid image leaves the 1.x assets intact.
-4. The table sector is erased and written through the OTA path and read back. A write that will not stick puts the
-   old table back; the hub never restarts without a table that parses.
-5. The hub restarts and the portal serves from `www`.
+3. Online and with the portal closed, it downloads the release's www image into the inactive OTA app slot and checks
+   its header before the first erase, then its SHA-256 as downloaded and as read back from flash, and that it parses.
+   `static0` keeps the 1.x assets.
+4. Config writes are held, NVS is closed, and the table sector is erased and written through the OTA path and read
+   back. A write that will not stick puts the old table back; the hub never restarts without a table that parses.
+5. The hub restarts, copies the staged image over the littlefs left in `www`, verifies the copy, and the portal serves
+   from it.
+
+From step 3 on nothing needs the network: a restart or power cut resumes with the staged image, whether it hit before
+the table write or halfway through the copy. The one exception is the table sector itself (Recovery, below).
 
 ## The storage migration task
 
@@ -148,10 +153,29 @@ partition. Each step takes the OTA manager's flash-write lock for its whole run,
 or runs while the table changes, and backs off while an install is running. A step that returns without restarting
 is retried after ten minutes; `migrate now` over serial retries at once.
 
+A table write that puts the old table back ends in a restart, so those are bounded: three tries per step and firmware
+version, counted in the shared `nvs`, the second only after ten minutes of uptime and the third after an hour. After
+that the hub stays on the table it has until `migrate now` or another firmware version.
+
+Only a 2.x-numbered firmware migrates by itself. A 1.x-numbered or dev build waits for `migrate now`.
+
 The www image is the running release's `staticfs` artifact, which from 2.0.0 is `www.bin`. A build with no such
 release (a dev build, a 1.x-numbered one) logs that and waits for `migrate www <url> <sha256>` over the serial
 console, which downloads that image instead (plain `http://` works, for a server on the LAN). `migrate` alone says
 whether anything is still pending. On the 2.x table nothing starts.
+
+## Updates and the layout
+
+What the bridge installs over the air depends on how far the hub is (`components/ota/src/UpdatePolicy.h`):
+
+- A 2.x release needs both partitions migrated and `Config::IsMigrationComplete()`. The repository server's 2.x releases
+  carry the www image, and firmware 2.0 reads its config from `cfg` alone.
+- A 1.x release is only possible before the first step: 1.x does not start without its `config` partition.
+
+An update writes the app first, then the portal, and selects the new app last. The version the portal belongs to is
+recorded in the shared `nvs` before it is written; a firmware that finds another version there (an update that failed
+half way, or was rolled back), or a `www` that does not parse, downloads its own portal again. A version that was
+rolled back is not installed again by the automatic checks, only when the backend or the user asks for it.
 
 ## Recovery
 

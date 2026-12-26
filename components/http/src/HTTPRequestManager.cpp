@@ -12,6 +12,7 @@ const char* const TAG = "HTTPRequestManager";
 #include "SimpleMutex.h"
 #include "StringHelpers.h"
 #include "Temporal.h"
+#include "UrlParts.h"
 
 #include <esp_crt_bundle.h>
 #include <esp_err.h>
@@ -35,34 +36,6 @@ using namespace OpenShock;
 
 const int64_t HTTP_DOWNLOAD_SIZE_LIMIT = CONFIG_OPENSHOCK_HTTP_DOWNLOAD_SIZE_LIMIT_MB * 1024LL * 1024LL;
 
-// Rate limits are kept per host, so the API host gets its own limits independent of CDN/firmware hosts.
-static std::string_view getHostFromURL(std::string_view url)
-{
-  if (url.empty()) {
-    return {};
-  }
-
-  // Remove the protocol eg. "https://api.example.com:443/path" -> "api.example.com:443/path"
-  auto seperator = url.find("://");
-  if (seperator != std::string_view::npos) {
-    url = url.substr(seperator + 3);
-  }
-
-  // Remove the path eg. "api.example.com:443/path" -> "api.example.com:443"
-  seperator = url.find('/');
-  if (seperator != std::string_view::npos) {
-    url = url.substr(0, seperator);
-  }
-
-  // Remove the port eg. "api.example.com:443" -> "api.example.com"
-  seperator = url.rfind(':');
-  if (seperator != std::string_view::npos) {
-    url = url.substr(0, seperator);
-  }
-
-  return url;
-}
-
 static std::shared_ptr<OpenShock::RateLimiter> createRateLimiterForDomain(std::string_view domain)
 {
   auto rateLimit = std::make_shared<OpenShock::RateLimiter>();
@@ -80,9 +53,10 @@ static std::shared_ptr<OpenShock::RateLimiter> createRateLimiterForDomain(std::s
   return rateLimit;
 }
 
+// Rate limits are kept per host, so the API host gets its own limits independent of CDN/firmware hosts.
 static std::shared_ptr<OpenShock::RateLimiter> createRateLimiterForURL(std::string_view url)
 {
-  auto domain = std::string(getHostFromURL(url));
+  auto domain = std::string(HTTP::Url::Host(url));
   if (domain.empty()) {
     return nullptr;
   }
@@ -99,6 +73,7 @@ static std::shared_ptr<OpenShock::RateLimiter> createRateLimiterForURL(std::stri
 
 HTTP::Client::Client() noexcept
   : m_handle(nullptr)
+  , m_origin()
   , m_headerKeys()
   , m_retryAfter()
   , m_connectionClose(false)
@@ -139,11 +114,13 @@ void HTTP::Client::drop()
     esp_http_client_cleanup(m_handle);
     m_handle = nullptr;
   }
+  m_origin.clear();
   m_headerKeys.clear();
 }
 
-HTTP::Response<std::size_t>
-  HTTP::Client::Download(std::string_view url, const std::map<std::string, std::string>& headers, HTTP::GotContentLengthCallback contentLengthCallback, HTTP::DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs)
+HTTP::Response<std::size_t> HTTP::Client::Download(
+  std::string_view url, const std::map<std::string, std::string>& headers, HTTP::GotContentLengthCallback contentLengthCallback, HTTP::DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs, uint32_t stallTimeoutMs
+)
 {
   std::shared_ptr<OpenShock::RateLimiter> rateLimiter = createRateLimiterForURL(url);
   if (rateLimiter == nullptr) {
@@ -165,6 +142,19 @@ HTTP::Response<std::size_t>
   auto remainingMs = [&]() -> int64_t {
     return begin + timeoutMs - OpenShock::millis();
   };
+  // How long one socket operation may take: what is left of the budget, or the stall timeout when that is shorter
+  auto operationMs = [&]() -> int {
+    int64_t wait = remainingMs();
+    if (stallTimeoutMs > 0) {
+      wait = std::min<int64_t>(wait, stallTimeoutMs);
+    }
+    return static_cast<int>(std::max<int64_t>(wait, 1));
+  };
+
+  // A handle keeps the transport of the scheme it was created for, so it only serves the origin it was created for.
+  if (m_handle != nullptr && !HTTP::Url::SameOrigin(m_origin, url)) {
+    drop();
+  }
 
   // Open the connection, reusing the kept-alive handle when possible. If a
   // reused (kept-alive) socket has been closed by the server, drop it and
@@ -173,14 +163,15 @@ HTTP::Response<std::size_t>
   esp_err_t err         = ESP_FAIL;
   int64_t contentLength = -1;
   for (int attempt = 0; attempt < 2; ++attempt) {
-    bool reused = m_handle != nullptr;
+    bool reused   = m_handle != nullptr;
+    bool timedOut = false;
 
     if (m_handle == nullptr) {
       esp_http_client_config_t config = {};
       config.url                      = urlStr.c_str();
       config.user_agent               = OpenShock::Constants::UserAgent();
       config.method                   = HTTP_METHOD_GET;
-      config.timeout_ms               = static_cast<int>(std::max<int64_t>(remainingMs(), 1));
+      config.timeout_ms               = operationMs();
       config.keep_alive_enable        = true;
       config.event_handler            = &Client::eventHandler;
       config.user_data                = this;
@@ -191,11 +182,25 @@ HTTP::Response<std::size_t>
         OS_LOGE(TAG, "Failed to initialize HTTP client");
         return {RequestResult::RequestFailed, 0, 0};
       }
+      m_origin = urlStr;
     } else {
-      esp_http_client_set_url(m_handle, urlStr.c_str());
+      // A handle that refused the URL still holds the previous one, and would request that again
+      if (esp_http_client_set_url(m_handle, urlStr.c_str()) != ESP_OK) {
+        OS_LOGE(TAG, "Invalid URL");
+        drop();
+        return {RequestResult::InvalidURL, 0, 0};
+      }
       esp_http_client_set_method(m_handle, HTTP_METHOD_GET);
-      esp_http_client_set_timeout_ms(m_handle, static_cast<int>(std::max<int64_t>(remainingMs(), 1)));
     }
+    // A kept-alive socket whose peer is gone can stall silently: leave most of the budget for the fresh connection
+    auto setHeaderTimeout = [&] {
+      int wait = operationMs();
+      if (reused) {
+        wait = static_cast<int>(std::clamp<int64_t>(remainingMs() / 3, 1, wait));
+      }
+      esp_http_client_set_timeout_ms(m_handle, wait);
+    };
+    setHeaderTimeout();
 
     // Clear headers left over from a previous request on this reused handle.
     for (const auto& key : m_headerKeys) {
@@ -216,15 +221,20 @@ HTTP::Response<std::size_t>
     }
     if (err == ESP_OK) {
       // A server-closed keep-alive socket usually accepts the request write and only fails here.
-      esp_http_client_set_timeout_ms(m_handle, static_cast<int>(remainingMs()));
+      setHeaderTimeout();
       contentLength = esp_http_client_fetch_headers(m_handle);
       if (contentLength >= 0) {
         break;
       }
-      err = ESP_FAIL;
+      timedOut = contentLength == -ESP_ERR_HTTP_EAGAIN;
+      err      = ESP_FAIL;
     }
 
     drop();
+    if (timedOut && (!reused || remainingMs() <= 0)) {
+      OS_LOGW(TAG, "Request timed out waiting for the response headers");
+      return {RequestResult::TimedOut, 0, 0};
+    }
     if (!reused) {
       OS_LOGE(TAG, "Failed to send HTTP request: %s", esp_err_to_name(err));
       return {RequestResult::RequestFailed, 0, 0};
@@ -306,11 +316,11 @@ HTTP::Response<std::size_t>
       result = HTTP::RequestResult::TimedOut;
       break;
     }
-    esp_http_client_set_timeout_ms(m_handle, static_cast<int>(remaining));
+    esp_http_client_set_timeout_ms(m_handle, operationMs());
 
     read = esp_http_client_read(m_handle, reinterpret_cast<char*>(buffer), static_cast<int>(CONFIG_OPENSHOCK_HTTP_BUFFER_SIZE));
     if (read == -ESP_ERR_HTTP_EAGAIN) {
-      OS_LOGW(TAG, "Request timed out");  // The remaining budget ran out inside the read
+      OS_LOGW(TAG, "Request timed out");  // The remaining budget ran out inside the read, or the body stalled
       result = HTTP::RequestResult::TimedOut;
       break;
     }

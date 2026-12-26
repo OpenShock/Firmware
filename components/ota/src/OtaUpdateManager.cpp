@@ -7,6 +7,7 @@ const char* const TAG = "OtaUpdateManager";
 #include "AppHooks.h"
 #include "BoardDescriptor.h"
 #include "captiveportal/Manager.h"
+#include "config/Store.h"
 #include "fs/FsCheck.h"
 #include "GatewayConnectionManager.h"
 #include "Hashing.h"
@@ -20,9 +21,13 @@ const char* const TAG = "OtaUpdateManager";
 #include "SimpleMutex.h"
 #include "StringHelpers.h"
 #include "Temporal.h"
+#include "UpdateHistory.h"
+#include "UpdatePolicy.h"
 #include "util/HexUtils.h"
 #include "util/TaskUtils.h"
 #include "wifi/WiFiManager.h"
+#include "www/Staging.h"
+#include "www/WwwImage.h"
 #include "www/WwwPartition.h"
 #include "json/Json.h"
 
@@ -70,7 +75,8 @@ enum OtaTaskEventFlag : uint32_t {
   OTA_TASK_EVENT_CHECK_REQUESTED   = 1 << 3,
 };
 
-static std::atomic<esp_ota_img_states_t> _otaImageState;
+// The first boot of an installed image, still to be validated: set by Init(), cleared by ValidateApp()
+static std::atomic<bool> _validating = false;
 static OpenShock::FirmwareBootType _bootType;
 static TaskHandle_t _taskHandle = nullptr;
 static OpenShock::SemVer _requestedVersion;
@@ -226,9 +232,8 @@ static bool otaum_flash_app_partition(OpenShock::HTTP::Client& client, const esp
 {
   OS_LOGD(TAG, "Flashing app partition");
 
-  if (!otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::FlashingApplication, 0.0f)) {
-    return false;
-  }
+  // Progress reports are best effort throughout: a gateway that is not connected must not stop an update
+  otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::FlashingApplication, 0.0f);
 
   auto onProgress = [](std::size_t current, std::size_t total, float progress) -> bool {
     OS_LOGD(TAG, "Flashing app partition: %u / %u (%.2f%%)", current, total, progress * 100.0f);
@@ -251,17 +256,6 @@ static bool otaum_flash_app_partition(OpenShock::HTTP::Client& client, const esp
     return false;
   }
 
-  if (!otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::MarkingApplicationBootable, 0.0f)) {
-    return false;
-  }
-
-  // Set app partition bootable.
-  if (esp_ota_set_boot_partition(partition) != ESP_OK) {
-    OS_LOGE(TAG, "Failed to set app partition bootable");
-    _sendFailureMessage("Failed to set app partition bootable"sv);
-    return false;
-  }
-
   return true;
 }
 
@@ -269,9 +263,7 @@ static bool otaum_flash_fs_partition(OpenShock::HTTP::Client& client, const esp_
 {
   OS_LOGD(TAG, "Flashing filesystem partition");
 
-  if (!otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::FlashingFilesystem, 0.0f)) {
-    return false;
-  }
+  otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::FlashingFilesystem, 0.0f);
 
   auto onProgress = [](std::size_t current, std::size_t total, float progress) -> bool {
     OS_LOGD(TAG, "Flashing filesystem partition: %u / %u (%.2f%%)", current, total, progress * 100.0f);
@@ -281,22 +273,21 @@ static bool otaum_flash_fs_partition(OpenShock::HTTP::Client& client, const esp_
     return true;
   };
 
-  // Refuse an image in the other format before the first erase: a www image written over littlefs static0 (a 2.x
-  // release on the 1.x table, before the www migration has run) or a littlefs image over www would fail the check
-  // below only after the portal assets are gone.
+  // Refuse what cannot work before the first erase: a www image over littlefs static0, or over www anything whose
+  // header this firmware does not read, would fail the check below only after the portal assets are gone.
   const bool isWwwPartition = parition->type == Www::kPartitionType;
   bool formatMismatch       = false;
-  auto matchesPartition     = [isWwwPartition, &formatMismatch](std::span<const uint8_t> chunk) -> bool {
-    if (Www::StartsLikeImage(chunk) != isWwwPartition) {
-      if (isWwwPartition) {
-        OS_LOGE(TAG, "The filesystem image is not a www image");
-      } else {
-        OS_LOGE(TAG, "The filesystem image is a www image, but this partition table has no www partition");
+  auto matchesPartition     = [parition, isWwwPartition, &formatMismatch](std::span<const uint8_t> chunk) -> bool {
+    if (isWwwPartition) {
+      if (auto header = Www::CheckHeader(chunk, parition->size); !header) {
+        OS_LOGE(TAG, "The filesystem image is not a www image this firmware reads (%s)", Www::ParseErrorName(header.error()));
+        formatMismatch = true;
       }
+    } else if (Www::StartsLikeImage(chunk)) {
+      OS_LOGE(TAG, "The filesystem image is a www image, but this partition table has no www partition");
       formatMismatch = true;
-      return false;
     }
-    return true;
+    return !formatMismatch;
   };
 
   if (!OpenShock::FlashPartitionFromUrl(client, parition, remoteUrl, remoteHash, onProgress, matchesPartition)) {
@@ -305,9 +296,7 @@ static bool otaum_flash_fs_partition(OpenShock::HTTP::Client& client, const esp_
     return false;
   }
 
-  if (!otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::VerifyingFilesystem, 0.0f)) {
-    return false;
-  }
+  otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::VerifyingFilesystem, 0.0f);
 
   // Verify the freshly flashed image: the www format where the table has a www partition, else (1.x layout) that the
   // littlefs image mounts.
@@ -321,16 +310,80 @@ static bool otaum_flash_fs_partition(OpenShock::HTTP::Client& client, const esp_
   return true;
 }
 
+/// @brief Puts the running firmware's own portal back when the www partition holds none, or another firmware's: an
+///        update that failed after it had started on the portal, or that was rolled back. Independent of any update.
+/// @return True when there is nothing (more) to repair; false to try again later.
+static bool otaum_repair_portal()
+{
+  const esp_partition_t* partition = Www::FindPartition();
+  if (partition == nullptr) {
+    return true;  // The 1.x layout; the storage migration is what replaces static0
+  }
+  const std::string installedFor = Www::InstalledFor().value_or("");
+  const bool foreign             = !installedFor.empty() && installedFor != OpenShock::Constants::FW_VERSION;
+  const bool valid               = Www::VerifyPartition(partition);
+  if (valid && !foreign) {
+    return true;
+  }
+
+  // Held throughout: the storage migration may be about to finish the same image from the staging slot
+  ScopedTryLock flashWrites(&_flashWriteMutex, 0);
+  if (!flashWrites.isLocked()) {
+    return false;
+  }
+
+  OS_LOGW(TAG, "The portal %s; fetching this firmware's", valid ? "belongs to another firmware" : "has no valid image");
+  OpenShock::HTTP::Client client;
+  auto release = OtaUpdateManager::TryGetFirmwareRelease(client, OpenShock::Constants::FirmwareVersion());
+  if (!release) {
+    OS_LOGE(TAG, "No release to repair the portal from");
+    return false;
+  }
+
+  std::array<uint8_t, 32> current;
+  if (valid && Www::ImageSha256(partition, current) && memcmp(current.data(), release->filesystemBinaryHash, sizeof(current)) == 0) {
+    return Www::SetInstalledFor(OpenShock::Constants::FW_VERSION);
+  }
+
+  // Staged first, so a download that fails leaves whatever portal there is
+  if (!Www::StageImage(client, release->filesystemBinaryUrl, release->filesystemBinaryHash, partition->size)) {
+    return false;
+  }
+  struct ReopenPortal {
+    ~ReopenPortal() { CaptivePortal::ReleaseForceClose(); }
+  } reopenPortal;
+  if (!CaptivePortal::ForceClose(5000U)) {
+    OS_LOGE(TAG, "Failed to force close captive portal (timed out)");
+    return false;
+  }
+  if (!Www::InstallStagedImage(partition)) {
+    return false;
+  }
+  OS_LOGI(TAG, "The portal is this firmware's again");
+  return Www::SetInstalledFor(OpenShock::Constants::FW_VERSION);
+}
+
+static OpenShock::OtaPolicy::StorageLayout otaum_storage_layout()
+{
+  return {
+    .hasCfg         = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "cfg") != nullptr,
+    .hasWww         = Www::FindPartition() != nullptr,
+    .configMigrated = Config::IsMigrationComplete(),
+  };
+}
+
 static void otaum_updatetask(void* arg)
 {
   (void)arg;
 
   OS_LOGD(TAG, "OTA update task started");
 
-  bool connected          = false;
-  bool updateRequested    = false;
-  bool checkRequested     = false;
-  int64_t lastUpdateCheck = 0;
+  bool connected       = false;
+  bool updateRequested = false;
+  bool checkRequested  = false;
+  OtaPolicy::CheckSchedule schedule;
+  OtaPolicy::Retry portalRepair;
+  portalRepair.arm(0);  // Looked at once per boot, and after an update that failed
 
   // Update task loop.
   while (true) {
@@ -361,7 +414,21 @@ static void otaum_updatetask(void* arg)
       continue;
     }
 
+    // Until this image is validated the inactive slot is the one to roll back to
+    if (_validating) {
+      continue;
+    }
+
     int64_t now = OpenShock::millis();
+
+    // Whatever the update settings say: they decide which firmware runs, and this is the portal of the one that does
+    if (portalRepair.due(now)) {
+      if (otaum_repair_portal()) {
+        portalRepair.settled();
+      } else {
+        portalRepair.failed(OpenShock::millis());
+      }
+    }
 
     const Config::OtaUpdateConfig config = Config::GetOtaUpdateConfig();
 
@@ -370,6 +437,7 @@ static void otaum_updatetask(void* arg)
       // Dropped rather than kept for later: re-enabling updates shouldn't act on a request made while disabled
       updateRequested = false;
       checkRequested  = false;
+      schedule.cancelRetry();
       continue;
     }
 
@@ -378,37 +446,43 @@ static void otaum_updatetask(void* arg)
       updateRequested = false;
     }
 
-    bool firstCheck  = lastUpdateCheck == 0;
-    int64_t diff     = now - lastUpdateCheck;
-    int64_t diffMins = diff / 60'000LL;
-
-    bool check = false;
-    check |= config.checkOnStartup && firstCheck;                           // On startup
-    check |= config.checkPeriodically && diffMins >= config.checkInterval;  // Periodically
-    check |= updateRequested && (firstCheck || diffMins >= 1);              // Update requested
-    check |= checkRequested;                                                // Check requested by the user
-
-    if (!check) {
+    const OtaPolicy::CheckSchedule::Settings settings {
+      .onStartup       = config.checkOnStartup,
+      .periodically    = config.checkPeriodically,
+      .intervalMinutes = config.checkInterval,
+    };
+    if (!schedule.due(now, settings, updateRequested, checkRequested)) {
       continue;
     }
 
-    lastUpdateCheck = now;
-    checkRequested  = false;
+    // Every `continue` from here on ends this check; one that did not get its answer is retried
+    struct FinishCheck {
+      OtaPolicy::CheckSchedule& schedule;
+      bool answered;
+      ~FinishCheck() { schedule.finished(OpenShock::millis(), answered); }
+    } finishCheck {schedule, false};
+    schedule.started(now);
+
+    const bool explicitRequest = updateRequested || checkRequested;
+    checkRequested             = false;
 
     if (config.requireManualApproval) {
       OS_LOGD(TAG, "Manual approval required, skipping update check");
       updateRequested = false;  // Otherwise it re-triggers this branch every minute
       // TODO: IMPLEMENT
+      finishCheck.answered = true;
       continue;
     }
 
     // Reuse a single connection for this update's sequential CDN requests
-    // (version -> release -> filesystem binary -> app binary).
+    // (version -> release -> app binary -> filesystem binary).
     OpenShock::HTTP::Client client;
 
     OpenShock::SemVer version;
+    const bool directed = updateRequested;
     if (updateRequested) {
-      updateRequested = false;
+      updateRequested      = false;
+      finishCheck.answered = true;  // The backend hears about a failure and directs the hub again if it wants to
 
       auto requestedVersion = _tryGetRequestedVersion();
       if (!requestedVersion) {
@@ -432,6 +506,26 @@ static void otaum_updatetask(void* arg)
 
     if (versionStr == OpenShock::Constants::FW_VERSION) {
       OS_LOGI(TAG, "Requested version is already installed");
+      finishCheck.answered = true;
+      continue;
+    }
+
+    // A release that was rolled back would be offered, installed and rolled back again on every check
+    if (!explicitRequest && versionStr == UpdateHistory::Failed()) {
+      OS_LOGW(TAG, "Version %s was rolled back before, not installing it again unless asked to", versionStr.c_str());
+      finishCheck.answered = true;
+      continue;
+    }
+
+    const OtaPolicy::InstallVerdict verdict = OtaPolicy::CheckInstall(version.major, otaum_storage_layout());
+    if (verdict != OtaPolicy::InstallVerdict::Allowed) {
+      std::string_view reason = verdict == OtaPolicy::InstallVerdict::LayoutTooNew ? "This hub's storage was migrated, firmware 1.x can no longer run on it"sv : "This hub's storage migration has not finished"sv;
+      OS_LOGE(TAG, "Not installing %s: %.*s", versionStr.c_str(), static_cast<int>(reason.size()), reason.data());
+      finishCheck.answered = true;  // Finishing the migration restarts the hub, which checks again
+      if (directed && Config::SetOtaUpdateId(static_cast<int32_t>(esp_random()))) {
+        Serialization::Gateway::SerializeOtaUpdateStartedMessage(Config::GetOtaUpdateId(), version, GatewayConnectionManager::SendMessageBIN);
+        _sendFailureMessage(reason);
+      }
       continue;
     }
 
@@ -466,13 +560,9 @@ static void otaum_updatetask(void* arg)
     } resetStepOnFailure;
 
     if (!Serialization::Gateway::SerializeOtaUpdateStartedMessage(updateId, version, GatewayConnectionManager::SendMessageBIN)) {
-      OS_LOGE(TAG, "Failed to serialize OTA update started message");
-      continue;
+      OS_LOGW(TAG, "Failed to send OTA update started message");
     }
-
-    if (!otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::FetchingMetadata, 0.0f)) {
-      continue;
-    }
+    otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::FetchingMetadata, 0.0f);
 
     // Fetch current release.
     auto maybeRelease = OtaUpdateManager::TryGetFirmwareRelease(client, version);
@@ -499,9 +589,9 @@ static void otaum_updatetask(void* arg)
       continue;
     }
 
-    // The portal assets go into the www partition; on the 1.x layout, which has none, into littlefs static0. The
-    // staticfs artifact of a 1.x-numbered release is the littlefs image (scripts/repo_server_publish.py), which is
-    // what every hub still on the 1.x layout installs, by this code or by the 1.x firmware's own.
+    // The portal assets go into the www partition; on the 1.x layout, which has none, into littlefs static0. Only a
+    // 1.x-numbered release gets this far there (CheckInstall), and its staticfs artifact is the littlefs image
+    // (scripts/repo_server_publish.py).
     const esp_partition_t* filesystemPartition = Www::FindPartition();
     if (filesystemPartition == nullptr) {
       filesystemPartition = FindStaticPartition();
@@ -523,9 +613,7 @@ static void otaum_updatetask(void* arg)
       }
     } reopenPortalOnFailure;
 
-    if (!otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::PreparingForUpdate, 0.0f)) {
-      continue;
-    }
+    otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::PreparingForUpdate, 0.0f);
 
     // Make sure captive portal is stopped, timeout after 5 seconds.
     if (!CaptivePortal::ForceClose(5000U)) {
@@ -534,23 +622,64 @@ static void otaum_updatetask(void* arg)
       continue;
     }
 
-    // Flash app and filesystem partitions. An unchanged www image (the same hash) is not written again; a littlefs
-    // static0 always is, as the 1.x firmware does.
-    std::array<uint8_t, 32> currentWwwHash {};
-    const bool wwwCurrent = filesystemPartition->type == Www::kPartitionType && Www::ImageSha256(filesystemPartition, currentWwwHash) && memcmp(currentWwwHash.data(), release.filesystemBinaryHash, 32) == 0;
-    if (wwwCurrent) {
-      OS_LOGI(TAG, "The www image is already current, not flashing it");
-    } else if (!otaum_flash_fs_partition(client, filesystemPartition, release.filesystemBinaryUrl, release.filesystemBinaryHash)) {
-      continue;
-    }
-    if (!otaum_flash_app_partition(client, appPartition, release.appBinaryUrl, release.appBinaryHash)) {
-      continue;
+    // An image still staged for the www partition is about to be overwritten by the app; use it first
+    if (Www::RestoreFromStaging() == Www::RestoreResult::Failed) {
+      OS_LOGW(TAG, "Failed to restore the portal from the staged image; the update replaces it anyway");
     }
 
-    // Set OTA boot type in config.
-    if (!Config::SetOtaUpdateStep(OpenShock::OtaUpdateStep::Updated)) {
-      OS_LOGE(TAG, "Failed to set OTA update step");
-      _sendFailureMessage("Failed to set OTA update step"sv);
+    auto flashApp = [&] {
+      return otaum_flash_app_partition(client, appPartition, release.appBinaryUrl, release.appBinaryHash);
+    };
+    // An unchanged www image (the same hash) is not written again; a littlefs static0 always is, as 1.x does
+    auto flashPortal = [&] {
+      if (filesystemPartition->type == Www::kPartitionType) {
+        std::array<uint8_t, 32> currentWwwHash {};
+        if (Www::ImageSha256(filesystemPartition, currentWwwHash) && memcmp(currentWwwHash.data(), release.filesystemBinaryHash, 32) == 0) {
+          OS_LOGI(TAG, "The www image is already current, not flashing it");
+          return true;
+        }
+        // Before the first erase, so whichever firmware runs next knows whether the portal is its own
+        if (!Www::SetInstalledFor(versionStr)) {
+          OS_LOGE(TAG, "Failed to record which firmware the portal is being written for");
+          _sendFailureMessage("Failed to record the filesystem update"sv);
+          return false;
+        }
+      }
+      return otaum_flash_fs_partition(client, filesystemPartition, release.filesystemBinaryUrl, release.filesystemBinaryHash);
+    };
+    auto record = [&] {
+      otaum_send_progress_msg(Serialization::Types::OtaUpdateProgressTask::MarkingApplicationBootable, 0.0f);
+      return UpdateHistory::SetTarget(versionStr) && Config::SetOtaUpdateStep(OpenShock::OtaUpdateStep::Updated);
+    };
+    auto selectSlot = [&] {
+      return esp_ota_set_boot_partition(appPartition) == ESP_OK;
+    };
+    auto undoRecord = [] {
+      Config::CompareExchangeOtaUpdateStep(OpenShock::OtaUpdateStep::Updated, OpenShock::OtaUpdateStep::None);
+      if (!UpdateHistory::SetTarget("")) {
+        OS_LOGW(TAG, "Failed to clear the recorded update target");
+      }
+    };
+
+    const OtaPolicy::InstallResult result = OtaPolicy::RunInstall({flashApp, flashPortal, record, selectSlot, undoRecord});
+    if (result != OtaPolicy::InstallResult::Installed) {
+      switch (result) {
+        case OtaPolicy::InstallResult::PortalFailed:
+          portalRepair.arm(OpenShock::millis());
+          break;
+        case OtaPolicy::InstallResult::RecordFailed:
+          OS_LOGE(TAG, "Failed to record the update");
+          _sendFailureMessage("Failed to set OTA update step"sv);
+          portalRepair.arm(OpenShock::millis());
+          break;
+        case OtaPolicy::InstallResult::SelectFailed:
+          OS_LOGE(TAG, "Failed to set app partition bootable");
+          _sendFailureMessage("Failed to set app partition bootable"sv);
+          portalRepair.arm(OpenShock::millis());
+          break;
+        default:
+          break;  // Reported where it failed, and only the inactive slot was written
+      }
       continue;
     }
     resetStepOnFailure.succeeded = true;
@@ -657,18 +786,46 @@ bool OtaUpdateManager::Init()
     OS_PANIC(TAG, "Failed to get partition state: %s", esp_err_to_name(err));
     return false;  // Unreachable, here to make tooling happy
   }
-  _otaImageState = imageState;
 
   OS_LOGD(TAG, "Fetching previous update step");
-  const OtaUpdateStep updateStep = Config::GetOtaUpdateStep();
+  const OtaUpdateStep recordedStep = Config::GetOtaUpdateStep();
+
+  // The recorded step says what the last install was about to do; the version it recorded and the state of the other
+  // slot say what came of it.
+  const std::string target             = UpdateHistory::Target().value_or("");
+  const bool runningTarget             = target == OpenShock::Constants::FW_VERSION;
+  const esp_partition_t* other         = esp_ota_get_next_update_partition(nullptr);
+  esp_ota_img_states_t otherState      = ESP_OTA_IMG_UNDEFINED;
+  const bool otherRejected             = other != nullptr && esp_ota_get_state_partition(other, &otherState) == ESP_OK && (otherState == ESP_OTA_IMG_INVALID || otherState == ESP_OTA_IMG_ABORTED);
+  const OtaPolicy::BootVerdict verdict = OtaPolicy::ClassifyBoot({
+    .step              = recordedStep,
+    .targetRecorded    = !target.empty(),
+    .runningTarget     = runningTarget,
+    .otherSlotRejected = otherRejected,
+  });
+  const OtaUpdateStep updateStep       = verdict.step;
+
+  if (verdict.targetFailed) {
+    OS_LOGE(TAG, "Firmware %s was rolled back", target.c_str());
+    if (!UpdateHistory::SetFailed(target)) {
+      OS_LOGE(TAG, "Failed to remember the version that was rolled back");
+    }
+  }
+  if (!target.empty() && !runningTarget && !UpdateHistory::SetTarget("")) {
+    OS_LOGW(TAG, "Failed to clear the recorded update target");
+  }
 
   // Infer boot type from update step.
   _bootType = OpenShock::InferFirmwareBootType(updateStep);
 
-  if (updateStep == OtaUpdateStep::Updated) {
-    if (!Config::SetOtaUpdateStep(OtaUpdateStep::Validating)) {
-      OS_PANIC(TAG, "Failed to set OTA update step in critical section");  // TODO: THIS IS A CRITICAL SECTION, WHAT DO WE DO?
-    }
+  // A bootloader from before rollback support leaves a new image at NEW instead of PENDING_VERIFY. It cannot roll back
+  // from a crash, but the checks of the first boot still run, and a failed one still goes back to the other slot.
+  _validating = imageState == ESP_OTA_IMG_PENDING_VERIFY || (imageState == ESP_OTA_IMG_NEW && updateStep == OtaUpdateStep::Updated);
+
+  // The image state decides whether this boot is validated, so a step that cannot be saved is not a reason to stop
+  const OtaUpdateStep nextStep = updateStep == OtaUpdateStep::Updated ? OtaUpdateStep::Validating : updateStep;
+  if (nextStep != recordedStep && !Config::SetOtaUpdateStep(nextStep)) {
+    OS_LOGE(TAG, "Failed to record the OTA update step, continuing with the image state");
   }
 
   // Start OTA update task.
@@ -885,7 +1042,7 @@ FirmwareBootType OtaUpdateManager::GetFirmwareBootType()
 
 bool OtaUpdateManager::IsValidatingApp()
 {
-  return _otaImageState == ESP_OTA_IMG_PENDING_VERIFY;
+  return _validating;
 }
 
 bool OtaUpdateManager::IsPendingImageForThisBoard()
@@ -904,8 +1061,7 @@ void OtaUpdateManager::InvalidateAndRollback()
 {
   // Set OTA boot type in config.
   if (!Config::SetOtaUpdateStep(OpenShock::OtaUpdateStep::RollingBack)) {
-    OS_PANIC(TAG, "Failed to set OTA firmware boot type in critical section");  // TODO: THIS IS A CRITICAL SECTION, WHAT DO WE DO?
-    return;
+    OS_LOGE(TAG, "Failed to record the rollback, rolling back anyway");
   }
 
   switch (esp_ota_mark_app_invalid_rollback_and_reboot()) {
@@ -935,9 +1091,16 @@ void OtaUpdateManager::ValidateApp()
   }
 
   // Set OTA boot type in config.
+  // The image is valid from here on whatever the settings store says; a restart would only report a rollback
   if (!Config::SetOtaUpdateStep(OpenShock::OtaUpdateStep::Validated)) {
-    OS_PANIC(TAG, "Failed to set OTA firmware boot type in critical section");  // TODO: THIS IS A CRITICAL SECTION, WHAT DO WE DO?
+    OS_LOGE(TAG, "Failed to record that the update was validated");
+  }
+  if (UpdateHistory::Failed() == OpenShock::Constants::FW_VERSION && !UpdateHistory::SetFailed("")) {
+    OS_LOGW(TAG, "Failed to forget that this version was rolled back before");
+  }
+  if (!UpdateHistory::SetTarget("")) {
+    OS_LOGW(TAG, "Failed to clear the recorded update target");
   }
 
-  _otaImageState = ESP_OTA_IMG_VALID;
+  _validating = false;
 }

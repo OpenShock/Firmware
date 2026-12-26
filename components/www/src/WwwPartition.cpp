@@ -5,6 +5,7 @@ const char* const TAG = "WwwPartition";
 #include "Hashing.h"
 #include "Logging.h"
 
+#include <algorithm>
 #include <span>
 
 using namespace OpenShock;
@@ -31,7 +32,7 @@ bool Www::ImageSha256(const esp_partition_t* partition, std::array<uint8_t, 32>&
   return SHA256::compute(whole.data(), whole.size(), digest);
 }
 
-bool Www::Partition::mount(const esp_partition_t* partition)
+bool Www::Partition::mount(const esp_partition_t* partition, std::size_t maxLength)
 {
   unmount();
   if (partition == nullptr) {
@@ -39,15 +40,16 @@ bool Www::Partition::mount(const esp_partition_t* partition)
     return false;
   }
 
-  const void* ptr = nullptr;
-  esp_err_t err   = esp_partition_mmap(partition, 0, partition->size, ESP_PARTITION_MMAP_DATA, &ptr, &m_handle);
+  const std::size_t length = std::min<std::size_t>(partition->size, maxLength);
+  const void* ptr          = nullptr;
+  esp_err_t err            = esp_partition_mmap(partition, 0, length, ESP_PARTITION_MMAP_DATA, &ptr, &m_handle);
   if (err != ESP_OK) {
     OS_LOGE(TAG, "Failed to map %s: %s", partition->label, esp_err_to_name(err));
     m_handle = 0;
     return false;
   }
 
-  auto image = Image::Parse(std::span<const uint8_t>(static_cast<const uint8_t*>(ptr), partition->size));
+  auto image = Image::Parse(std::span<const uint8_t>(static_cast<const uint8_t*>(ptr), length));
   if (!image) {
     OS_LOGE(TAG, "%s holds no valid www image (%s)", partition->label, ParseErrorName(image.error()));
     esp_partition_munmap(m_handle);
