@@ -77,6 +77,9 @@ namespace OpenShock {
   static_assert(offsetof(BoardDescriptor, flags) == 76);
   static_assert(offsetof(BoardDescriptor, gpioBypassMask) == 80);
   static_assert(offsetof(BoardDescriptor, ethPhy) == 88);
+  static_assert(offsetof(BoardDescriptor, ethPhyAddr) == 89);
+  static_assert(offsetof(BoardDescriptor, ethPowerGpio) == 90);
+  static_assert(offsetof(BoardDescriptor, ethMdcGpio) == 91);
   static_assert(offsetof(BoardDescriptor, ethMdioGpio) == 92);
   static_assert(offsetof(BoardDescriptor, reserved) == 93);
   static_assert(offsetof(BoardDescriptor, crc32) == 252);

@@ -42,6 +42,8 @@ FLAG_ESTOP_LATCHING = 1 << 1
 ETH_PHY_NONE = 0
 ETH_PHY_LAN8720 = 1
 MAX_ETH_PHY_ADDR = 31
+# The one supported IDF target with the internal EMAC an Ethernet PHY needs (Chipset.h: CHIP_HAS_EMAC).
+ETH_TARGET = 'esp32'
 
 
 @dataclass(frozen=True)
@@ -199,6 +201,20 @@ def read_board_fragment(fragment: Path) -> BoardSpec:
         missing = [key for key in ('OPENSHOCK_ETH_MDC_GPIO', 'OPENSHOCK_ETH_MDIO_GPIO') if values[key] == NO_PIN]
         if missing:
             raise SystemExit(f'error: {fragment}: {ETH_SELECT_KEY}=y needs {", ".join(missing)}')
+        if read_target(fragment) != ETH_TARGET:
+            raise SystemExit(
+                f'error: {fragment}: {ETH_SELECT_KEY}=y needs the internal EMAC, which only {ETH_TARGET} has'
+            )
+
+    # The firmware checks each pin against the chip at boot (ValidateBoardDescriptor); a shared one is caught here too.
+    users: dict[int, str] = {}
+    for key in PIN_KEYS + ETH_PIN_KEYS:
+        pin = values[key]
+        if pin == NO_PIN:
+            continue
+        if pin in users:
+            raise SystemExit(f'error: {fragment}: {users[pin]} and {key} are both GPIO {pin}')
+        users[pin] = key
 
     name = _check_name(fragment)
     target = read_target(fragment)

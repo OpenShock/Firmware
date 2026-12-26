@@ -1,7 +1,7 @@
 """Tests for the build-variant grouping in scripts/utils/boards.py: which boards one compile can serve."""
 
 import pytest
-from support import write_fragment
+from support import ROOT, write_fragment
 
 from utils import boards
 
@@ -69,6 +69,20 @@ def test_s3_console_split_is_a_variant_split():
     assert variant_of('OpenShock-Core-V2') == variant_of('Wemos-Lolin-S3-Mini')
     assert variant_of('OpenShock-Core-V1') == variant_of('Wemos-Lolin-S3')
     assert variant_of('OpenShock-Core-V2') != variant_of('OpenShock-Core-V1')
+
+
+def test_esp32_boards_share_one_variant():
+    # Ethernet is always compiled in on ESP32 and its PHY is stamped, so it does not need a compile of its own.
+    esp32 = [v for v in boards.group_variants(boards.all_boards()) if v.target == 'esp32']
+    assert len(esp32) == 1
+    assert 'EST-PoE-32' in esp32[0].boards
+
+
+def test_no_board_repeats_a_shared_default():
+    # A repeated line builds the same thing but still changes the variant id, splitting the board off for nothing.
+    shared = set(boards.kconfig_lines(ROOT / 'sdkconfig.defaults'))
+    for board in boards.all_boards():
+        assert not shared & set(boards.variant_kconfig(boards.board_fragment(board))), board
 
 
 def test_variant_fragment_compiles_at_the_variant_flash_size():

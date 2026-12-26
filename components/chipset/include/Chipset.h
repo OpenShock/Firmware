@@ -123,11 +123,12 @@
 #ifdef OPENSHOCK_FW_CHIP_ESP32S2
 #define OPENSHOCK_FW_CHIP_DEFINED
 // GPIO44, GPIO43 is used for UART0 RXD/TXD.
+// GPIO19, GPIO20 is USB D-/D+, the only console on boards without a USB-UART bridge.
 // GPIO29, GPIO26, GPIO32, GPIO31, GPIO30, GPIO28, GPIO27 is used for SPI flash connection. (DO NOT TOUCH)
 // GPIO0, GPIO45, GPIO46 is strapping pins used to control the boot mode and misc. functions.
 #define CHIP_UNSAFE_GPIO(pin)                                                                                                                                                                                                                  \
   ((pin) == GPIO_NUM_44 || (pin) == GPIO_NUM_43 || (pin) == GPIO_NUM_29 || (pin) == GPIO_NUM_26 || (pin) == GPIO_NUM_32 || (pin) == GPIO_NUM_31 || (pin) == GPIO_NUM_30 || (pin) == GPIO_NUM_28 || (pin) == GPIO_NUM_27 || (pin) == GPIO_NUM_0 \
-   || (pin) == GPIO_NUM_45 || (pin) == GPIO_NUM_46)
+   || (pin) == GPIO_NUM_45 || (pin) == GPIO_NUM_46 || (pin) == GPIO_NUM_19 || (pin) == GPIO_NUM_20)
 #endif
 
 // ESP32-S3
@@ -166,10 +167,11 @@
 // GPIO20, GPIO21 is used for UART0 RXD/TXD.
 // GPIO18, GPIO19, GPIO4, GPIO5, GPIO6, GPIO7 is used for USB serial, flashing, and debugging.
 // GPIO12, GPIO13, GPIO14, GPIO15, GPIO16, GPIO17 is used for SPI flash connection. (DO NOT TOUCH)
+// GPIO11 is VDD_SPI, which can supply the flash; a board that powers its flash externally can bypass it.
 // GPIO2, GPIO8, GPIO9 is strapping pins used to control the boot mode and misc. functions.
 #define CHIP_UNSAFE_GPIO(pin)                                                                                                                                                                                                               \
   ((pin) == GPIO_NUM_20 || (pin) == GPIO_NUM_21 || (pin) == GPIO_NUM_18 || (pin) == GPIO_NUM_19 || (pin) == GPIO_NUM_4 || (pin) == GPIO_NUM_5 || (pin) == GPIO_NUM_6 || (pin) == GPIO_NUM_7 || (pin) == GPIO_NUM_12 || (pin) == GPIO_NUM_13 \
-   || (pin) == GPIO_NUM_14 || (pin) == GPIO_NUM_15 || (pin) == GPIO_NUM_16 || (pin) == GPIO_NUM_17 || (pin) == GPIO_NUM_2 || (pin) == GPIO_NUM_8 || (pin) == GPIO_NUM_9)
+   || (pin) == GPIO_NUM_14 || (pin) == GPIO_NUM_15 || (pin) == GPIO_NUM_16 || (pin) == GPIO_NUM_17 || (pin) == GPIO_NUM_2 || (pin) == GPIO_NUM_8 || (pin) == GPIO_NUM_9 || (pin) == GPIO_NUM_11)
 #endif
 
 // ESP32-C6
@@ -193,16 +195,21 @@
 // OPENSHOCK_GPIO_BYPASS line of boards/<board>.defaults), so one build serves every
 // board on the chip. The pins are still unsafe; the board just wires them up anyway.
 
-/// Pins the internal EMAC's RMII interface is fixed to in silicon. Only taken on boards with an Ethernet PHY
-/// (BoardDescriptor::ethPhy); see IsEthernetGPIO.
+/// Pins the internal EMAC's RMII interface uses: the data pins are fixed in silicon, the clock pin by EthernetManager.
+/// Only taken on boards with an Ethernet PHY (BoardDescriptor::ethPhy); see IsEthernetGPIO.
 #pragma region Ethernet Reserved Pins
 
 #ifdef OPENSHOCK_FW_CHIP_ESP32
 // GPIO19 TXD0, GPIO21 TX_EN, GPIO22 TXD1, GPIO25 RXD0, GPIO26 RXD1, GPIO27 CRS_DV.
-// The RMII clock (GPIO0 in, or GPIO16/GPIO17 out) is already in CHIP_UNSAFE_GPIO.
-#define CHIP_EMAC_RMII_GPIO(pin) ((pin) == GPIO_NUM_19 || (pin) == GPIO_NUM_21 || (pin) == GPIO_NUM_22 || (pin) == GPIO_NUM_25 || (pin) == GPIO_NUM_26 || (pin) == GPIO_NUM_27)
+// GPIO17 RMII clock out (kRmiiClockOutGpio in EthernetManager.cpp; keep the two in step).
+#define CHIP_HAS_EMAC            (true)
+#define CHIP_EMAC_RMII_GPIO(pin) ((pin) == GPIO_NUM_19 || (pin) == GPIO_NUM_21 || (pin) == GPIO_NUM_22 || (pin) == GPIO_NUM_25 || (pin) == GPIO_NUM_26 || (pin) == GPIO_NUM_27 || (pin) == GPIO_NUM_17)
+// The SPI flash bus. No board may wire anything else to it.
+#define CHIP_ETH_FLASH_GPIO(pin) ((pin) >= GPIO_NUM_6 && (pin) <= GPIO_NUM_11)
 #else
+#define CHIP_HAS_EMAC            (false)
 #define CHIP_EMAC_RMII_GPIO(pin) (false)
+#define CHIP_ETH_FLASH_GPIO(pin) (false)
 #endif
 
 #pragma endregion
@@ -214,8 +221,8 @@ namespace OpenShock {
     return CHIP_UNSAFE_GPIO(pin);
   }
 
-  /// @brief Whether the board's Ethernet PHY uses this pin: the EMAC's RMII pins plus the board's MDC, MDIO and PHY
-  ///        power pins. Not bypassable: when wired to a PHY, nothing else may use them.
+  /// @brief Whether the board's Ethernet PHY uses this pin: the EMAC's RMII pins (clock included) plus the
+  ///        board's MDC, MDIO and PHY power pins. Not bypassable: when wired to a PHY, nothing else may use them.
   inline bool IsEthernetGPIO(int8_t pin)
   {
     const BoardDescriptor& board = Board::Get();
@@ -224,6 +231,14 @@ namespace OpenShock {
     }
 
     return CHIP_EMAC_RMII_GPIO(pin) || pin == board.ethMdcGpio || pin == board.ethMdioGpio || pin == board.ethPowerGpio;
+  }
+
+  /// @brief Whether a PHY's MDC, MDIO or power pin can be wired here: a pin that can drive an output and that neither
+  ///        the RMII interface nor the SPI flash uses. Strapping pins are allowed, unlike in IsValidGPIOPin(): the PHY
+  ///        wiring is fixed on the board, not something the user picks.
+  constexpr bool IsValidEthernetPhyPin(int8_t pin)
+  {
+    return CHIP_HAS_EMAC && GPIO_IS_VALID_OUTPUT_GPIO(pin) && !CHIP_EMAC_RMII_GPIO(pin) && !CHIP_ETH_FLASH_GPIO(pin);
   }
 
   // Not constexpr: the board's bypass list comes from the descriptor stamped into the image.
@@ -311,7 +326,9 @@ namespace OpenShock {
   }
 
   /// @brief Checks the running board descriptor against this chip: the chip label matches the build, and every pin
-  /// the board declares is either -1 or usable on this chip (given the board's bypasses). Logs each problem.
+  /// the board declares is either -1 or usable on this chip (given the board's bypasses) and used only once. A board
+  /// with an Ethernet PHY must also have a supported type and address, MDC and MDIO pins, and a chip with an EMAC.
+  /// Logs each problem.
   ///
   /// Replaces the compile-time static_asserts of the per-board builds. A bad pin is not fatal: every consumer
   /// validates its pin again and falls back to "no pin", so the hub still boots into the captive portal.

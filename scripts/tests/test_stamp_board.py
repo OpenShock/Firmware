@@ -113,6 +113,28 @@ def test_fragment_rejects_bad_ethernet_settings(tmp_path, body, pattern):
         boards.read_board_fragment(write_fragment(tmp_path, 'Bad', f'CONFIG_IDF_TARGET="esp32"\n{body}'))
 
 
+def test_fragment_rejects_ethernet_on_a_chip_without_an_emac(tmp_path):
+    body = ETH_FRAGMENT.replace('"esp32"', '"esp32s3"')
+    with pytest.raises(SystemExit, match='needs the internal EMAC'):
+        boards.read_board_fragment(write_fragment(tmp_path, 'Bad', body))
+
+
+@pytest.mark.parametrize(
+    ('body', 'pattern'),
+    [
+        (ETH_FRAGMENT.replace('MDIO_GPIO=18', 'MDIO_GPIO=23'), 'MDC_GPIO and OPENSHOCK_ETH_MDIO_GPIO are both GPIO 23'),
+        (ETH_FRAGMENT + 'OPENSHOCK_RF_TX_GPIO=12\n', 'RF_TX_GPIO and OPENSHOCK_ETH_PHY_POWER_GPIO are both GPIO 12'),
+        (
+            'CONFIG_IDF_TARGET="esp32"\nOPENSHOCK_RF_TX_GPIO=4\nOPENSHOCK_ESTOP_PIN=4\n',
+            'RF_TX_GPIO and OPENSHOCK_ESTOP_PIN are both GPIO 4',
+        ),
+    ],
+)
+def test_fragment_rejects_a_pin_used_twice(tmp_path, body, pattern):
+    with pytest.raises(SystemExit, match=pattern):
+        boards.read_board_fragment(write_fragment(tmp_path, 'Bad', body))
+
+
 def test_fragment_rejects_an_unknown_target(tmp_path):
     with pytest.raises(SystemExit, match="unknown IDF target 'esp32p4'"):
         boards.read_board_fragment(write_fragment(tmp_path, 'P4', 'CONFIG_IDF_TARGET="esp32p4"\n'))
