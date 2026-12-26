@@ -35,8 +35,8 @@ static void handleDebugInfoCommand(std::string_view arg, bool isAutomated)
     SERPR_RESPONSE("WiFiInfo|BSSID|" BSSID_FMT, BSSID_ARG(network.bssid));
 
     char ipAddressBuffer[64];
-    OpenShock::WiFiManager::GetIPAddress(ipAddressBuffer);
-    SERPR_RESPONSE("WiFiInfo|IPv4|%s", ipAddressBuffer);
+    const bool hasAddress = OpenShock::WiFiManager::GetIPAddress(ipAddressBuffer);
+    SERPR_RESPONSE("WiFiInfo|IPv4|%s", hasAddress ? ipAddressBuffer : "unknown");
   }
 }
 
