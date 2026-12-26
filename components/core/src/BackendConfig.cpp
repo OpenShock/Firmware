@@ -52,11 +52,7 @@ bool BackendConfig::FromJSON(JSON::JsonView json)
     return *done;
   }
 
-  domain = json["domain"].tryGetStr().value_or(CONFIG_OPENSHOCK_API_DOMAIN);
-
-  authToken = json["authToken"].tryGetStr().value_or(std::string());
-
-  return true;
+  return Parse::JsonString(domain, json, "domain", CONFIG_OPENSHOCK_API_DOMAIN, TAG) && Parse::JsonString(authToken, json, "authToken", "", TAG);
 }
 
 void BackendConfig::ToJSON(json_gen_str_t* gen, const char* name, bool withSensitiveData) const
@@ -85,7 +81,12 @@ bool BackendConfig::SaveNvs(const char* partition, const BackendConfig* previous
   if (!handle) {
     return false;
   }
-  return Nvs::Saver(*handle, *this, previous).Set(kKeyDomain, &BackendConfig::domain).Set(kKeyToken, &BackendConfig::authToken).Commit();
+  // Keys land one by one, and a token must never be on flash next to a domain it was not issued by (the hub would send
+  // it there after a power cut): with a new domain the old token goes first, and the new one comes last
+  if (previous == nullptr || previous->domain != domain) {
+    return handle->Erase(kKeyToken) && handle->Commit() && handle->SetStr(kKeyDomain, domain) && handle->SetStr(kKeyToken, authToken) && handle->Commit();
+  }
+  return Nvs::Saver(*handle, *this, previous).Set(kKeyToken, &BackendConfig::authToken).Commit();
 }
 
 BackendConfig OpenShock::Config::GetBackendConfig()

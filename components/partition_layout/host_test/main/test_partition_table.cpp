@@ -5,6 +5,10 @@
 #include "partition_layout/PartitionTable.h"
 
 #include <cstring>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
 #include <vector>
 
 using namespace OpenShock;
@@ -216,6 +220,61 @@ TEST_CASE("Retype changes one entry's type, subtype and label and re-seals the M
   TEST_ASSERT_EQUAL_UINT8(PT::kSubtypeDataNvs, cfg->subtype);
   TEST_ASSERT_EQUAL_HEX32(0x350000, cfg->offset);
   TEST_ASSERT_EQUAL_HEX32(0x3000, cfg->size);
+}
+
+namespace {
+  // The table gen_esp32part.py builds from one of the repository's CSVs, which give every offset
+  PT::Bytes BuildCsv(const std::string& name)
+  {
+    static const std::map<std::string, uint8_t> kTypes = {
+      { "app",  PT::kTypeApp},
+      {"data", PT::kTypeData}
+    };
+    static const std::map<std::string, uint8_t> kSubtypes = {
+      {   "nvs",    PT::kSubtypeDataNvs},
+      {   "ota",                   0x00},
+      { "ota_0",                   0x10},
+      { "ota_1",                   0x11},
+      {"spiffs", PT::kSubtypeDataSpiffs},
+      {"coredump",                 0x03}
+    };
+    std::ifstream file(std::string(PARTITIONS_DIR "/") + name);
+    TEST_ASSERT_TRUE_MESSAGE(file.good(), name.c_str());
+
+    std::vector<std::vector<std::string>> lines;
+    for (std::string line; std::getline(file, line);) {
+      if (line.empty() || line[0] == '#' || line[0] == '\r') continue;
+      auto& fields = lines.emplace_back();
+      std::stringstream stream(line);
+      for (std::string field; std::getline(stream, field, ',');) {
+        std::erase_if(field, [](char c) { return c == ' ' || c == '\r'; });
+        fields.push_back(field);
+      }
+    }
+    auto number = [](const std::map<std::string, uint8_t>& names, const std::string& field) {
+      auto it = names.find(field);
+      return it != names.end() ? it->second : static_cast<uint8_t>(std::stoul(field, nullptr, 0));
+    };
+    std::vector<Row> rows;
+    for (const auto& f : lines) {
+      rows.push_back({f[0].c_str(), number(kTypes, f[1]), number(kSubtypes, f[2]), static_cast<uint32_t>(std::stoul(f[3], nullptr, 0)), static_cast<uint32_t>(std::stoul(f[4], nullptr, 0))});
+    }
+    return Build(rows);
+  }
+}  // namespace
+
+TEST_CASE("The two retypes turn the 1.x table into the one 2.x is built with", "[partition_table][retype]")
+{
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(BuildCsv("legacy/ota_4mb_v1.csv").data(), Build(kV1).data(), PT::kMaxLen);
+
+  // In either order
+  for (bool cfgFirst : {true, false}) {
+    PT::Bytes bytes = BuildCsv("legacy/ota_4mb_v1.csv");
+    for (bool cfg : {cfgFirst, !cfgFirst}) {
+      TEST_ASSERT_TRUE((cfg ? PT::Retype(bytes, "config", PT::kTypeData, PT::kSubtypeDataNvs, "cfg") : PT::Retype(bytes, "static0", 0x40, 0x00, "www")).has_value());
+    }
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(BuildCsv("ota_4mb.csv").data(), bytes.data(), PT::kMaxLen);
+  }
 }
 
 TEST_CASE("Retype refuses what it cannot do and leaves the table alone", "[partition_table][retype]")

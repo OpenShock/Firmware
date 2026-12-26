@@ -8,6 +8,11 @@ static void handleJsonConfigCommand(std::string_view arg, bool isAutomated)
     // Get raw config
     std::string json = OpenShock::Config::GetAsJSON(true);
 
+    if (json.empty()) {
+      SERPR_ERROR("The config holds text that cannot be written as JSON");
+      return;
+    }
+
     SERPR_RESPONSE("JsonConfig|%s", json.c_str());
     return;
   }

@@ -29,11 +29,15 @@ namespace OpenShock::Config::Nvs {
     Error,
   };
 
-  /// @brief Brings up `label` as an NVS partition. A partition with no free page is damaged or resized and is erased
-  ///        and reformatted. One written in a newer NVS format is only erased when `eraseNewer`: the shared `nvs`
-  ///        regenerates everything in it, but `cfg` in a newer format is a rollback, and the firmware rolled forward
-  ///        to must still find it. False when the partition cannot be used.
-  [[nodiscard]] bool InitPartition(const char* label, bool eraseNewer);
+  /// @brief Brings up `label` as an NVS partition; nothing happens when it already is up. One this firmware cannot
+  ///        open (no free page, or written in a newer NVS format) still holds its data, so it is left alone unless
+  ///        `eraseUnusable`: only for a partition known to hold nothing but what regenerates. False when the partition
+  ///        cannot be used.
+  [[nodiscard]] bool InitPartition(const char* label, bool eraseUnusable);
+
+  /// @brief Erases the whole partition on flash and brings it up empty. Unlike EraseNamespace this leaves no trace:
+  ///        NVS only marks a deleted entry, and its value (a password) stays on flash until its page is compacted.
+  [[nodiscard]] bool WipePartition(const char* label);
 
   class Handle {
   public:

@@ -21,14 +21,22 @@ namespace OpenShock {
       static std::map<std::string, std::vector<uint8_t>> s_files;
       return s_files;
     }
-    static inline bool mountable = true;  // false: the partition holds no mountable image
-    static inline int writeCount = 0;     // writes through the stub: the legacy import must never make one
+    static inline int mountFailures = 0;  // this many mounts fail (-1: all), as on an I/O error or a corrupt image
+    static inline int readFailures  = 0;  // and this many whole-file reads
+    static inline int writeCount    = 0;  // writes through the stub: the legacy import must never make one
 
     static void reset()
     {
       files().clear();
-      mountable  = true;
-      writeCount = 0;
+      mountFailures = 0;
+      readFailures  = 0;
+      writeCount    = 0;
+    }
+    static bool fails(int& failures)
+    {
+      if (failures > 0) --failures;
+      else if (failures == 0) return false;
+      return true;
     }
   };
 
@@ -43,7 +51,7 @@ namespace OpenShock {
     {
       (void)writable;
       (void)formatOnFail;
-      m_mounted = partition != nullptr && HostLfs::mountable;
+      m_mounted = partition != nullptr && !HostLfs::fails(HostLfs::mountFailures);
       return m_mounted;
     }
     void unmount() { m_mounted = false; }
@@ -55,16 +63,21 @@ namespace OpenShock {
       std::vector<uint8_t> data;
       return readAll(path, data) && sink(data);
     }
-    bool readAll(const char* path, std::vector<uint8_t>& out)
+    enum class ReadResult : uint8_t {
+      Ok,
+      NotFound,
+      Error,
+    };
+    ReadResult readFile(const char* path, std::vector<uint8_t>& out)
     {
+      out.clear();
+      if (!m_mounted || HostLfs::fails(HostLfs::readFailures)) return ReadResult::Error;
       auto it = HostLfs::files().find(path);
-      if (!m_mounted || it == HostLfs::files().end()) {
-        out.clear();
-        return false;
-      }
+      if (it == HostLfs::files().end()) return ReadResult::NotFound;
       out = it->second;
-      return true;
+      return ReadResult::Ok;
     }
+    bool readAll(const char* path, std::vector<uint8_t>& out) { return readFile(path, out) == ReadResult::Ok; }
     bool writeAll(const char* path, std::span<const uint8_t> data)
     {
       ++HostLfs::writeCount;

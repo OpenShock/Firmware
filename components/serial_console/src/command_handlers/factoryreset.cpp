@@ -11,7 +11,10 @@ static void handleFactoryResetCommand(std::string_view arg, bool isAutomated)
   (void)arg;
 
   OS_SERIAL_PRINTLN("Resetting to factory defaults...");
-  OpenShock::Config::FactoryReset();
+  if (!OpenShock::Config::FactoryReset()) {
+    SERPR_ERROR("The factory reset failed; settings may still be on flash. Try again, or erase the flash over USB");
+    return;
+  }
   OS_SERIAL_PRINTLN("Restarting...");
   OpenShock::Serial::Flush();
   esp_restart();

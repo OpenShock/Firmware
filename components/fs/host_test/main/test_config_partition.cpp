@@ -1,13 +1,13 @@
 // The 1.x config partition is 3 x 4 KiB (partitions/legacy/ota_4mb_v1.csv). littlefs keeps its root metadata pair in two of those
-// blocks, and ConfigFs::writeAll writes "<path>.tmp" and renames it over the old file. A file too large to be
+// blocks, and the 1.x firmware's saves write "<path>.tmp" and renames it over the old file. A file too large to be
 // inlined in the metadata needs its own data block while the old copy still occupies the only free one, so the
 // review suspected that larger configs can't be rewritten at all (REVIEW_ACTIONS.md, X01).
 //
 // These tests run the real littlefs core with LfsPartition's exact mount parameters over a RAM block device and
-// replay ConfigFs's write sequence, so they answer that directly. The "large config" cases describe the behaviour
+// replay that write sequence, so they answer that directly. The "large config" cases describe the behaviour
 // the firmware needs. X01 is real: anything over the 512-byte inline limit saves once and then fails with
-// LFS_ERR_NOSPC, so those cases are ignored as KNOWN until the config storage is fixed. Remove the
-// TEST_IGNORE_MESSAGE lines to check a fix.
+// LFS_ERR_NOSPC, which is why this firmware keeps its config in NVS and only ever reads the 1.x file. Those cases are
+// ignored as KNOWN and document the limit.
 #include "unity.h"
 
 #include "lfs.h"

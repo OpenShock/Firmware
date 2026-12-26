@@ -4,16 +4,18 @@
 #include "config/Wire.h"
 #include "TinyVec.h"
 
-#include <vector>
+#include <algorithm>
+#include <string>
 
 static void handleRawConfigCommand(std::string_view arg, bool isAutomated)
 {
   if (arg.empty()) {
     TinyVec<uint8_t> buffer;
 
-    // Get raw config
-    if (!OpenShock::Config::GetRaw(buffer)) {
-      SERPR_ERROR("Failed to get raw config");
+    // Get raw config, unless it could not be set again: it has to fit on one input line
+    constexpr std::size_t kMaxSize = OpenShock::Config::MaxRawSizeForLine(CONFIG_OPENSHOCK_SERIAL_LINE_MAX_SIZE, "rawconfig "sv.size());
+    if (!OpenShock::Config::GetRaw(buffer, kMaxSize)) {
+      SERPR_ERROR("The config is too large for rawconfig (max %u bytes)", static_cast<unsigned>(std::min(kMaxSize, OpenShock::Config::kMaxHubConfigSize)));
       return;
     }
 

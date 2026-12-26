@@ -77,9 +77,7 @@ bool WiFiConfig::FromJSON(JSON::JsonView json)
     return false;
   }
 
-  Parse::JsonArray(credentialsList, credentialsListJson);
-
-  return true;
+  return Parse::JsonArray(credentialsList, credentialsListJson);
 }
 
 void WiFiConfig::ToJSON(json_gen_str_t* gen, const char* name, bool withSensitiveData) const

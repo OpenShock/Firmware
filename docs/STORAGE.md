@@ -39,7 +39,8 @@ always kept free for compaction) it holds the whole config with some 32 long WiF
 | `otaUpdate` | core (`OtaUpdateConfig.h`) | `ota` |
 | `estop` | device_control (`estop/EStopConfig.h`) | `estop` |
 
-The store's own namespace is `root`, with `schema` (u8, 1) marking a filled store. Namespace and key names are at
+The store's own namespace is `root`, with `schema` (u8, 1) marking a filled store and `legacy` (blob) recording what it
+was filled from: nothing, the 1.x file with a given size and hash, or a factory reset that gave that file up. Namespace and key names are at
 most 15 characters and are permanent once hubs hold them: renaming one is a migration, not an edit. A missing key
 reads as its default and an unknown key is ignored, so adding or removing a field never changes the schema.
 
@@ -55,20 +56,33 @@ flash. A save goes through `Nvs::Saver`, which writes only the members that diff
 Where the store is:
 
 - `cfg` once the table has it. On the first boot after the table rewrite `cfg` still holds the 1.x littlefs; it is
-  erased before NVS opens it.
+  erased before NVS opens it, but only once the shared `nvs` is known to hold the config. When it does not, the file is
+  imported from `cfg` first.
 - On the 1.x table, which has no `cfg`, the same namespaces in the shared `nvs` partition. The first boot that finds
   `cfg` copies them over key by key, compares the copy, and deletes the shared one.
 - An empty store is filled once: from the 1.x littlefs config file (`/config` on the 1.x `config` partition, read
-  only, so a rollback to 1.x still finds it until the config partition migration below has run) when the partition
-  mounts and the file reads as a valid config, else from every section's defaults (a 1.x file that is missing,
-  unreadable or invalid is logged and the defaults are written). The store is marked filled only once every section
-  reads back from flash as written; a fill that failed part-way is redone on the next boot.
-- Without any usable NVS, the hub runs on defaults in RAM and logs it.
+  only, so a rollback to 1.x still finds it until the config partition migration below has run) when there is one,
+  else from every section's defaults. A WiFi network in that file which cannot be stored (its SSID or password is not
+  UTF-8, or too long) is dropped with a log line and the rest imported. The store is marked filled only once every
+  section reads back from flash as written; a fill that failed part-way is redone on the next boot.
+- While the 1.x `config` partition is there, every boot compares its file with the one in the `legacy` record. A
+  different one means the hub was rolled back to 1.x and its settings changed there: it is imported again, over the
+  store. A filled store with no record (from a build before it) is treated the same.
+- Nothing is erased, reformatted or marked on a guess. When a partition does not read, the 1.x file does not mount,
+  read or parse, or an import fails, the hub runs on defaults in RAM, refuses every save, and tries again on the next
+  boot. If that is the first boot of an update, it rolls back to the previous firmware. A factory reset gives up what
+  could not be read and starts over.
 
-The shared `nvs` belongs to ESP-IDF (PHY calibration cache) and may be erased at any time; nothing of OpenShock's is
-kept there once the copy into `cfg` has been made and verified. A copy that fails to write or to read back is undone
-and the config stays in the shared `nvs`, to be copied again on the next boot. Until then an erased shared `nvs` is an
-empty store: the hub imports the 1.x file again and loses what changed since the update. The WiFi driver's own NVS store is compiled out (`CONFIG_ESP_WIFI_NVS_ENABLED=n`).
+The shared `nvs` belongs to ESP-IDF (PHY calibration cache). It is only reformatted once `cfg` has loaded; until then
+it may hold the only copy of the config, and one that does not open is left alone. After the copy into `cfg` has been
+made and verified the whole partition is erased (a deleted NVS entry keeps its value on flash), and a wipe cut short is
+redone on the next boot (`purge` in `cfg`'s `migration` namespace). A copy that fails to write or to read back is undone
+and the config stays in the shared `nvs`, to be copied again on the next boot.
+
+`Config::IsMigrationComplete()` says whether the config is where firmware 2.0 looks for it: `cfg` is the store, its
+marker reads back, and every section is known to be on flash as the hub runs it. An update to 2.0 must wait for it.
+
+The WiFi driver's own NVS store is compiled out (`CONFIG_ESP_WIFI_NVS_ENABLED=n`).
 `sysinfo` on the serial console prints where the config is.
 
 ## The config partition migration
@@ -76,13 +90,16 @@ empty store: the hub imports the 1.x file again and loses what changed since the
 `Config::MigrateToCfgPartition()` (`config/Migration.h`) moves a 1.x hub onto `cfg`. The storage migration task (below)
 runs it first, right after setup.
 
-1. It refuses unless the live table has the 1.x littlefs `config` partition and no `cfg`, and the config is in the
-   shared `nvs` (where a 1.x hub keeps it after its first boot on this firmware, imported from the 1.x file).
+1. It refuses unless the live table has the 1.x littlefs `config` partition and no `cfg`, and the shared `nvs` is known
+   to hold everything in that partition: its marker and `legacy` record read back, this boot found the 1.x file to be
+   the recorded one (or none), and every section loaded and saved.
 2. It retypes `config` as `cfg` (data/nvs) in a copy of the live table and re-seals the MD5
    (`components/partition_layout`). Every offset and size stays, so the bootloader that boots the 1.x table boots it.
 3. Config writes are held, the WiFi driver's stale `nvs.net80211` store is dropped, NVS is closed, and the table sector
    is erased and written through the OTA path and read back. A write that will not stick puts the old table back; the
-   hub never restarts without a table that parses.
+   hub never restarts without a table that parses. It then opens NVS again and keeps running. Attempts are counted in
+   the shared `nvs` before the write: each failed one adds nine minutes of uptime to the wait for the next, and after
+   five the migration gives up until a factory reset, since every attempt risks the window under Recovery.
 4. The hub restarts; `Store` erases the littlefs left in `cfg` (the 1.x config file with it: from here a downgrade to
    1.x starts from defaults) and moves the config in.
 

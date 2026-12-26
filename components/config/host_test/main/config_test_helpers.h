@@ -95,7 +95,8 @@ namespace ConfigTest {
   // Decodes a HubConfig the way the store imports one (HubConfig -> jsonconfig document -> each section's FromJSON).
   bool Deserialize(const uint8_t* data, std::size_t size, Full& out);
 
-  // Erases the `cfg` and shared `nvs` partitions and the fake 1.x file: a hub with nothing stored.
+  // Erases the `cfg` and shared `nvs` partitions and the fake 1.x file, and disarms every fault: a hub with nothing
+  // stored.
   void WipeStore();
 
   // WipeStore + Config::Init: a hub booting on the defaults, which Init writes to the store.

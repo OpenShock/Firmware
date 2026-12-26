@@ -17,8 +17,8 @@ namespace OpenShock {
   }
 
   // Mounts a littlefs filesystem directly over a raw esp_partition using the vendored
-  // littlefs core, no VFS registration. This is the shared kernel behind ConfigFs
-  // (read/write) and the captive portal's StaticFileServer (read-only).
+  // littlefs core, no VFS registration. Behind the 1.x config import and the captive
+  // portal's StaticFileServer (both read-only).
   //
   // Not thread-safe: callers that share a partition across tasks must serialize access
   // themselves.
@@ -49,8 +49,19 @@ namespace OpenShock {
     // or if `sink` returns false (which aborts the stream).
     bool readStream(const char* path, Util::FunctionRef<bool(std::span<const uint8_t>)> sink);
 
-    // Read a whole file into `out`. Returns false (and clears `out`) on any error.
-    bool readAll(const char* path, std::vector<uint8_t>& out);
+    // Why a whole-file read came back without the file. Only littlefs itself saying that there is no such file is
+    // NotFound: an I/O error, a failed allocation or a corrupt directory is Error, and says nothing about the file.
+    enum class ReadResult : uint8_t {
+      Ok,
+      NotFound,
+      Error,
+    };
+
+    // Read a whole file into `out`; `out` is cleared unless the result is Ok.
+    [[nodiscard]] ReadResult readFile(const char* path, std::vector<uint8_t>& out);
+
+    // readFile() for callers that do not care why it failed.
+    bool readAll(const char* path, std::vector<uint8_t>& out) { return readFile(path, out) == ReadResult::Ok; }
 
     // Atomically replace `path` with `data` (write to a temp file, then rename).
     // Writable mounts only.

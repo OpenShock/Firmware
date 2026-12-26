@@ -6,6 +6,8 @@
 
 #include "json/Json.h"
 
+#include <string>
+
 using namespace OpenShock;
 
 // Constant-initialized, so it is valid before any section's constructor runs, whatever the static init order.
@@ -53,5 +55,8 @@ bool Config::Internal::SameJson(Util::FunctionRef<void(json_gen_str_t*)> renderA
   json_gen_start_object(b.gen());
   renderB(b.gen());
   json_gen_end_object(b.gen());
-  return a.finish() == b.finish();
+  // A document that failed to render (a string that is not valid UTF-8) comes back empty: that compares to nothing
+  const std::string left  = a.finish();
+  const std::string right = b.finish();
+  return !a.failed() && !b.failed() && left == right;
 }

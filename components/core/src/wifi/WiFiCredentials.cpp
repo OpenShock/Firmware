@@ -71,9 +71,9 @@ bool WiFiCredentials::FromJSON(JSON::JsonView json)
 
   id = json["id"].tryGetU8().value_or(0);
 
-  ssid = json["ssid"].tryGetStr().value_or(std::string());
-
-  password = json["password"].tryGetStr().value_or(std::string());
+  if (!Parse::JsonString(ssid, json, "ssid", "", TAG) || !Parse::JsonString(password, json, "password", "", TAG)) {
+    return false;
+  }
 
   uint8_t authModeVal = json["authMode"].tryGetU8().value_or(std::to_underlying(FbsAuthMode::UNKNOWN));
   authMode            = FromFbsAuthMode(static_cast<FbsAuthMode>(authModeVal));
