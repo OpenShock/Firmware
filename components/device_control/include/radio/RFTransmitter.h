@@ -12,7 +12,14 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <vector>
+
+namespace OpenShock::Rmt {
+  class Sequence;
+}  // namespace OpenShock::Rmt
 
 namespace OpenShock {
   class RFTransmitter {
@@ -25,7 +32,9 @@ namespace OpenShock {
 
     inline gpio_num_t GetTxPin() const { return m_txPin; }
 
-    inline bool ok() const { return m_txPin != GPIO_NUM_NC && m_queueHandle != nullptr && m_task.running(); }
+    /// @brief Whether commands can go out. Turns false if the RMT channel can't be enabled again after an aborted frame;
+    ///        the transmitter keeps retrying it with every new command.
+    inline bool ok() const { return m_txPin != GPIO_NUM_NC && m_queueHandle != nullptr && m_task.running() && m_channelEnabled.load(); }
 
     bool SendCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs, bool overwriteExisting = true);
     void ClearPendingCommands();
@@ -33,6 +42,9 @@ namespace OpenShock {
   private:
     void destroy();
     void TransmitTask();
+    bool enableChannel();
+    bool transmitSymbols(const rmt_symbol_word_t* symbols, std::size_t count, uint32_t& failures);
+    void writeNextFrame(std::vector<Rmt::Sequence>& sequences, std::size_t& cursor, uint32_t& failures);
 
     struct Command;
 
@@ -47,6 +59,7 @@ namespace OpenShock {
     uint32_t m_nextSeq;
     rmt_channel_handle_t m_rmtChannel;
     rmt_encoder_handle_t m_rmtEncoder;
+    std::atomic<bool> m_channelEnabled;  // Written by the transmit task, read by ok()
     ManagedTask m_task;
   };
 }  // namespace OpenShock

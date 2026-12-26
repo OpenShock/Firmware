@@ -16,13 +16,28 @@ idf_component_register(
                "test_tinyvec.cpp"
                "test_fnproxy.cpp"
                "test_functionref.cpp"
+               "test_ratelimiter.cpp"
+               "test_backoff.cpp"
+               "test_retiredlist.cpp"
+               "test_managedtask.cpp"
+               "test_hostnameutils.cpp"
+               "test_chipset.cpp"             # pin rules on the test board's chip
+               "test_chipset_s2.cpp"          # compile-time checks of the pin tables of other chips
+               "test_chipset_c3.cpp"
+               "fakes.cpp"                    # clock, mutexes and tasks behind the mocks
                "../../src/StringHelpers.cpp"  # StringSplit/StringIContains/FormatToString (out-of-line)
                "../../src/Convert.cpp"
                "../../src/SemVer.cpp"
+               "../../src/RateLimiter.cpp"
+               "../../src/SimpleMutex.cpp"
   INCLUDE_DIRS "."
                "../../include"  # common's headers (enums/*, Convert.h, SemVer.h, util/*.h)
+               "../../../chipset/include"   # Chipset.h (chipset has no suite of its own)
+               "../../../temporal/include"  # Temporal.h (esp_timer_get_time)
   REQUIRES     unity
                host_support     # Logging.h, openshock_board.h (test/host_support)
+               freertos         # tools/mocks/freertos
+               esp_timer        # tools/mocks/esp_timer
                esp_hal_gpio     # Convert.h -> hal/gpio_types.h (moved out of `hal` in IDF 6.0)
   WHOLE_ARCHIVE  # keep the auto-registered TEST_CASEs from being stripped
 )

@@ -2,6 +2,7 @@
 
 #include "RateLimiter.h"
 
+#include "Logging.h"
 #include "Temporal.h"
 
 #include <algorithm>
@@ -21,8 +22,13 @@ OpenShock::RateLimiter::~RateLimiter()
 {
 }
 
-void OpenShock::RateLimiter::addLimit(uint32_t durationMs, uint16_t count)
+bool OpenShock::RateLimiter::addLimit(uint32_t durationMs, uint16_t count)
 {
+  if (count == 0) {
+    OS_LOGE(TAG, "Ignoring a rate limit of zero requests per %lu ms", static_cast<unsigned long>(durationMs));
+    return false;
+  }
+
   OpenShock::ScopedLock lock__(&m_mutex);
 
   // Insert sorted
@@ -30,6 +36,8 @@ void OpenShock::RateLimiter::addLimit(uint32_t durationMs, uint16_t count)
 
   m_nextSlot    = 0;
   m_nextCleanup = 0;
+
+  return true;
 }
 
 void OpenShock::RateLimiter::clearLimits()

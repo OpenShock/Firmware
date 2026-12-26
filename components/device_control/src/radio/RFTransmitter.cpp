@@ -27,7 +27,7 @@ const uint32_t kMaxFailureBackoffMs    = 100;
 const uint8_t kFlagOverwrite           = 1 << 0;
 const uint8_t kFlagDeleteTask          = 1 << 1;
 const uint8_t kFlagStop                = 1 << 2;
-// A Stop waits longer for a slot than other commands: the queue only stays full while the task is mid-round
+// A Stop waits longer for a slot than other commands: the queue only stays full while the task is mid-frame
 const TickType_t kStopQueueWait = pdMS_TO_TICKS(100);
 
 using namespace OpenShock;
@@ -42,6 +42,13 @@ struct RFTransmitter::Command {
   uint8_t flags;
 };
 
+// Some PET998DR receivers treat a zero-level motor command as full output, and a zero-level Vibrate is what stops and
+// terminates every other model. For this one nothing zero-level may go out: a command ends by not being sent any more.
+static bool isSilentStopModel(ShockerModelType model)
+{
+  return model == ShockerModelType::Petrainer998DR;
+}
+
 static uint32_t shockerKey(ShockerModelType model, uint16_t shockerId)
 {
   return (static_cast<uint32_t>(model) << 16) | shockerId;
@@ -53,6 +60,7 @@ RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
   , m_nextSeq(0)
   , m_rmtChannel(nullptr)
   , m_rmtEncoder(nullptr)
+  , m_channelEnabled(false)
   , m_task(TAG, "RFTransmitter task")
 {
   OS_LOGD(TAG, "[pin-%hhi] Creating RFTransmitter", m_txPin);
@@ -80,9 +88,7 @@ RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
     return;
   }
 
-  err = rmt_enable(m_rmtChannel);
-  if (err != ESP_OK) {
-    OS_LOGE(TAG, "[pin-%hhi] Failed to enable RMT channel: %s", m_txPin, esp_err_to_name(err));
+  if (!enableChannel()) {
     destroy();
     return;
   }
@@ -119,13 +125,15 @@ bool RFTransmitter::SendCommand(ShockerModelType model, uint16_t shockerId, Shoc
   uint8_t flags = overwriteExisting ? kFlagOverwrite : 0;
 
   // Stop logic
-  bool isStop = type == ShockerCommandType::Stop;
+  // A zero-level command to a silent-stop model is a Stop too, with the same queue priority and stale-command filtering
+  const bool silent = isSilentStopModel(model);
+  bool isStop       = type == ShockerCommandType::Stop || (silent && intensity == 0 && (type == ShockerCommandType::Shock || type == ShockerCommandType::Vibrate));
   if (isStop) {
     OS_LOGV(TAG, "Stop command received");
 
     type       = ShockerCommandType::Vibrate;
     intensity  = 0;
-    durationMs = 300;
+    durationMs = silent ? 0 : 300;
     flags      = kFlagOverwrite | kFlagStop;
   } else {
     OS_LOGD(TAG, "Command received: %u %u %u %u", std::to_underlying(model), shockerId, std::to_underlying(type), intensity);
@@ -232,14 +240,25 @@ static bool modifySequence(std::vector<Rmt::Sequence>& sequences, ShockerModelTy
 // Returns false if the frame didn't go out. A failing rmt_transmit returns at once, so on failure this blocks for a
 // growing back-off: the task runs above the network tasks and would otherwise spin, starving its core and flooding the
 // log. `failures` counts failures in a row and is reset by a success.
-static bool transmitSymbols(rmt_channel_handle_t channel, rmt_encoder_handle_t encoder, const rmt_symbol_word_t* symbols, size_t count, uint32_t& failures)
+bool RFTransmitter::transmitSymbols(const rmt_symbol_word_t* symbols, std::size_t count, uint32_t& failures)
 {
+  // A failed enable leaves the channel off. Retry it here, so the transmitter recovers if it can; ok() reports it as
+  // down until then.
+  if (!m_channelEnabled.load()) {
+    if (!enableChannel()) {
+      ++failures;
+      vTaskDelay(pdMS_TO_TICKS(kMaxFailureBackoffMs));
+      return false;
+    }
+    OS_LOGI(TAG, "[pin-%hhi] RMT channel is back", m_txPin);
+  }
+
   rmt_transmit_config_t txConfig = {};
   txConfig.flags.eot_level       = 0;
 
-  esp_err_t err = rmt_transmit(channel, encoder, symbols, count * sizeof(rmt_symbol_word_t), &txConfig);
+  esp_err_t err = rmt_transmit(m_rmtChannel, m_rmtEncoder, symbols, count * sizeof(rmt_symbol_word_t), &txConfig);
   if (err == ESP_OK) {
-    err = rmt_tx_wait_all_done(channel, kRmtTimeoutMs);  // Blocks by itself, so no back-off needed on its failure
+    err = rmt_tx_wait_all_done(m_rmtChannel, kRmtTimeoutMs);  // Blocks by itself, so no back-off needed on its failure
     if (err == ESP_OK) {
       failures = 0;
       return true;
@@ -249,8 +268,8 @@ static bool transmitSymbols(rmt_channel_handle_t channel, rmt_encoder_handle_t e
     }
     // The frame may still be in flight, reading `symbols`, which the caller is free to rewrite or free once this
     // returns. Disabling the channel aborts it; enable it again for the next frame.
-    rmt_disable(channel);
-    rmt_enable(channel);
+    rmt_disable(m_rmtChannel);
+    enableChannel();
     return false;
   }
 
@@ -262,54 +281,73 @@ static bool transmitSymbols(rmt_channel_handle_t channel, rmt_encoder_handle_t e
   return false;
 }
 
-static void writeSequences(rmt_channel_handle_t channel, rmt_encoder_handle_t encoder, std::vector<Rmt::Sequence>& sequences, const ManagedTask& task, uint32_t& failures, const TaskUtils::TaskWatchdog& watchdog)
+bool RFTransmitter::enableChannel()
 {
-  // Send queued commands
-  for (auto seq = sequences.begin(); seq != sequences.end();) {
-    watchdog.feed();  // Per frame: a round over many shockers can outlast the watchdog timeout
-    if (failures >= kMaxConsecutiveFailures) {
-      // Nothing is getting out; dropping them beats retrying forever. New commands get a fresh run.
-      OS_LOGE(TAG, "RMT keeps failing, dropping %zu pending sequences", sequences.size());
-      sequences.clear();
-      failures = 0;
-      return;
-    }
-
-    // A round of many sequences can outlast stop()'s timeout; the shocker stops on its own once frames stop.
-    if (task.stopRequested()) {
-      return;
-    }
-
-    int64_t now = OpenShock::millis();
-
-    // A round can take several frames; re-check EStop per sequence so no payload goes out after activation.
-    if (seq->transmitEnd() > now && OpenShock::EStopManager::IsEStopped()) {
-      seq->setTransmitEnd(now);
-    }
-
-    int64_t timeToLive = seq->transmitEnd() - now;
-
-    if (timeToLive > 0) {
-      // Send the command
-      transmitSymbols(channel, encoder, seq->payload(), seq->size(), failures);
-      ++seq;
-      continue;
-    }
-
-    // Remove command once it has sent out its termination sequence for long enough. A sequence that never got a
-    // terminator out (a slow round skipped past the whole window, or a failed fill zeroed its end) sends one first.
-    if (timeToLive <= -CONFIG_OPENSHOCK_RF_TERMINATOR_DURATION_MS && seq->terminatorSent()) {
-      seq = sequences.erase(seq);
-      continue;
-    }
-
-    // Send the termination sequence to stop the shocker. Only a terminator that went out counts: after a failure it is
-    // retried next round, and kMaxConsecutiveFailures bounds the retries.
-    if (transmitSymbols(channel, encoder, seq->terminator(), seq->size(), failures)) {
-      seq->markTerminatorSent();
-    }
-    ++seq;
+  esp_err_t err = rmt_enable(m_rmtChannel);
+  m_channelEnabled.store(err == ESP_OK);
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "[pin-%hhi] Failed to enable RMT channel: %s", m_txPin, esp_err_to_name(err));
   }
+  return err == ESP_OK;
+}
+
+// Sends one frame for the sequence at `cursor` (its payload, or its terminator once it expired) and advances the cursor
+// round-robin. One frame per call lets the task check its queue between frames instead of between whole rounds, so a
+// new command or Stop waits at most one frame rather than a frame per active shocker.
+void RFTransmitter::writeNextFrame(std::vector<Rmt::Sequence>& sequences, std::size_t& cursor, uint32_t& failures)
+{
+  if (failures >= kMaxConsecutiveFailures) {
+    // Nothing is getting out; dropping them beats retrying forever. New commands get a fresh run.
+    OS_LOGE(TAG, "RMT keeps failing, dropping %zu pending sequences", sequences.size());
+    sequences.clear();
+    failures = 0;
+    cursor   = 0;
+    return;
+  }
+
+  if (cursor >= sequences.size()) {
+    cursor = 0;
+  }
+
+  // Indexed, not an iterator: commands received between frames may push_back and reallocate the vector.
+  Rmt::Sequence& seq = sequences[cursor];
+
+  int64_t now = OpenShock::millis();
+
+  // Re-check EStop per frame so no payload goes out after activation.
+  if (seq.transmitEnd() > now && OpenShock::EStopManager::IsEStopped()) {
+    seq.setTransmitEnd(now);
+  }
+
+  int64_t timeToLive = seq.transmitEnd() - now;
+
+  if (timeToLive > 0) {
+    // Send the command
+    transmitSymbols(seq.payload(), seq.size(), failures);
+    ++cursor;
+    return;
+  }
+
+  // Expiry, explicit Stop and E-stop all reach this point. This model has no safe terminator (see isSilentStopModel):
+  // end by going quiet.
+  if (isSilentStopModel(seq.shockerModel())) {
+    sequences.erase(sequences.begin() + static_cast<std::ptrdiff_t>(cursor));
+    return;
+  }
+
+  // Remove command once it has sent out its termination sequence for long enough. A sequence that never got a
+  // terminator out (a slow round skipped past the whole window, or a failed fill zeroed its end) sends one first.
+  if (timeToLive <= -CONFIG_OPENSHOCK_RF_TERMINATOR_DURATION_MS && seq.terminatorSent()) {
+    sequences.erase(sequences.begin() + static_cast<std::ptrdiff_t>(cursor));  // cursor now points at the next one
+    return;
+  }
+
+  // Send the termination sequence to stop the shocker. Only a terminator that went out counts: after a failure it is
+  // retried on its next turn, and kMaxConsecutiveFailures bounds the retries.
+  if (transmitSymbols(seq.terminator(), seq.size(), failures)) {
+    seq.markTerminatorSent();
+  }
+  ++cursor;
 }
 
 void RFTransmitter::TransmitTask()
@@ -318,13 +356,17 @@ void RFTransmitter::TransmitTask()
 
   bool wasEstopped     = false;
   uint32_t rmtFailures = 0;  // Transmit failures in a row
+  std::size_t cursor   = 0;  // Next sequence to send a frame for
   std::vector<Rmt::Sequence> sequences;
   // (shocker key, seq) of Stops taken from the front of the queue while older commands may still be behind them.
   // Cleared once the queue drains, so it stays as small as the number of distinct shockers stopped in one backlog.
   std::vector<std::pair<uint32_t, uint32_t>> stops;
   // On the task watchdog only while it has frames to send: idle, it blocks on its queue indefinitely
   TaskUtils::TaskWatchdog watchdog(false);
-  while (true) {
+  // The stop check matters while sequences are live: the queue is then only polled, so spinning until stop() gets its
+  // kill command in could keep that lower-priority caller from ever running. No further frames go out either; the
+  // shockers stop on their own. ManagedTask keeps the task alive until stop() is done with it.
+  while (!m_task.stopRequested()) {
     if (sequences.empty()) {
       watchdog.unsubscribe();
     }
@@ -395,9 +437,10 @@ void RFTransmitter::TransmitTask()
       }
     }
 
-    if (!sequences.empty()) {
+    if (!sequences.empty() && !m_task.stopRequested()) {
       watchdog.subscribe();
+      watchdog.feed();
+      writeNextFrame(sequences, cursor, rmtFailures);
     }
-    writeSequences(m_rmtChannel, m_rmtEncoder, sequences, m_task, rmtFailures, watchdog);
   }
 }

@@ -25,6 +25,7 @@ RgbLedDriver::RgbLedDriver(gpio_num_t gpioPin)
   , m_brightness(255)
   , m_rmtChannel(nullptr)
   , m_rmtEncoder(nullptr)
+  , m_channelEnabled(false)
   , m_frame()
 {
   if (gpioPin == GPIO_NUM_NC) {
@@ -73,6 +74,7 @@ RgbLedDriver::RgbLedDriver(gpio_num_t gpioPin)
     m_rmtEncoder = nullptr;
     return;
   }
+  m_channelEnabled = true;
 
   if (!startTask(TAG, 4096)) {  // PROFILED (old per-pattern task): 1.7KB stack usage
     OS_LOGE(TAG, "[pin-%hhi] Failed to create task", gpioPin);
@@ -104,6 +106,16 @@ RgbLedDriver::~RgbLedDriver()
 
 void RgbLedDriver::apply(const RGBState& state)
 {
+  // Off after a failed enable below: try again with every state, rather than leave the LED dead
+  if (!m_channelEnabled) {
+    esp_err_t err = rmt_enable(m_rmtChannel);
+    if (err != ESP_OK) {
+      OS_LOGW(TAG, "Failed to enable RMT channel: %s", esp_err_to_name(err));
+      return;
+    }
+    m_channelEnabled = true;
+  }
+
   auto& led_data = m_frame;
 
   // WS2812B usually takes commands in GRB order
@@ -147,6 +159,6 @@ void RgbLedDriver::apply(const RGBState& state)
   if (rmt_tx_wait_all_done(m_rmtChannel, 10) != ESP_OK) {
     // Abort the frame still in flight before the buffer is rewritten for the next one
     rmt_disable(m_rmtChannel);
-    rmt_enable(m_rmtChannel);
+    m_channelEnabled = rmt_enable(m_rmtChannel) == ESP_OK;  // If not, the next state tries again
   }
 }

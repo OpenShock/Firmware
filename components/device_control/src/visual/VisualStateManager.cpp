@@ -17,6 +17,7 @@ const char* const TAG = "VisualStateManager";
 #include <esp_netif.h>
 #include <esp_wifi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 
@@ -28,16 +29,29 @@ const uint32_t kEmergencyStoppedFlag             = 1 << 1;
 const uint32_t kEmergencyStopActiveClearingFlag  = 1 << 2;
 const uint32_t kEmergencyStopAwaitingReleaseFlag = 1 << 3;
 const uint32_t kWebSocketConnectedFlag           = 1 << 4;
-const uint32_t kHasIpAddressFlag                 = 1 << 5;
+const uint32_t kWiFiHasIpFlag                    = 1 << 5;
 const uint32_t kWiFiConnectedFlag                = 1 << 6;
 const uint32_t kWiFiScanningFlag                 = 1 << 7;
+const uint32_t kWiredHasIpFlag                   = 1 << 8;  // Ethernet or PPP
 
-// Bitmask of when the system is running normally
-const uint32_t kStatusOKMask = kWebSocketConnectedFlag | kHasIpAddressFlag | kWiFiConnectedFlag;
+// An IP address on any interface. Tracked per interface, so losing WiFi doesn't hide that another one is still up.
+const uint32_t kHasIpAddressMask = kWiFiHasIpFlag | kWiredHasIpFlag;
+
+// States the user must see. Their patterns win over every other, and over the LED test
+const uint32_t kCriticalMask = kCriticalErrorFlag | kEmergencyStoppedFlag | kEmergencyStopActiveClearingFlag | kEmergencyStopAwaitingReleaseFlag;
+
+const uint8_t kMonoLedBrightness = 255;
+const uint8_t kRgbLedBrightness  = 20;
+
+// Whether the system is running normally: connected to the backend, with nothing else going on
+static inline bool isStatusOk(uint32_t flags)
+{
+  return (flags & kHasIpAddressMask) != 0 && (flags & ~(kHasIpAddressMask | kWiFiConnectedFlag)) == kWebSocketConnectedFlag;
+}
 
 // 32-bit so the atomic is lock-free. Both need seq_cst so a state change during the LED test isn't lost.
 static std::atomic<uint32_t> s_stateFlags = 0;
-static std::atomic<bool> s_ledTestActive  = false;  // While set, the LED test owns the LEDs; flags keep tracking live state
+static std::atomic<bool> s_ledTestActive  = false;  // While set, the LED test owns the LEDs unless a critical state is active; flags keep tracking live state
 static OpenShock::SimpleMutex s_applyMutex;         // Serializes reading the flags with applying them, so an older snapshot can't land last
 static std::unique_ptr<OpenShock::MonoLedDriver> s_monoLedDriver;
 static std::unique_ptr<OpenShock::RgbLedDriver> s_rgbLedDriver;
@@ -209,7 +223,7 @@ static void updateVisualStateGPIO(uint32_t flags)
   CSR_PATTERN(s_monoLedDriver, kEmergencyStopActiveClearingFlag, kEmergencyStopActiveClearingPattern);
   CSR_PATTERN(s_monoLedDriver, kEmergencyStoppedFlag, kEmergencyStoppedPattern);
   CSR_PATTERN(s_monoLedDriver, kWebSocketConnectedFlag, kWebSocketConnectedPattern);
-  CSR_PATTERN(s_monoLedDriver, kHasIpAddressFlag, kWiFiConnectedWithoutWSPattern);
+  CSR_PATTERN(s_monoLedDriver, kHasIpAddressMask, kWiFiConnectedWithoutWSPattern);
   CSR_PATTERN(s_monoLedDriver, kWiFiScanningFlag, kWiFiScanningPattern);
 
   s_monoLedDriver->SetPattern(kWiFiDisconnectedPattern);
@@ -222,19 +236,30 @@ static void updateVisualStateRGB(uint32_t flags)
   CSR_PATTERN(s_rgbLedDriver, kEmergencyStopActiveClearingFlag, kEmergencyStopActiveClearingRGBPattern);
   CSR_PATTERN(s_rgbLedDriver, kEmergencyStoppedFlag, kEmergencyStoppedRGBPattern);
   CSR_PATTERN(s_rgbLedDriver, kWebSocketConnectedFlag, kWebSocketConnectedRGBPattern);
-  CSR_PATTERN(s_rgbLedDriver, kHasIpAddressFlag, kWiFiConnectedWithoutWSRGBPattern);
+  CSR_PATTERN(s_rgbLedDriver, kHasIpAddressMask, kWiFiConnectedWithoutWSRGBPattern);
   CSR_PATTERN(s_rgbLedDriver, kWiFiScanningFlag, kWiFiScanningRGBPattern);
 
   s_rgbLedDriver->SetPattern(kWiFiDisconnectedRGBPattern);
 }
 
+// Requires s_applyMutex
 static void applyVisualState(uint32_t flags)
 {
   bool gpioActive = s_monoLedDriver != nullptr;
   bool rgbActive  = s_rgbLedDriver != nullptr;
 
+  // The LED test sweeps the brightness, and may have been cut short anywhere
+  if (gpioActive) {
+    s_monoLedDriver->SetBrightness(kMonoLedBrightness);
+  }
+  if (rgbActive) {
+    s_rgbLedDriver->SetBrightness(kRgbLedBrightness);
+  }
+
   if (gpioActive && rgbActive) {
-    if (flags == kStatusOKMask) {
+    if ((flags & kCriticalMask) != 0) {
+      updateVisualStateGPIO(flags);  // On both LEDs
+    } else if (isStatusOk(flags)) {
       updateVisualStateGPIO(kSolidOnPattern);
     } else {
       updateVisualStateGPIO(kSolidOffPattern);
@@ -260,11 +285,12 @@ static void updateVisualState()
 {
   OpenShock::ScopedLock lock__(&s_applyMutex);
 
-  if (s_ledTestActive.load()) {
+  uint32_t flags = s_stateFlags.load();
+  if (s_ledTestActive.load() && (flags & kCriticalMask) == 0) {
     return;  // Re-applied from the live flags when the test finishes
   }
 
-  applyVisualState(s_stateFlags.load());
+  applyVisualState(flags);
 }
 
 static void handleEspWiFiEvent(void* event_handler_arg, esp_event_base_t event_base, int32_t event_id, void* event_data)
@@ -281,7 +307,13 @@ static void handleEspWiFiEvent(void* event_handler_arg, esp_event_base_t event_b
       break;
     case WIFI_EVENT_STA_DISCONNECTED:
       changed = setStateFlag(kWiFiConnectedFlag, false);
-      changed |= setStateFlag(kHasIpAddressFlag, false);
+      changed |= setStateFlag(kWiFiHasIpFlag, false);  // IP_EVENT_STA_LOST_IP only follows minutes later
+      break;
+    case WIFI_EVENT_STA_STOP:
+      // The driver was stopped: it does not promise the STA_DISCONNECTED or SCAN_DONE that would clear these
+      changed = setStateFlag(kWiFiConnectedFlag, false);
+      changed |= setStateFlag(kWiFiHasIpFlag, false);
+      changed |= setStateFlag(kWiFiScanningFlag, false);
       break;
     case WIFI_EVENT_SCAN_DONE:
       changed = setStateFlag(kWiFiScanningFlag, false);
@@ -295,25 +327,42 @@ static void handleEspWiFiEvent(void* event_handler_arg, esp_event_base_t event_b
   }
 }
 
+// The one IP event shared by every interface
+static bool handleGotIp6(const ip_event_got_ip6_t* event)
+{
+  if (event->esp_netif == esp_netif_get_handle_from_ifkey("WIFI_STA_DEF")) {
+    return setStateFlag(kWiFiHasIpFlag, true);
+  }
+  if (event->esp_netif == esp_netif_get_handle_from_ifkey("WIFI_AP_DEF")) {
+    return false;  // The hub's own access point is no uplink
+  }
+  return setStateFlag(kWiredHasIpFlag, true);
+}
+
 static void handleEspIpEvent(void* event_handler_arg, esp_event_base_t event_base, int32_t event_id, void* event_data)
 {
   (void)event_handler_arg;
   (void)event_base;
-  (void)event_data;
 
   bool changed = false;
 
   switch (event_id) {
     case IP_EVENT_GOT_IP6:
+      changed = handleGotIp6(static_cast<const ip_event_got_ip6_t*>(event_data));
+      break;
     case IP_EVENT_STA_GOT_IP:
-    case IP_EVENT_ETH_GOT_IP:
-    case IP_EVENT_PPP_GOT_IP:
-      changed = setStateFlag(kHasIpAddressFlag, true);
+      changed = setStateFlag(kWiFiHasIpFlag, true);
       break;
     case IP_EVENT_STA_LOST_IP:
+      changed = setStateFlag(kWiFiHasIpFlag, false);
+      break;
+    case IP_EVENT_ETH_GOT_IP:
+    case IP_EVENT_PPP_GOT_IP:
+      changed = setStateFlag(kWiredHasIpFlag, true);
+      break;
     case IP_EVENT_ETH_LOST_IP:
     case IP_EVENT_PPP_LOST_IP:
-      changed = setStateFlag(kHasIpAddressFlag, false);
+      changed = setStateFlag(kWiredHasIpFlag, false);
       break;
     default:
       return;
@@ -399,7 +448,7 @@ bool VisualStateManager::Init()
         OS_LOGE(TAG, "Failed to initialize RGB LED manager");
         return false;
       }
-      s_rgbLedDriver->SetBrightness(20);
+      s_rgbLedDriver->SetBrightness(kRgbLedBrightness);
       ledActive = true;
     }
   }
@@ -449,10 +498,151 @@ void VisualStateManager::SetScanningStarted()
   }
 }
 
+// Runs one step of the LED test and shows it for `durationMs`. Returns false once a critical state is active: it owns the
+// LEDs from then on, and the test ends.
+template<typename F>
+static bool ledTestStep(uint32_t durationMs, F&& write)
+{
+  const uint32_t kCheckIntervalMs = 100;
+
+  {
+    // Under the lock an E-Stop can't slip in between the check and the write: its own update comes after and wins
+    ScopedLock lock__(&s_applyMutex);
+    if ((s_stateFlags.load() & kCriticalMask) != 0) {
+      return false;
+    }
+    write();
+  }
+
+  // Never sleeps holding the lock, which the event loop needs to show a state change
+  for (uint32_t remaining = durationMs; remaining > 0;) {
+    uint32_t sleepMs = std::min(remaining, kCheckIntervalMs);
+    vTaskDelay(pdMS_TO_TICKS(sleepMs));
+    remaining -= sleepMs;
+
+    if ((s_stateFlags.load() & kCriticalMask) != 0) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// Each phase returns false if a critical state ended the test
+
+// Phase 1: Mono LED brightness sweep (tests LEDC PWM)
+static bool ledTestMono()
+{
+  static const MonoLedDriver::State solidOn[] = {
+    {true, 100'000}
+  };
+  auto sweepStep = [](int b) {
+    return ledTestStep(20, [b] {
+      s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b));
+      s_monoLedDriver->SetPattern(solidOn);
+    });
+  };
+
+  OS_LOGI(TAG, "  [Mono] Brightness sweep up");
+  for (int b = 0; b <= 255; b += 5) {
+    if (!sweepStep(b)) return false;
+  }
+
+  OS_LOGI(TAG, "  [Mono] Brightness sweep down");
+  for (int b = 255; b >= 0; b -= 5) {
+    if (!sweepStep(b)) return false;
+  }
+
+  return ledTestStep(500, [] { s_monoLedDriver->ClearPattern(); });
+}
+
+// Phase 2: RGB LED color test
+static bool ledTestRgb()
+{
+  static const RgbLedDriver::RGBState red[] = {
+    {255, 0, 0, 100'000}
+  };
+  static const RgbLedDriver::RGBState green[] = {
+    {0, 255, 0, 100'000}
+  };
+  static const RgbLedDriver::RGBState blue[] = {
+    {0, 0, 255, 100'000}
+  };
+  static const RgbLedDriver::RGBState white[] = {
+    {255, 255, 255, 100'000}
+  };
+  static const RgbLedDriver::RGBState cycle[] = {
+    {255,   0,   0, 500},
+    {255, 165,   0, 500},
+    {255, 255,   0, 500},
+    {  0, 255,   0, 500},
+    {  0, 255, 255, 500},
+    {  0,   0, 255, 500},
+    {128,   0, 255, 500},
+    {255,   0, 255, 500},
+  };
+
+  auto colorStep = [](const char* name, uint32_t durationMs, const auto& pattern) {
+    OS_LOGI(TAG, "  [RGB] %s", name);
+    return ledTestStep(durationMs, [&pattern] {
+      s_rgbLedDriver->SetBrightness(255);
+      s_rgbLedDriver->SetPattern(pattern);
+    });
+  };
+  if (!colorStep("Red", 1500, red) || !colorStep("Green", 1500, green) || !colorStep("Blue", 1500, blue) || !colorStep("White", 1500, white) || !colorStep("Color cycle", 4000, cycle)) {
+    return false;
+  }
+
+  auto sweepStep = [](int b) {
+    return ledTestStep(20, [b] {
+      s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b));
+      s_rgbLedDriver->SetPattern(white);
+    });
+  };
+  OS_LOGI(TAG, "  [RGB] Brightness sweep");
+  for (int b = 0; b <= 255; b += 5) {
+    if (!sweepStep(b)) return false;
+  }
+  for (int b = 255; b >= 0; b -= 5) {
+    if (!sweepStep(b)) return false;
+  }
+
+  return ledTestStep(500, [] { s_rgbLedDriver->ClearPattern(); });
+}
+
+// Phase 3: State pattern test (both LEDs together)
+static bool ledTestStatePatterns()
+{
+  struct TestStep {
+    const char* name;
+    uint32_t flags;
+    uint32_t durationMs;
+  };
+
+  static const TestStep steps[] = {
+    {      "WiFi Disconnected",                                                             0, 2000},
+    { "WiFi Connected (no WS)",                                                kWiFiHasIpFlag, 2000},
+    {    "WebSocket Connected", kWebSocketConnectedFlag | kWiFiHasIpFlag | kWiFiConnectedFlag, 2000},
+    {          "E-Stop Active",                                         kEmergencyStoppedFlag, 2000},
+    { "E-Stop Active Clearing",      kEmergencyStoppedFlag | kEmergencyStopActiveClearingFlag, 2000},
+    {"E-Stop Awaiting Release",     kEmergencyStoppedFlag | kEmergencyStopAwaitingReleaseFlag, 2000},
+    {         "Critical Error",                                            kCriticalErrorFlag, 2000},
+  };
+
+  OS_LOGI(TAG, "  State patterns:");
+  for (const auto& step : steps) {
+    OS_LOGI(TAG, "    %s", step.name);
+    if (!ledTestStep(step.durationMs, [&step] { applyVisualState(step.flags); })) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void VisualStateManager::RunLedTest()
 {
-  // Take over the LEDs; state events keep updating s_stateFlags but don't touch the LEDs until the test ends.
-  // Under s_applyMutex so an update already in flight finishes before the test starts.
+  // Take over the LEDs; other state events than the critical ones keep updating s_stateFlags but don't touch the LEDs
+  // until the test ends. Under s_applyMutex so an update already in flight finishes before the test starts.
   {
     ScopedLock lock__(&s_applyMutex);
     if (s_ledTestActive.exchange(true)) {
@@ -463,127 +653,14 @@ void VisualStateManager::RunLedTest()
 
   OS_LOGI(TAG, "=== LED Test Started ===");
 
-  // --- Phase 1: Mono LED brightness sweep (tests LEDC PWM) ---
-  if (s_monoLedDriver != nullptr) {
-    OS_LOGI(TAG, "  [Mono] Brightness sweep up");
-    s_monoLedDriver->ClearPattern();
+  bool completed = (s_monoLedDriver == nullptr || ledTestMono()) && (s_rgbLedDriver == nullptr || ledTestRgb()) && ledTestStatePatterns();
 
-    static const MonoLedDriver::State solidOn[] = {
-      {true, 100'000}
-    };
-    for (uint16_t b = 0; b <= 255; b += 5) {
-      s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b));
-      s_monoLedDriver->SetPattern(solidOn);
-      vTaskDelay(pdMS_TO_TICKS(20));
-    }
-
-    OS_LOGI(TAG, "  [Mono] Brightness sweep down");
-    for (int16_t b = 255; b >= 0; b -= 5) {
-      s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b));
-      s_monoLedDriver->SetPattern(solidOn);
-      vTaskDelay(pdMS_TO_TICKS(20));
-    }
-
-    // Restore default brightness
-    s_monoLedDriver->SetBrightness(255);
-    s_monoLedDriver->ClearPattern();
-    vTaskDelay(pdMS_TO_TICKS(500));
+  // Show the live state again (including anything that changed during the test)
+  if (completed) {
+    OS_LOGI(TAG, "=== LED Test Complete, restoring state ===");
+  } else {
+    OS_LOGW(TAG, "=== LED Test cut short by an E-Stop or critical error ===");
   }
-
-  // --- Phase 2: RGB LED color test ---
-  if (s_rgbLedDriver != nullptr) {
-    uint8_t savedBrightness = 20;  // default from Init()
-
-    s_rgbLedDriver->SetBrightness(255);
-
-    OS_LOGI(TAG, "  [RGB] Red");
-    static const RgbLedDriver::RGBState red[] = {
-      {255, 0, 0, 100'000}
-    };
-    s_rgbLedDriver->SetPattern(red);
-    vTaskDelay(pdMS_TO_TICKS(1500));
-
-    OS_LOGI(TAG, "  [RGB] Green");
-    static const RgbLedDriver::RGBState green[] = {
-      {0, 255, 0, 100'000}
-    };
-    s_rgbLedDriver->SetPattern(green);
-    vTaskDelay(pdMS_TO_TICKS(1500));
-
-    OS_LOGI(TAG, "  [RGB] Blue");
-    static const RgbLedDriver::RGBState blue[] = {
-      {0, 0, 255, 100'000}
-    };
-    s_rgbLedDriver->SetPattern(blue);
-    vTaskDelay(pdMS_TO_TICKS(1500));
-
-    OS_LOGI(TAG, "  [RGB] White");
-    static const RgbLedDriver::RGBState white[] = {
-      {255, 255, 255, 100'000}
-    };
-    s_rgbLedDriver->SetPattern(white);
-    vTaskDelay(pdMS_TO_TICKS(1500));
-
-    OS_LOGI(TAG, "  [RGB] Color cycle");
-    static const RgbLedDriver::RGBState cycle[] = {
-      {255,   0,   0, 500},
-      {255, 165,   0, 500},
-      {255, 255,   0, 500},
-      {  0, 255,   0, 500},
-      {  0, 255, 255, 500},
-      {  0,   0, 255, 500},
-      {128,   0, 255, 500},
-      {255,   0, 255, 500},
-    };
-    s_rgbLedDriver->SetPattern(cycle);
-    vTaskDelay(pdMS_TO_TICKS(4000));
-
-    OS_LOGI(TAG, "  [RGB] Brightness sweep");
-    static const RgbLedDriver::RGBState solidWhite[] = {
-      {255, 255, 255, 100'000}
-    };
-    for (uint16_t b = 0; b <= 255; b += 5) {
-      s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b));
-      s_rgbLedDriver->SetPattern(solidWhite);
-      vTaskDelay(pdMS_TO_TICKS(20));
-    }
-    for (int16_t b = 255; b >= 0; b -= 5) {
-      s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b));
-      s_rgbLedDriver->SetPattern(solidWhite);
-      vTaskDelay(pdMS_TO_TICKS(20));
-    }
-
-    s_rgbLedDriver->SetBrightness(savedBrightness);
-    s_rgbLedDriver->ClearPattern();
-    vTaskDelay(pdMS_TO_TICKS(500));
-  }
-
-  // --- Phase 3: State pattern test (both LEDs together) ---
-  struct TestStep {
-    const char* name;
-    uint32_t flags;
-    uint32_t durationMs;
-  };
-
-  static const TestStep steps[] = {
-    {      "WiFi Disconnected",                                                                0, 2000},
-    { "WiFi Connected (no WS)",                                                kHasIpAddressFlag, 2000},
-    {    "WebSocket Connected", kWebSocketConnectedFlag | kHasIpAddressFlag | kWiFiConnectedFlag, 2000},
-    {          "E-Stop Active",                                            kEmergencyStoppedFlag, 2000},
-    { "E-Stop Active Clearing",         kEmergencyStoppedFlag | kEmergencyStopActiveClearingFlag, 2000},
-    {"E-Stop Awaiting Release",        kEmergencyStoppedFlag | kEmergencyStopAwaitingReleaseFlag, 2000},
-    {         "Critical Error",                                               kCriticalErrorFlag, 2000},
-  };
-
-  OS_LOGI(TAG, "  State patterns:");
-  for (const auto& step : steps) {
-    OS_LOGI(TAG, "    %s", step.name);
-    applyVisualState(step.flags);
-    vTaskDelay(pdMS_TO_TICKS(step.durationMs));
-  }
-
-  // Show the live state again (including anything that changed during the test, e.g. an E-Stop)
-  OS_LOGI(TAG, "=== LED Test Complete, restoring state ===");
   s_ledTestActive.store(false);
   updateVisualState();
 }

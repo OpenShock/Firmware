@@ -1,7 +1,7 @@
 // The board descriptor a host test suite runs with. In firmware this symbol is the
 // placeholder in components/common/src/BoardDescriptorImage.cpp that the stamper
 // overwrites; the host build is never stamped, so it is built here from the fixed test
-// board in include/openshock_board.h (classic ESP32, RF TX on GPIO4, nothing else) and
+// board in include/openshock_board.h (classic ESP32, RF TX on GPIO4, LEDs on GPIO14 and GPIO27) and
 // Board::Get() serves it like a stamped one. host_support compiles it, together with
 // common/src/BoardDescriptor.cpp, for every suite.
 #include "BoardDescriptor.h"

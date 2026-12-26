@@ -123,11 +123,13 @@
 #ifdef OPENSHOCK_FW_CHIP_ESP32S2
 #define OPENSHOCK_FW_CHIP_DEFINED
 // GPIO44, GPIO43 is used for UART0 RXD/TXD.
+// GPIO19, GPIO20 is used for USB (D-, D+), the only console on boards without a USB-UART chip.
 // GPIO29, GPIO26, GPIO32, GPIO31, GPIO30, GPIO28, GPIO27 is used for SPI flash connection. (DO NOT TOUCH)
 // GPIO0, GPIO45, GPIO46 is strapping pins used to control the boot mode and misc. functions.
 #define CHIP_UNSAFE_GPIO(pin)                                                                                                                                                                                                                  \
   ((pin) == GPIO_NUM_44 || (pin) == GPIO_NUM_43 || (pin) == GPIO_NUM_29 || (pin) == GPIO_NUM_26 || (pin) == GPIO_NUM_32 || (pin) == GPIO_NUM_31 || (pin) == GPIO_NUM_30 || (pin) == GPIO_NUM_28 || (pin) == GPIO_NUM_27 || (pin) == GPIO_NUM_0 \
-   || (pin) == GPIO_NUM_45 || (pin) == GPIO_NUM_46)
+   || (pin) == GPIO_NUM_45 || (pin) == GPIO_NUM_46 || (pin) == GPIO_NUM_19 || (pin) == GPIO_NUM_20)
+#define CHIP_LATE_UNSAFE_GPIO(pin) ((pin) == GPIO_NUM_19 || (pin) == GPIO_NUM_20)
 #endif
 
 // ESP32-S3
@@ -166,10 +168,12 @@
 // GPIO20, GPIO21 is used for UART0 RXD/TXD.
 // GPIO18, GPIO19, GPIO4, GPIO5, GPIO6, GPIO7 is used for USB serial, flashing, and debugging.
 // GPIO12, GPIO13, GPIO14, GPIO15, GPIO16, GPIO17 is used for SPI flash connection. (DO NOT TOUCH)
+// GPIO11 is VDD_SPI, which can supply the flash; it is no regular GPIO in that role.
 // GPIO2, GPIO8, GPIO9 is strapping pins used to control the boot mode and misc. functions.
 #define CHIP_UNSAFE_GPIO(pin)                                                                                                                                                                                                               \
   ((pin) == GPIO_NUM_20 || (pin) == GPIO_NUM_21 || (pin) == GPIO_NUM_18 || (pin) == GPIO_NUM_19 || (pin) == GPIO_NUM_4 || (pin) == GPIO_NUM_5 || (pin) == GPIO_NUM_6 || (pin) == GPIO_NUM_7 || (pin) == GPIO_NUM_12 || (pin) == GPIO_NUM_13 \
-   || (pin) == GPIO_NUM_14 || (pin) == GPIO_NUM_15 || (pin) == GPIO_NUM_16 || (pin) == GPIO_NUM_17 || (pin) == GPIO_NUM_2 || (pin) == GPIO_NUM_8 || (pin) == GPIO_NUM_9)
+   || (pin) == GPIO_NUM_14 || (pin) == GPIO_NUM_15 || (pin) == GPIO_NUM_16 || (pin) == GPIO_NUM_17 || (pin) == GPIO_NUM_2 || (pin) == GPIO_NUM_8 || (pin) == GPIO_NUM_9 || (pin) == GPIO_NUM_11)
+#define CHIP_LATE_UNSAFE_GPIO(pin) ((pin) == GPIO_NUM_11)
 #endif
 
 // ESP32-C6
@@ -184,6 +188,12 @@
 
 #ifndef OPENSHOCK_FW_CHIP_DEFINED
 #error "Selected chipset is misspelled or not supported by OpenShock."
+#endif
+
+// Unsafe pins that releases before 1.9 still offered, so a hub may have one saved. They can no longer be picked, but a
+// saved one keeps working: dropping it would disable the hub's E-Stop or move its RF output in an update.
+#ifndef CHIP_LATE_UNSAFE_GPIO
+#define CHIP_LATE_UNSAFE_GPIO(pin) false
 #endif
 
 #pragma endregion
@@ -240,6 +250,23 @@ namespace OpenShock {
     }
 
     return true;
+  }
+
+  /// @brief Like IsValidInputPin(), but for a pin that comes from the hub's saved settings (see CHIP_LATE_UNSAFE_GPIO).
+  inline bool IsValidSavedInputPin(int8_t pin)
+  {
+    return IsValidInputPin(pin) || (CHIP_LATE_UNSAFE_GPIO(pin) && GPIO_IS_VALID_GPIO(pin));
+  }
+  /// @brief Like IsValidOutputPin(), but for a pin that comes from the hub's saved settings (see CHIP_LATE_UNSAFE_GPIO).
+  inline bool IsValidSavedOutputPin(int8_t pin)
+  {
+    return IsValidOutputPin(pin) || (CHIP_LATE_UNSAFE_GPIO(pin) && GPIO_IS_VALID_OUTPUT_GPIO(pin));
+  }
+  /// @brief Whether the pin has an internal pull-up. The input-only pins (GPIO34-39 on the ESP32) have none, and
+  ///        gpio_config() doesn't report that: without an external one such an input floats.
+  inline bool HasInternalPullUp(int8_t pin)
+  {
+    return GPIO_IS_VALID_OUTPUT_GPIO(pin);
   }
 
   static_assert(GPIO_NUM_MAX < std::numeric_limits<int8_t>::max(), "GPIO_NUM_MAX is too large for int8_t.");
