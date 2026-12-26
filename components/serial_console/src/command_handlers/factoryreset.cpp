@@ -10,7 +10,10 @@ static void handleFactoryResetCommand(std::string_view arg, bool isAutomated)
   (void)arg;
 
   OS_SERIAL_PRINTLN("Resetting to factory defaults...");
-  OpenShock::Config::FactoryReset();
+  if (!OpenShock::Config::FactoryReset()) {
+    SERPR_ERROR("Factory reset failed, settings may still be stored on the hub");
+    return;
+  }
   OS_SERIAL_PRINTLN("Restarting...");
   esp_restart();
 }

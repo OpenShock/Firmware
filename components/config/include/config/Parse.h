@@ -69,7 +69,8 @@ namespace OpenShock::Config::Parse {
     return true;
   }
 
-  /// @brief Fills `vec` with every element of `jsonArray` whose T::FromJSON accepts it; the others are dropped.
+  /// @brief Fills `vec` with every element of `jsonArray` whose T::FromJSON accepts it. False when any was dropped, so
+  ///        the caller can refuse the document instead of storing a list with entries missing.
   template<typename T>
   bool JsonArray(std::vector<T>& vec, JSON::JsonView jsonArray)
   {
@@ -78,14 +79,17 @@ namespace OpenShock::Config::Parse {
       return true;
     }
 
+    bool ok         = true;
     const int count = jsonArray.count();
     for (int i = 0; i < count; ++i) {
       T item;
       if (item.FromJSON(jsonArray.at(i))) {
         vec.push_back(std::move(item));
+      } else {
+        ok = false;
       }
     }
 
-    return true;
+    return ok;
   }
 }  // namespace OpenShock::Config::Parse

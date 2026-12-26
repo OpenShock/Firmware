@@ -35,6 +35,10 @@ namespace OpenShock::Config::Nvs {
   ///        to must still find it. False when the partition cannot be used.
   [[nodiscard]] bool InitPartition(const char* label, bool eraseNewer);
 
+  /// @brief Erases every sector of `label`, whatever is in it, and brings it up empty. Unlike erasing keys, which only
+  ///        marks them, this leaves no old value (a password) readable in raw flash. False when either step failed.
+  [[nodiscard]] bool FormatPartition(const char* label);
+
   class Handle {
   public:
     /// @brief Opens `ns` in `partition` read-write, creating it if it does not exist yet. Nullopt when the open failed.
@@ -73,7 +77,8 @@ namespace OpenShock::Config::Nvs {
 
     /// @brief Removes `key`; a key that is not there counts as removed.
     [[nodiscard]] bool Erase(const char* key);
-    [[nodiscard]] bool EraseAll();
+    /// @brief Removes every key and overwrites the values, deleted ones included, so none stays readable in raw flash.
+    [[nodiscard]] bool PurgeAll();
     [[nodiscard]] bool Commit();
 
     /// @brief Calls `fn(key)` for every key of `type` (NVS_TYPE_ANY for all) in the namespace.
@@ -172,6 +177,6 @@ namespace OpenShock::Config::Nvs {
     bool m_ok;
   };
 
-  /// @brief Erases every key of `ns` in `partition`; a namespace that does not exist counts as erased.
-  [[nodiscard]] bool EraseNamespace(const char* partition, const char* ns);
+  /// @brief Purges every key of `ns` in `partition`; a namespace that does not exist counts as purged.
+  [[nodiscard]] bool PurgeNamespace(const char* partition, const char* ns);
 }  // namespace OpenShock::Config::Nvs

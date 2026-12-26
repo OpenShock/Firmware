@@ -2,8 +2,6 @@
 
 #include "config/Section.h"
 
-#include "config/Nvs.h"
-
 using namespace OpenShock;
 
 // Constant-initialized, so it is valid before any section's constructor runs, whatever the static init order.
@@ -31,13 +29,4 @@ SimpleMutex& Config::Internal::WriteLock()
 {
   static SimpleMutex s_writeLock;
   return s_writeLock;
-}
-
-bool Config::Internal::EraseNamespaces(const char* partition, std::span<const char* const> namespaces)
-{
-  bool ok = true;
-  for (const char* ns : namespaces) {
-    ok &= Nvs::EraseNamespace(partition, ns);
-  }
-  return ok;
 }

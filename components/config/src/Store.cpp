@@ -11,14 +11,22 @@ const char* const TAG = "Config";
 
 #include "json/Json.h"
 
+#include <atomic>
+#include <optional>
 #include <string>
 
 using namespace OpenShock;
 
-static constexpr const char* kPartitionCfg = "cfg";
+static constexpr const char* kPartitionCfg    = "cfg";
+static constexpr const char* kPartitionShared = "nvs";
 
-// Written by Init() alone, under the write lock, before anything else reads a section.
-static const char* s_partition = nullptr;
+// The migration firmware's marker: it writes root/schema last, once a store holds the whole config. This firmware never
+// writes it, so a `cfg` without one is either its own or one the migration did not finish filling.
+static constexpr const char* kRootNamespace = "root";
+static constexpr const char* kSchemaKey     = "schema";
+
+// Only changed under the write lock, by Init() and FactoryReset()
+static std::atomic<const char*> s_partition = nullptr;
 
 const char* Config::StorageLabel()
 {
@@ -26,6 +34,69 @@ const char* Config::StorageLabel()
 }
 
 #define CONFIG_LOCK_WRITE() ScopedLock lock__(&Config::Internal::WriteLock())
+
+// Whether the migration marked `cfg` as filled; nullopt when it could not be read.
+static std::optional<bool> cfgIsMarked()
+{
+  auto handle    = Config::Nvs::Handle::OpenForLoad(kPartitionCfg, kRootNamespace);
+  uint8_t schema = 0;
+  if (!handle || !Config::Nvs::Load(*handle, kSchemaKey, schema, 0)) {
+    return std::nullopt;
+  }
+  return schema != 0;
+}
+
+// Whether `ns` in the shared partition holds any key; nullopt when it could not be read. The namespace itself existing
+// says nothing: it stays when its keys are erased.
+static std::optional<bool> sharedHoldsKeys(const char* ns)
+{
+  auto handle = Config::Nvs::Handle::OpenForLoad(kPartitionShared, ns);
+  bool found  = false;
+  if (!handle || !handle->ForEachKey(NVS_TYPE_ANY, [&](const char*) { found = true; })) {
+    return std::nullopt;
+  }
+  return found;
+}
+
+// Whether the shared partition holds any of the config; nullopt when it could not be read.
+static std::optional<bool> sharedHoldsConfig()
+{
+  auto held = sharedHoldsKeys(kRootNamespace);
+  for (auto* section = Config::SectionBase::First(); section != nullptr && held == false; section = section->Next()) {
+    for (const char* ns : section->Info().namespaces) {
+      held = sharedHoldsKeys(ns);
+      if (held != false) {
+        break;
+      }
+    }
+  }
+  return held;
+}
+
+// Requires the write lock. Removes the config a migration may have left in the shared partition, the marker last, so
+// the migration firmware still sees an interrupted purge as a copy to deal with.
+static bool purgeSharedConfig()
+{
+  bool ok = true;
+  for (auto* section = Config::SectionBase::First(); section != nullptr; section = section->Next()) {
+    for (const char* ns : section->Info().namespaces) {
+      ok &= Config::Nvs::PurgeNamespace(kPartitionShared, ns);
+    }
+  }
+  return ok && Config::Nvs::PurgeNamespace(kPartitionShared, kRootNamespace);
+}
+
+// Whether the document has an escaped NUL (u0000) in a string. Backslashes only occur in strings, and always start an escape there; a raw
+// NUL byte already ends the parse.
+static bool hasEscapedNul(std::string_view json)
+{
+  for (std::size_t i = json.find('\\'); i != std::string_view::npos; i = json.find('\\', i + 2)) {
+    if (json.substr(i + 1, 5) == "u0000") {
+      return true;
+    }
+  }
+  return false;
+}
 
 // Requires the write lock. Stages `root` in every section; on success commits each.
 static bool applyDocument(JSON::JsonView root)
@@ -63,36 +134,84 @@ void Config::Init()
 {
   CONFIG_LOCK_WRITE();
 
-  s_partition = Config::Nvs::InitPartition(kPartitionCfg, false) ? kPartitionCfg : nullptr;
-  if (s_partition == nullptr) {
+  const char* partition = Config::Nvs::InitPartition(kPartitionCfg, false) ? kPartitionCfg : nullptr;
+  s_partition           = partition;
+  if (partition == nullptr) {
     OS_LOGE(TAG, "The cfg partition is unusable; running on defaults in RAM, nothing will be saved");
   }
 
   for (auto* section = SectionBase::First(); section != nullptr; section = section->Next()) {
     if (!section->Load()) {
       // The section runs on its defaults, but flash is left alone: erasing it would take every key with it (all WiFi
-      // networks). Its next save rewrites every key.
-      OS_LOGE(TAG, "Failed to load the %s config from %s, running it on the defaults", section->Info().name, s_partition);
+      // networks). Its next update tries the load again, and is refused while it keeps failing.
+      OS_LOGE(TAG, "Failed to load the %s config from %s, running it on the defaults", section->Info().name, kPartitionCfg);
     }
   }
-  if (s_partition != nullptr) {
-    OS_LOGI(TAG, "Loaded config from %s", s_partition);
+  if (partition != nullptr) {
+    OS_LOGI(TAG, "Loaded config from %s", partition);
   }
 }
 
-void Config::FactoryReset()
+bool Config::HasUsableStore()
 {
   CONFIG_LOCK_WRITE();
 
-  bool ok = true;
-  for (auto* section = SectionBase::First(); section != nullptr; section = section->Next()) {
-    ok &= section->Reset();
+  if (s_partition == nullptr) {
+    OS_LOGE(TAG, "The config store is not usable: cfg did not open");
+    return false;
   }
-  if (!ok) {
-    OS_PANIC(TAG, "Failed to reset the config. Recommend formatting microcontroller and re-flashing firmware");
+  for (auto* section = SectionBase::First(); section != nullptr; section = section->Next()) {
+    if (section->LoadFailed()) {
+      OS_LOGE(TAG, "The config store is not usable: the %s config could not be read", section->Info().name);
+      return false;
+    }
   }
 
-  OS_LOGI(TAG, "Factory reset complete");
+  // A marked cfg is complete, whatever copy the migration did not get to clean up in the shared partition
+  const std::optional<bool> marked = cfgIsMarked();
+  if (marked == true) {
+    return true;
+  }
+  if (!marked.has_value()) {
+    OS_LOGE(TAG, "The config store is not usable: the marker in cfg could not be read");
+    return false;
+  }
+  const std::optional<bool> leftBehind = sharedHoldsConfig();
+  if (leftBehind != false) {
+    OS_LOGE(TAG, "The config store is not usable: %s", leftBehind.has_value() ? "the config was never moved out of the shared nvs partition" : "the shared nvs partition could not be read");
+    return false;
+  }
+  return true;
+}
+
+bool Config::FactoryReset()
+{
+  CONFIG_LOCK_WRITE();
+
+  // Before cfg: while cfg still has its marker, nothing takes a half-purged shared copy for the config
+  const bool purged = purgeSharedConfig();
+  if (!purged) {
+    OS_LOGE(TAG, "Failed to remove the config copy from the shared nvs partition");
+  }
+
+  if (!Nvs::FormatPartition(kPartitionCfg)) {
+    OS_LOGE(TAG, "Failed to erase the config store; stored settings may still be on flash");
+    // Keep running as before, on whatever still opens
+    s_partition = Nvs::InitPartition(kPartitionCfg, false) ? kPartitionCfg : nullptr;
+    for (auto* section = SectionBase::First(); section != nullptr; section = section->Next()) {
+      section->DistrustFlash();
+    }
+    return false;
+  }
+
+  s_partition = kPartitionCfg;
+  for (auto* section = SectionBase::First(); section != nullptr; section = section->Next()) {
+    section->PublishDefaults();
+  }
+  if (purged) {
+    OS_LOGI(TAG, "Factory reset complete");
+  }
+  return purged;
 }
 
 std::string Config::GetAsJSON(bool withSensitiveData)
@@ -106,7 +225,11 @@ std::string Config::GetAsJSON(bool withSensitiveData)
   }
   json_gen_end_object(gen);
 
-  return writer.finish();
+  std::string json = writer.finish();
+  if (writer.failed()) {
+    OS_LOGE(TAG, "Failed to render the config as JSON: a stored string is not valid UTF-8");
+  }
+  return json;
 }
 
 bool Config::SaveFromJSON(std::string_view json)
@@ -116,7 +239,15 @@ bool Config::SaveFromJSON(std::string_view json)
     OS_LOGE(TAG, "Failed to parse JSON");
     return false;
   }
+  if (hasEscapedNul(json)) {
+    OS_LOGE(TAG, "The config has a NUL character in a string, which cannot be stored");
+    return false;
+  }
 
   CONFIG_LOCK_WRITE();
+  if (s_partition == nullptr) {
+    OS_LOGE(TAG, "No usable config store, nothing can be saved");
+    return false;
+  }
   return applyDocument(doc.root());
 }

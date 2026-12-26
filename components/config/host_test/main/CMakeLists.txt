@@ -12,6 +12,7 @@ idf_component_register(
                "test_defaults.cpp"    # empty store / missing namespaces / missing keys
                "test_corrupt.cpp"     # malformed blobs and JSON
                "test_storage.cpp"     # the store is cfg, the registry, mistyped keys
+               "test_faults.cpp"      # an unusable cfg, failed reads / writes / erases, a config left in the shared nvs
                # The framework
                "${_components}/config/src/Nvs.cpp"
                "${_components}/config/src/Parse.cpp"
@@ -50,6 +51,14 @@ idf_component_register(
                espressif__jsmn
                espressif__json_generator
   WHOLE_ARCHIVE  # keep the auto-registered TEST_CASEs (and the sections' registry entries) from being stripped
+)
+
+# NVS calls the tests can make fail (NvsFaults in config_test_helpers.h). The call sites are in other object files than
+# the definitions, which is what --wrap needs.
+target_link_options(${COMPONENT_LIB} INTERFACE
+  "-Wl,--wrap=nvs_flash_init_partition"
+  "-Wl,--wrap=nvs_flash_erase_partition"
+  "-Wl,--wrap=nvs_open_from_partition"
 )
 
 # Same as the config component itself.

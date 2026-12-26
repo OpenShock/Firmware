@@ -34,6 +34,16 @@ bool Nvs::InitPartition(const char* label, bool eraseNewer)
   return true;
 }
 
+bool Nvs::FormatPartition(const char* label)
+{
+  esp_err_t err = nvs_flash_erase_partition(label);  // closes the partition first when it is up
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "Failed to erase NVS partition %s: %s", label, esp_err_to_name(err));
+    return false;
+  }
+  return InitPartition(label, false);
+}
+
 std::optional<Nvs::Handle> Nvs::Handle::OpenForWrite(const char* partition, const char* ns)
 {
   nvs_handle_t handle = 0;
@@ -209,9 +219,10 @@ bool Nvs::Handle::Erase(const char* key)
   }
   return checkWrite(err, key);
 }
-bool Nvs::Handle::EraseAll()
+bool Nvs::Handle::PurgeAll()
 {
-  return checkWrite(nvs_erase_all(m_handle), "*");
+  // Erasing only marks the keys deleted, and purging only overwrites what is marked
+  return checkWrite(nvs_erase_all(m_handle), "*") && checkWrite(nvs_purge_all(m_handle), "*");
 }
 bool Nvs::Handle::Commit()
 {
@@ -284,7 +295,7 @@ bool Nvs::Load(const Handle& handle, const char* key, std::string& out, std::str
   return false;
 }
 
-bool Nvs::EraseNamespace(const char* partition, const char* ns)
+bool Nvs::PurgeNamespace(const char* partition, const char* ns)
 {
   // Looked up read-only first: a read-write open creates the namespace, which one that is not there must not do
   auto existing = Handle::OpenForLoad(partition, ns);
@@ -296,5 +307,5 @@ bool Nvs::EraseNamespace(const char* partition, const char* ns)
   }
   existing.reset();
   auto handle = Handle::OpenForWrite(partition, ns);
-  return handle && handle->EraseAll() && handle->Commit();
+  return handle && handle->PurgeAll() && handle->Commit();
 }

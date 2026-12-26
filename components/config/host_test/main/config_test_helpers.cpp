@@ -4,6 +4,7 @@
 
 #include "unity.h"
 
+#include <esp_partition.h>
 #include <nvs_flash.h>
 
 #include <cstring>
@@ -12,7 +13,53 @@
 
 using namespace OpenShock;
 
+static ConfigTest::NvsFaults* s_faults = nullptr;
+
+// Linked in place of the NVS functions (--wrap in CMakeLists.txt)
+extern "C" {
+esp_err_t __real_nvs_flash_init_partition(const char* label);
+esp_err_t __real_nvs_flash_erase_partition(const char* label);
+esp_err_t __real_nvs_open_from_partition(const char* partition, const char* ns, nvs_open_mode_t mode, nvs_handle_t* out);
+
+esp_err_t __wrap_nvs_flash_init_partition(const char* label)
+{
+  if (s_faults != nullptr && s_faults->initCfg != ESP_OK && std::strcmp(label, "cfg") == 0) {
+    return s_faults->initCfg;
+  }
+  return __real_nvs_flash_init_partition(label);
+}
+
+esp_err_t __wrap_nvs_flash_erase_partition(const char* label)
+{
+  if (s_faults != nullptr && s_faults->eraseCfg != ESP_OK && std::strcmp(label, "cfg") == 0) {
+    return s_faults->eraseCfg;
+  }
+  return __real_nvs_flash_erase_partition(label);
+}
+
+esp_err_t __wrap_nvs_open_from_partition(const char* partition, const char* ns, nvs_open_mode_t mode, nvs_handle_t* out)
+{
+  if (s_faults != nullptr && std::strcmp(partition, s_faults->partition) == 0) {
+    const char* failing = mode == NVS_READONLY ? s_faults->readNs : s_faults->writeNs;
+    if (failing != nullptr && std::strcmp(ns, failing) == 0) {
+      return ESP_FAIL;
+    }
+  }
+  return __real_nvs_open_from_partition(partition, ns, mode, out);
+}
+}
+
 namespace ConfigTest {
+  NvsFaults::NvsFaults()
+  {
+    s_faults = this;
+  }
+
+  NvsFaults::~NvsFaults()
+  {
+    s_faults = nullptr;
+  }
+
   bool Full::SaveNvs(const char* partition) const
   {
     return rf.SaveNvs(partition, nullptr) && wifi.SaveNvs(partition, nullptr) && captivePortal.SaveNvs(partition, nullptr) && backend.SaveNvs(partition, nullptr) && serialInput.SaveNvs(partition, nullptr) && otaUpdate.SaveNvs(partition, nullptr)
@@ -42,10 +89,22 @@ namespace ConfigTest {
 
   void WipeStore()
   {
-    nvs_flash_deinit_partition(Keys::kPartitionCfg);  // ESP_ERR_NVS_NOT_INITIALIZED when it is not up, which is fine
-    TEST_ASSERT_EQUAL(ESP_OK, nvs_flash_erase_partition(Keys::kPartitionCfg));
-    // Back up right away, so a test can write straight into the store; Config::Init's own init is then a no-op
-    TEST_ASSERT_EQUAL(ESP_OK, nvs_flash_init_partition(Keys::kPartitionCfg));
+    for (const char* label : {Keys::kPartitionCfg, Keys::kPartitionShared}) {
+      nvs_flash_deinit_partition(label);  // ESP_ERR_NVS_NOT_INITIALIZED when it is not up, which is fine
+      TEST_ASSERT_EQUAL(ESP_OK, nvs_flash_erase_partition(label));
+      // Back up right away, so a test can write straight into the store; Config::Init's own init is then a no-op.
+      // app_main brings up the shared one before Config::Init.
+      TEST_ASSERT_EQUAL(ESP_OK, nvs_flash_init_partition(label));
+    }
+  }
+
+  bool RawFlashContains(const char* partition, const std::string& text)
+  {
+    const esp_partition_t* found = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, partition);
+    TEST_ASSERT_NOT_NULL(found);
+    std::string raw(found->size, '\0');
+    TEST_ASSERT_EQUAL(ESP_OK, esp_partition_read(found, 0, raw.data(), raw.size()));
+    return raw.find(text) != std::string::npos;
   }
 
   void InitDefault()

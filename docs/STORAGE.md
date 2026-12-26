@@ -48,14 +48,21 @@ booleans through `Parse::JsonBool`) and `ToJSON`, and one `Config::Section<T>` f
 `SectionValue` concept in `config/Section.h` is the contract). It joins `jsonconfig` and factory reset through the
 section registry. The config has no FlatBuffers form: the portal's Ready message carries only the settings it shows.
 A load opens its namespace with `Nvs::Handle::OpenForLoad`: a namespace never written reads every key as its
-default, an open that failed fails the load, and a failed load runs the section on its defaults without trusting
-flash. A save goes through `Nvs::Saver`, which writes only the members that differ from the previous value.
+default, an open that failed fails the load, and a failed load runs the section on its defaults. An update of such a
+section loads it again first and is refused while that fails, so the defaults never replace settings nobody could read;
+only a `jsonconfig` import or a factory reset does. A save goes through `Nvs::Saver`, which writes only the members that differ from the previous value.
 
 Where the store is:
 
 - `cfg`. An empty store reads as the defaults; nothing is written until a value changes, so a value left at its
   default follows the firmware's default.
-- Without a usable `cfg`, the hub runs on defaults in RAM and logs it.
+- Without a usable `cfg`, the hub runs on defaults in RAM and logs it. Every save then fails, so nothing is reported
+  as saved that a restart would undo.
+- `Config::HasUsableStore()` says whether the hub runs on its stored config, for deciding whether to keep a new image:
+  `cfg` is open, every section was read, and either `cfg` has the migration firmware's `root/schema` marker or none of
+  the config is left in the shared `nvs`. It does not check for free space.
+- Factory reset erases the whole `cfg` partition, whatever NVS format it is in, and overwrites any config a migration
+  left in the shared `nvs`. It is also the way out for a hub whose leftover copy is no longer wanted.
 
 The shared `nvs` belongs to ESP-IDF (PHY calibration cache) and may be erased at any time; nothing of OpenShock's is
 kept there. The WiFi driver's own NVS store is compiled out (`CONFIG_ESP_WIFI_NVS_ENABLED=n`). `sysinfo` on the serial
