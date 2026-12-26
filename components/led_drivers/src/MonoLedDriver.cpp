@@ -107,14 +107,26 @@ bool MonoLedDriver::enterSleep()
   return true;
 }
 
-void MonoLedDriver::exitSleep()
+bool MonoLedDriver::exitSleep()
 {
   // The output comes back with the next apply(): ledc_update_duty enables it again
-  ledc_timer_resume(OS_LEDC_SPEED, OS_LEDC_TIMER);
+  esp_err_t err = ledc_timer_resume(OS_LEDC_SPEED, OS_LEDC_TIMER);
+  if (err != ESP_OK) {
+    OS_LOGW(TAG, "Failed to resume the LED timer after sleep: %s", esp_err_to_name(err));
+    return false;
+  }
+  return true;
 }
 
-void MonoLedDriver::apply(const State& state)
+bool MonoLedDriver::apply(const State& state)
 {
-  ledc_set_duty(OS_LEDC_SPEED, OS_LEDC_CHANNEL, state.level ? m_brightness.load() : 0);
-  ledc_update_duty(OS_LEDC_SPEED, OS_LEDC_CHANNEL);
+  esp_err_t err = ledc_set_duty(OS_LEDC_SPEED, OS_LEDC_CHANNEL, state.level ? m_brightness.load() : 0);
+  if (err == ESP_OK) {
+    err = ledc_update_duty(OS_LEDC_SPEED, OS_LEDC_CHANNEL);
+  }
+  if (err != ESP_OK) {
+    OS_LOGW(TAG, "Failed to set the LED output: %s", esp_err_to_name(err));
+    return false;
+  }
+  return true;
 }

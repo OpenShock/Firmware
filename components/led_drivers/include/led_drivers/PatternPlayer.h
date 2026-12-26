@@ -60,12 +60,14 @@ namespace OpenShock {
     PatternPlayer() = default;
     virtual ~PatternPlayer() { stopTask(); }
 
-    virtual void apply(const State& state) = 0;
+    /// @brief Shows `state`. False when it did not reach the LED: it is tried again while the state lasts.
+    virtual bool apply(const State& state) = 0;
     /// @brief Turns the LED off and stops what drives it, so the hardware rests. False when the LED may still be lit:
     ///        the hardware stays awake and enterSleep() is tried again.
     virtual bool enterSleep() = 0;
-    /// @brief Undoes enterSleep(); the next apply() then shows a state as usual.
-    virtual void exitSleep() = 0;
+    /// @brief Undoes enterSleep(); the next apply() then shows a state as usual. False when the hardware did not come
+    ///        back: it is tried again.
+    virtual bool exitSleep() = 0;
 
     /// @brief Whether the hardware is resting. Pattern task only, or after stopTask() (a destructor deciding what to undo).
     bool isAsleep() const { return m_asleep; }
@@ -98,12 +100,15 @@ namespace OpenShock {
 
         if (sleep && !m_asleep) {
           if (!enterSleep()) {
-            TaskUtils::WaitForNotify(pdMS_TO_TICKS(kSleepRetryMs));  // Or sooner, for a new pattern or a stop
+            TaskUtils::WaitForNotify(pdMS_TO_TICKS(kRetryMs));  // Or sooner, for a new pattern or a stop
             continue;
           }
           m_asleep = true;
         } else if (!pattern.empty() && m_asleep) {
-          exitSleep();
+          if (!exitSleep()) {
+            TaskUtils::WaitForNotify(pdMS_TO_TICKS(kRetryMs));
+            continue;
+          }
           m_asleep = false;
         }
 
@@ -113,17 +118,27 @@ namespace OpenShock {
         }
 
         for (const State& state : pattern) {
-          apply(state);
-
-          // Sleep for the state's duration, but wake immediately on a new pattern or a stop request
-          if (TaskUtils::WaitForNotify(pdMS_TO_TICKS(state.duration)) != 0) {
+          if (!show(state)) {
             break;
           }
         }
       }
     }
 
-    static constexpr uint32_t kSleepRetryMs = 100;
+    // Shows one state for its duration. False when woken early, by a new pattern or a stop request.
+    bool show(const State& state)
+    {
+      uint32_t remainingMs = state.duration;
+      while (!apply(state) && remainingMs > kRetryMs) {
+        if (TaskUtils::WaitForNotify(pdMS_TO_TICKS(kRetryMs)) != 0) {
+          return false;
+        }
+        remainingMs -= kRetryMs;
+      }
+      return TaskUtils::WaitForNotify(pdMS_TO_TICKS(remainingMs)) == 0;
+    }
+
+    static constexpr uint32_t kRetryMs = 100;
 
     SimpleMutex m_patternMutex;
     std::vector<State> m_pattern;   // Guarded by m_patternMutex
