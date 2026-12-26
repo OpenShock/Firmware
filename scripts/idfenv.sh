@@ -3,6 +3,7 @@
 #
 #     . scripts/idfenv.sh
 #
+# Returns non-zero, with the environment untouched, when no ESP-IDF could be activated.
 # Also usable as a CLion toolchain "environment file", so every CMake profile sees ESP-IDF.
 # The environment comes from scripts/utils/idfenv.py --dump (KEY=VALUE lines).
 
@@ -16,19 +17,19 @@ else
 fi
 _idfenv_dir=$(CDPATH= cd -- "$(dirname -- "$_idfenv_src")" && pwd)
 
-if _idfenv_dump=$(python3 "$_idfenv_dir/utils/idfenv.py" --dump 2>/dev/null || python "$_idfenv_dir/utils/idfenv.py" --dump); then
-  _idfenv_old_ifs=$IFS
-  IFS='
-'
-  for _idfenv_line in $_idfenv_dump; do
-    case $_idfenv_line in
-      PYTHON=*) ;;
-      *=*) export "$_idfenv_line" ;;
-    esac
-  done
-  IFS=$_idfenv_old_ifs
-  unset _idfenv_old_ifs _idfenv_line
-else
+if ! _idfenv_dump=$(python3 "$_idfenv_dir/utils/idfenv.py" --dump 2>/dev/null || python "$_idfenv_dir/utils/idfenv.py" --dump); then
   echo 'idfenv: no ESP-IDF install found - run the ESP-IDF export script instead' >&2
+  unset _idfenv_src _idfenv_dir _idfenv_dump
+  return 1
 fi
-unset _idfenv_src _idfenv_dir _idfenv_dump
+
+# Read line by line rather than word-split: zsh does not split an unquoted variable, and the others expand globs in it.
+while IFS= read -r _idfenv_line; do
+  case $_idfenv_line in
+    PYTHON=*) ;;
+    *=*) export "${_idfenv_line?}" ;;
+  esac
+done <<_IDFENV_EOF
+$_idfenv_dump
+_IDFENV_EOF
+unset _idfenv_src _idfenv_dir _idfenv_dump _idfenv_line

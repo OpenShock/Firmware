@@ -70,6 +70,8 @@ def resolve_version(is_git_tag: bool, head_ref: str, short_sha: str, latest: sem
 
     if not is_git_tag:
         suffix = sanitize(head_ref.split('/')[-1])
+        if suffix.isdigit():
+            suffix = f'branch-{suffix}'  # A number would sort as one, and semver refuses a leading zero (fix/007)
         if suffix:
             version += f'-{suffix}'
         version += f'+{short_sha}'
@@ -78,6 +80,8 @@ def resolve_version(is_git_tag: bool, head_ref: str, short_sha: str, latest: sem
             version += f'-{latest.prerelease}'
         if latest.build:
             version += f'+{latest.build}'
+    if parse_version(version) is None:
+        fail(f'Derived version "{version}" for {head_ref} is not valid semver')
     return version
 
 

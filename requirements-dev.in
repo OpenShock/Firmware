@@ -1,0 +1,6 @@
+# Test and lint dependencies for the scripts in scripts/, installed next to requirements.txt.
+# Kept apart from it so the jobs that hold the repository-server publish credential do not install a test runner.
+-c requirements.txt
+mypy==2.4.0
+pytest==9.1.1
+ruff==0.17.2

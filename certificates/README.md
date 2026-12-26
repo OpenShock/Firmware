@@ -5,10 +5,11 @@ the ESP32. The build packs `cacert-merged.pem` into the flash image via ESP-IDF'
 certificate-bundle step, and the ESP32 verifies every TLS server (gateway WebSocket, HTTP/OTA)
 against it.
 
-`certificates/cert_bundle.py` manages the store. It has two subcommands:
+`certificates/cert_bundle.py` manages the store. It has three subcommands:
 
 ```sh
 python3 cert_bundle.py generate   # (default) rebuild cacert-curl.pem + cacert-merged.pem
+python3 cert_bundle.py merge      # rebuild cacert-merged.pem from the committed cacert-curl.pem, offline
 python3 cert_bundle.py audit      # audit expiry + live-endpoint relevance (used by CI)
 ```
 
@@ -17,7 +18,7 @@ python3 cert_bundle.py audit      # audit expiry + live-endpoint relevance (used
 | File | What it is | Packed into firmware? |
 |---|---|---|
 | `cacert-curl.pem` | **Verbatim** curl/Mozilla CA extract, exactly as downloaded. Its `sha256sum` matches curl's published hash. | No (reference/base only) |
-| `cacert-merged.pem` | Generated: the base **plus** `pinned_certs/*.pem` (plus any local `custom_certs/*.pem`), de-duplicated, with an OpenShock header banner instead of curl's. | **Yes** |
+| `cacert-merged.pem` | Generated: the base, less any root that has expired, **plus** `pinned_certs/*.pem` (plus any local `custom_certs/*.pem`), de-duplicated, with an OpenShock header banner instead of curl's. | **Yes** |
 
 Both are tracked and committed. `cacert-merged.pem` is what actually ships; `cacert-curl.pem`
 exists so the base can be independently checksum-verified against curl.
@@ -65,7 +66,11 @@ The script will:
 - Download curl's published checksum and verify the download matches it
 - Parse/validate the base + `pinned_certs/*.pem` (+ any `custom_certs/*.pem`)
 - Reject non-CA pins, duplicate subjects, and already-expired pins; de-dup identical certs
+- Leave out base roots that have expired (`cacert-curl.pem` keeps them, so its checksum still matches curl's)
 - Write `cacert-curl.pem` (verbatim base) and `cacert-merged.pem` (base + pinned + custom)
+
+After a change to `pinned_certs/` only, or when the audit reports an expired base root, run `cert_bundle.py merge`
+instead. It downloads nothing and leaves `cacert-curl.pem` alone, so step 2 does not apply.
 
 ### 2. **Mandatory Manual Verification**
 
@@ -97,8 +102,8 @@ via ESP-IDF's certificate-bundle step (`CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE
 `sdkconfig.defaults`).
 
 > ⚠️ **Build gotcha:** the ESP-IDF cert-bundle step does not always detect a changed
-> `cacert-merged.pem`. After regenerating, delete `.pio/build/<env>/x509_crt_bundle*` (or do a
-> clean build) or the firmware may silently ship the previous bundle.
+> `cacert-merged.pem`. After regenerating, do a clean build (`python scripts/build.py <board> fullclean`,
+> then build again) or the firmware may silently ship the previous bundle.
 
 ## Pinned Certificates (`pinned_certs/`)
 
@@ -116,11 +121,14 @@ source (e.g. the CA's own repository plus Cloudflare's `cfssl_trust`), then drop
 
 - **Expiry**: checks every cert in `cacert-merged.pem`. A still-needed pinned root that is
   expired or within the warn window (`PINNED_CERT_EXPIRY_WARN_DAYS`, default 90) fails the job
-  so we rotate it in time.
-- **Relevance**: probes `api.openshock.app` / `api.openshock.dev` and works out which anchor
-  each requires. A pinned root that **no** reachable endpoint chains through anymore is dead
+  so we rotate it in time. An expired base root also fails it, with its own message: rebuild the
+  bundle, no pin needs rotating.
+- **Relevance**: probes the endpoints a hub connects to and works out which anchor each requires.
+  The API hosts and the repository server are in the script (`MONITORED_DOMAINS`). The gateways and
+  the host artifacts are downloaded from are chosen by those servers, so list them in the repository
+  variable `CERT_AUDIT_EXTRA_DOMAINS` (space or comma separated). A pinned root that **no** reachable endpoint chains through anymore is dead
   weight; the workflow opens a PR that deletes it and regenerates the bundle. (Fail-safe: if a
-  probe is unreachable, nothing is retired.)
+  probe is unreachable or that variable is unset, nothing is retired.)
 
 This is what makes the pins self-cleaning: once the servers stop sending a legacy cross-signed
 root, the corresponding pin is automatically proposed for removal.
@@ -148,7 +156,7 @@ Drop them in `custom_certs/` locally; this directory is **git-ignored** and neve
 - Pinned roots are explicit, fingerprint-verified additions, and are expiry/relevance-audited
 - The merged store is de-duplicated and cannot contain the same certificate twice
 - Custom certificates explicitly extend trust and are opt-in, local-only
-- `cacert-merged.pem` = verified curl base + `pinned_certs/` (+ local `custom_certs/`)
+- `cacert-merged.pem` = verified curl base, less expired roots, + `pinned_certs/` (+ local `custom_certs/`)
 
 ## References
 

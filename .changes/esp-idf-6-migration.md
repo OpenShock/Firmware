@@ -11,4 +11,4 @@ You won't see a pile of new buttons from this release; most of the work is under
 
 Just about every part of the firmware was touched along the way: WiFi and networking, the way settings are stored, the radio that talks to your shockers, the status LEDs, and the serial console. Everything has been retested and put back together on the new foundation.
 
-Because this rework runs so deep, we're treating it as a major release. It flashes and runs like any other update, and your existing setup carries over.
+Because this rework runs so deep, we're treating it as a major release. A 1.x hub installs it over the air and your existing setup carries over, but there is no way back to 1.x without setting the hub up again over USB.

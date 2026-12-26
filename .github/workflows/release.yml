@@ -3,6 +3,12 @@ name: release
 on:
   # Releases are cut manually, never on push. Run from beta for an rc, from master for a stable release.
   workflow_dispatch:
+    inputs:
+      resume-run:
+        description: 'Run id of a release run that failed after pushing its tag: stage the draft from the files it prepared'
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: release-${{ github.ref }}
@@ -10,6 +16,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read # The files of the run being resumed
 
 defaults:
   run:
@@ -40,11 +47,23 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+      # Everything up to the draft is skipped when resuming: the commit and the tag are pushed, the change files consumed
+      - name: Fetch the release files of the run being resumed
+        if: ${{ inputs.resume-run != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-files
+          path: release-files
+          run-id: ${{ inputs.resume-run }}
+          github-token: ${{ github.token }}
+
       - name: Rebase on top of latest remote
+        if: ${{ inputs.resume-run == '' }}
         run: git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
 
       - name: Run release tool
         id: meta
+        if: ${{ inputs.resume-run == '' }}
         uses: OpenShock/release-tool@50f3d4be9462cb69931d134fd4df2a4f5fcd1c5e  # v1.0.1
         with:
           mode: release
@@ -55,12 +74,34 @@ jobs:
 
       # release-tool leaves the tag empty when no change files accumulated since the last tag
       - name: Fail if there is nothing to release
-        if: steps.meta.outputs.tag == ''
+        if: ${{ inputs.resume-run == '' && steps.meta.outputs.tag == '' }}
         run: |
           echo "::error::No change files present since the last tag - nothing to release."
           exit 1
 
+      # Before anything is pushed: afterwards the change files are gone and release-tool cannot produce these again
+      - name: Collect the release files
+        if: ${{ inputs.resume-run == '' }}
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-files"
+          cp release.json release-notes.md "$RUNNER_TEMP/release-files/"
+          python3 -c 'import json, os; print(json.dumps({"tag": os.environ["TAG"], "prerelease": os.environ["PRERELEASE"]}))' \
+            > "$RUNNER_TEMP/release-files/meta.json"
+
+      - name: Keep the release files for a resume
+        if: ${{ inputs.resume-run == '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release-files
+          if-no-files-found: error
+
       - name: Push commit and tag
+        if: ${{ inputs.resume-run == '' }}
         uses: OpenShock/actions/publish-tag@21ca2d511bca92cf24fb502fa302f82700822584  # v1.1.1
         with:
           tag: ${{ steps.meta.outputs.tag }}
@@ -69,11 +110,6 @@ jobs:
       - name: Stage GitHub Release (draft)
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
-        run: |
-          ARGS=("$TAG" "release.json" --title "$TAG" --notes-file release-notes.md --draft)
-          if [ "$PRERELEASE" = "true" ]; then
-            ARGS+=(--prerelease)
-          fi
-          gh release create "${ARGS[@]}"
+          RELEASE_DIR: ${{ inputs.resume-run != '' && 'release-files' || format('{0}/release-files', runner.temp) }}
+          RESUMED: ${{ inputs.resume-run != '' }}
+        run: python3 scripts/stage_release.py

@@ -2,7 +2,7 @@
 """Refuse a run that may not publish the version and channel get_vars resolved.
 
 These are the repository's rules, not the server's: that a stable release descends from master and that a maintainer staged a draft for it.
-They apply to prod only; a dev publish reaches no device.
+They apply to prod only; a dev publish reaches no device, so it may not carry a rollout to 1.x hubs (LEGACY_CDN) either.
 """
 
 import time
@@ -13,9 +13,14 @@ import requests
 from utils.channels import CHANNEL_BRANCH, DRAFT_CHANNELS
 from utils.gha import env, fail, notice, require_env
 from utils.github_api import GitHubError, github_get
+from utils.versions import BRIDGE_MAJOR, is_bridge_version
 
 DRAFT_ATTEMPTS = 12
 DRAFT_INTERVAL = 5
+
+# TEMPORARY: where the migration firmware for 1.x hubs lives. It never merges into develop, whose builds no longer
+# carry the migration, so a rollout is held to this branch instead of the channel's own.
+BRIDGE_BRANCH = 'migration/firmware-2.0'
 
 
 def github_json(path: str) -> Any:
@@ -28,12 +33,12 @@ def github_json(path: str) -> Any:
         fail(f'GitHub returned {err} for {path}')
 
 
-def require_branch_contains(repo: str, channel: str, sha: str) -> None:
+def require_branch_contains(repo: str, channel: str, sha: str, branch: str | None = None) -> None:
     """A prod publish onto beta or stable has to come from the branch that channel is cut from.
 
-    A tag is not a branch, so the test is containment: compare reports an ancestor of the branch as behind or identical.
+    `branch` names another one for a rollout to 1.x hubs. A tag is not a branch, so the test is containment: compare reports an ancestor of the branch as behind or identical.
     """
-    branch = CHANNEL_BRANCH[channel]
+    branch = branch or CHANNEL_BRANCH[channel]
     status = github_json(f'/repos/{repo}/compare/{branch}...{sha}')['status']
     if status not in ('identical', 'behind'):
         fail(
@@ -65,6 +70,17 @@ def require_staged_draft(repo: str, version: str) -> None:
     )
 
 
+def require_rollout(repo: str, server: str, channel: str, version: str, sha: str) -> None:
+    """A rollout to fielded 1.x hubs: the 2.x-numbered bridge, from its branch, on prod's develop channel."""
+    if server != 'prod' or channel != 'develop':
+        fail(f'A legacy-cdn rollout publishes to the develop channel on prod, not to {channel} on {server}.')
+    if not is_bridge_version(version):
+        fail(
+            f'A legacy-cdn rollout has to be numbered {BRIDGE_MAJOR}.x, not {version}: 1.x cannot reach 2.0 over the air.'
+        )
+    require_branch_contains(repo, channel, sha, BRIDGE_BRANCH)
+
+
 def main() -> int:
     require_env('SERVER', 'REPO', 'SHA', 'VERSION', 'CHANNEL', 'GITHUB_TOKEN')
 
@@ -75,6 +91,10 @@ def main() -> int:
     channel = env('CHANNEL')
 
     print(f'Publishing {version} to the {channel} channel on {server}.')
+
+    if env('LEGACY_CDN') == 'true':
+        require_rollout(repo, server, channel, version, sha)
+        return 0
 
     if server != 'prod':
         notice('Publishing to dev, so none of the production rules apply.')

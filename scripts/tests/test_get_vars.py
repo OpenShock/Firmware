@@ -167,3 +167,18 @@ def test_main_refuses_a_channel_the_server_does_not_know(run_main, monkeypatch, 
 def test_main_refuses_an_unknown_board(run_main, capsys):
     with fails_with(capsys, r'Unknown board\(s\) requested: No-Such-Board'):
         run_main('refs/heads/develop', 'OpenShock-Core-V2, No-Such-Board')
+
+
+@pytest.mark.parametrize(
+    'branch, expected', [('fix/007', '1.4.0-branch-007+01234567'), ('fix/12', '1.4.0-branch-12+01234567')]
+)
+def test_main_on_a_numbered_branch_derives_a_valid_version(run_main, branch, expected):
+    outputs, _ = run_main(f'refs/heads/{branch}')
+    assert outputs['version'] == expected
+    assert get_vars.parse_version(outputs['version']) is not None
+
+
+def test_main_refuses_a_version_that_is_not_semver(run_main, monkeypatch, capsys):
+    monkeypatch.setenv('RELEASE_NEXT_VERSION', '2.0')
+    with fails_with(capsys, 'Derived version "2.0-develop.01234567" for develop is not valid semver'):
+        run_main('refs/heads/develop')

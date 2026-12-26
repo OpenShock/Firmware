@@ -30,5 +30,5 @@ The hub keeps its settings in the chip's NVS key-value store instead of a single
 
 ## Notices
 - warning: **Settings changed on 1.x after a downgrade replace the ones in this firmware when you update again.**
-- warning: **1.x firmware does not see settings changed after this update.** Downgrading to 1.x brings back the settings the hub had before updating, as long as the partition layout has not been migrated yet. Re-enter any WiFi networks or pairing you changed since.
+- warning: **1.x firmware does not see settings changed after this update.** Downgrading to 1.x brings back the settings the hub had before updating, as long as the partition layout has not been migrated yet. Once the layout changes, 1.x cannot boot.
 - warning: Until the partition layout is migrated the settings live in the chip's shared NVS partition. If that partition cannot be read, the hub starts with default settings, does not save changes and leaves the stored ones alone. Restart it to try again, or use `factoryreset` over serial to start over.

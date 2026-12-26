@@ -60,6 +60,39 @@ def test_prod_unknown_channel_is_refused(monkeypatch, checks, capsys):
     assert checks['branch'] == []
 
 
+# --- a rollout to 1.x hubs ---
+
+
+@pytest.mark.parametrize(
+    'server, channel, version, error',
+    [
+        ('dev', 'develop', '2.0.0-dev.1', 'develop channel on prod, not to develop on dev'),
+        ('prod', 'stable', '2.0.0', 'develop channel on prod, not to stable on prod'),
+        ('prod', 'develop', '1.9.0-dev.1', 'numbered 2.x, not 1.9.0-dev.1'),
+        ('prod', 'develop', '3.0.0-dev.1', 'numbered 2.x, not 3.0.0-dev.1'),
+    ],
+)
+def test_a_rollout_needs_prod_develop_and_a_2x_version(monkeypatch, checks, capsys, server, channel, version, error):
+    monkeypatch.setenv('LEGACY_CDN', 'true')
+    monkeypatch.setenv('VERSION', version)
+    with fails_with(capsys, error):
+        run(monkeypatch, server, channel)
+
+
+@pytest.mark.parametrize('status, allowed', [('behind', True), ('identical', True), ('diverged', False)])
+def test_a_rollout_comes_from_the_migration_branch(monkeypatch, capsys, status, allowed):
+    paths = []
+    monkeypatch.setattr(repo_server_policy, 'github_json', lambda path: paths.append(path) or {'status': status})
+    for name, value in {**ENV, 'VERSION': '2.0.0-dev.1', 'LEGACY_CDN': 'true'}.items():
+        monkeypatch.setenv(name, value)
+    if allowed:
+        assert run(monkeypatch, 'prod', 'develop') == 0
+    else:
+        with fails_with(capsys, 'not contained in migration/firmware-2.0'):
+            run(monkeypatch, 'prod', 'develop')
+    assert paths == [f'/repos/OpenShock/Firmware/compare/migration/firmware-2.0...{"a" * 40}']
+
+
 # --- the checks themselves, against a faked GitHub API ---
 
 

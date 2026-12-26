@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 #
-# OpenShock CA trust store manager. Two subcommands:
+# OpenShock CA trust store manager. Three subcommands:
 #
 #   generate  (default): download curl's CA bundle, SHA-256-verify it, and write two files:
 #                         cacert-curl.pem (the verbatim verified base) and cacert-merged.pem
 #                         (base + pinned_certs/*.pem + local custom_certs/*.pem). Does NOT
 #                         emit a packed x509_crt_bundle; the firmware build converts and
 #                         packs cacert-merged.pem into flash via ESP-IDF's certificate-bundle step.
+#   merge:                rebuild cacert-merged.pem from the committed cacert-curl.pem, without the
+#                         network: after a change to pinned_certs/, or to drop a base root that has
+#                         expired since.
 #   audit:               audit every cert already in cacert-merged.pem (base + pinned + custom):
 #                         flag expiry, and for pinned roots probe the live endpoints to
 #                         decide which are still needed. Reports pins no endpoint chains
-#                         through as removable, and raises an alert on a still-needed cert
-#                         that is expired/expiring. Used by CI.
+#                         through as removable, raises an alert on a still-needed pin that is
+#                         expired/expiring, and reports expired base roots apart from it. Used by CI.
 #
 # Based on Espressif's original certificate bundle generation utility, extended to
 # add SHA-256 verification, deprecation-warning surfacing, atomic writes, pinned/custom
@@ -69,8 +72,8 @@ MANUAL_HASH_PAGE = 'https://curl.se/docs/caextract.html'
 BASE_PEM_FILE = 'cacert-curl.pem'
 
 # The merged trust store packed into firmware (sdkconfig.defaults:
-# CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE_PATH): the verified curl base followed by every
-# pinned (and any local custom) cert.
+# CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE_PATH): the verified curl base, less any root that
+# has expired, followed by every pinned (and any local custom) cert.
 MERGED_PEM_FILE = 'cacert-merged.pem'
 
 # Banner placed at the top of the merged bundle, in place of curl's own header, so it is
@@ -80,9 +83,9 @@ MERGED_BANNER = (
     b'## OpenShock firmware TLS trust store -- MERGED / GENERATED, do not edit by hand.\n'
     b'##\n'
     b'## Produced by certificates/cert_bundle.py. This is what the firmware packs:\n'
-    b'##   the verbatim curl/Mozilla CA extract (see cacert-curl.pem) + certificates/pinned_certs/.\n'
+    b'##   the curl/Mozilla CA extract (see cacert-curl.pem), less its expired roots, + certificates/pinned_certs/.\n'
     b"## Its sha256 intentionally differs from curl's published hash. To change it, edit\n"
-    b'## pinned_certs/ and re-run `cert_bundle.py generate` -- never hand-edit this file.\n'
+    b'## pinned_certs/ and re-run `cert_bundle.py merge` -- never hand-edit this file.\n'
     b'##\n'
 )
 
@@ -329,7 +332,12 @@ def _reject_non_ca(certs: list[LoadedCert], *, kind: str) -> None:
 
 # Endpoints whose live chains decide whether a pinned root is still needed: esp_crt_bundle does no
 # path building, so the required anchor is the issuer of the last cert in the presented chain.
-MONITORED_DOMAINS = ['api.openshock.app', 'api.openshock.dev']
+# The backend, and the repository server OTA asks (the defaults in components/common/Kconfig; a test compares them).
+MONITORED_DOMAINS = ['api.openshock.app', 'api.openshock.dev', 'repo.openshock.dev']
+# The rest of what a hub connects to is decided by those servers at runtime: the gateways and the host artifacts are
+# downloaded from. They are listed (space or comma separated) in this variable. Without it the picture is incomplete,
+# so no pin is retired.
+EXTRA_DOMAINS_ENV = 'CERT_AUDIT_EXTRA_DOMAINS'
 PROBE_TIMEOUT_S = 20
 
 
@@ -373,7 +381,11 @@ def required_anchor_subject(domain: str) -> str | None:
     return _openssl_name(chain[-1], 'issuer')
 
 
-def probe_required_anchors(domains: list[str] = MONITORED_DOMAINS) -> tuple[set[str], bool]:
+def extra_domains() -> list[str]:
+    return os.environ.get(EXTRA_DOMAINS_ENV, '').replace(',', ' ').split()
+
+
+def probe_required_anchors(domains: list[str]) -> tuple[set[str], bool]:
     """The anchor subjects the live endpoints chain through, and whether every probe succeeded."""
     required: set[str] = set()
     probe_ok = True
@@ -391,7 +403,8 @@ def probe_required_anchors(domains: list[str] = MONITORED_DOMAINS) -> tuple[set[
 @dataclass(frozen=True)
 class AuditResult:
     removable: list[str]  # pinned cert files no endpoint chains through anymore
-    alert: bool  # a cert that must stay is expired or about to expire
+    alert: bool  # a pinned cert that must stay is expired or about to expire
+    base_expired: bool = False  # the bundle holds an expired curl root, which rebuilding it drops
 
 
 def classify_bundle(
@@ -406,12 +419,14 @@ def classify_bundle(
     """
     Decide, for every (rfc2253 subject, cert) in the shipped bundle, whether it can be retired or needs rotating.
 
-    - A base root (not pinned) is never retired here, but an expired one alerts; curl's refresh handles the rest.
-    - A pinned root no endpoint requires is removable, but only when every probe succeeded (fail-safe).
+    - A base root (not pinned) is never retired here. An expired one is reported apart from the pins: the bundle has
+      to be rebuilt, no pin rotated.
+    - A pinned root no endpoint requires is removable, but only when every endpoint is known and answered (fail-safe).
     - A pinned root an endpoint requires alerts when it is expired or within `warn_days` of expiry.
     """
     removable: list[str] = []
     alert = False
+    base_expired = False
 
     for subject, cert in bundle:
         days_left = (cert.not_valid_after_utc - now).days
@@ -419,8 +434,8 @@ def classify_bundle(
 
         if pinned_path is None:
             if days_left < 0:
-                log(f'ALERT: shipped root EXPIRED: {subject}')
-                alert = True
+                log(f'EXPIRED base root (rebuild the bundle to drop it): {subject}')
+                base_expired = True
             elif days_left <= warn_days:
                 log(f'note: base root expires in {days_left}d (curl refresh will handle it): {subject}')
             continue
@@ -441,7 +456,7 @@ def classify_bundle(
             log(f'ALERT: pinned root expires in {days_left}d and still required: {pinned_path} [{subject}]')
             alert = True
 
-    return AuditResult(removable, alert)
+    return AuditResult(removable, alert, base_expired)
 
 
 def _emit_gh_outputs(result: AuditResult) -> None:
@@ -452,6 +467,7 @@ def _emit_gh_outputs(result: AuditResult) -> None:
     with open(gh_out, 'a', encoding='utf-8') as f:
         f.write(f'removable={" ".join(result.removable)}\n')
         f.write(f'alert={"true" if result.alert else "false"}\n')
+        f.write(f'base-expired={"true" if result.base_expired else "false"}\n')
 
 
 def audit() -> int:
@@ -460,10 +476,11 @@ def audit() -> int:
       - expiry of all of them;
       - for pinned roots, probe the live endpoints to decide which are still needed.
 
-    Emits GitHub outputs (removable / alert). Returns exit code 1 on a genuine
-    rotate-now alert (a still-needed cert expired/expiring); removal of unneeded pins is
-    left to the workflow's PR step keyed on the `removable` output. Fail-safe: if any
-    monitored endpoint is unreachable, nothing is proposed for removal.
+    Emits GitHub outputs (removable / alert / base-expired). Returns exit code 1 on a genuine
+    rotate-now alert (a still-needed pin expired/expiring) or an expired base root; removal of
+    unneeded pins is left to the workflow's PR step keyed on the `removable` output. Fail-safe:
+    if any monitored endpoint is unreachable, or EXTRA_DOMAINS_ENV does not say what else hubs
+    connect to, nothing is proposed for removal.
     """
     warn_days = _expiry_warn_days()
 
@@ -486,7 +503,11 @@ def audit() -> int:
         f'({len(pinned_by_subject)} pinned); warn window {warn_days}d'
     )
 
-    required, probe_ok = probe_required_anchors()
+    extra = extra_domains()
+    required, probe_ok = probe_required_anchors([*MONITORED_DOMAINS, *extra])
+    if not extra:
+        log(f'{EXTRA_DOMAINS_ENV} is unset: gateways and the artifact host are not checked, so no pin is retired')
+        probe_ok = False
     result = classify_bundle(
         [(_rfc2253_subject(cert), cert) for cert in bundle_certs],
         pinned_by_subject,
@@ -497,9 +518,12 @@ def audit() -> int:
     )
 
     log('')
-    log(f'Summary: {len(result.removable)} removable pin(s), alert={result.alert}, probe_ok={probe_ok}')
+    log(
+        f'Summary: {len(result.removable)} removable pin(s), alert={result.alert}, '
+        f'base_expired={result.base_expired}, probe_ok={probe_ok}'
+    )
     _emit_gh_outputs(result)
-    return 1 if result.alert else 0
+    return 1 if result.alert or result.base_expired else 0
 
 
 def _is_ca_certificate(cert: x509.Certificate) -> bool:
@@ -665,14 +689,58 @@ def verified_curl_bundle(download: Callable[[str], bytes]) -> bytes:
     return pem
 
 
+def drop_expired_base(pem: bytes, now: datetime.datetime) -> tuple[bytes, list[x509.Certificate]]:
+    """curl's bundle without its header and without the roots that have expired, and the certs left in it."""
+    blocks = extract_pem_cert_blocks(pem, source='curl CA bundle')
+    certs = load_all_certs(blocks, label='CA', origins=['curl bundle'] * len(blocks))
+    log(f'Found {len(blocks)} certificate blocks in curl bundle')
+
+    kept: list[x509.Certificate] = []
+    out = bytearray()
+    position = pem.find(PEM_BEGIN)
+    for cert in certs:
+        # A cert's piece starts where the last one ended, so its label goes with it
+        end = pem.find(PEM_END, position) + len(PEM_END)
+        piece = pem[position:end]
+        position = end
+        if cert.not_valid_after_utc < now:
+            log(f'Dropping expired base root: {cert.subject.rfc4514_string()} ({cert.not_valid_after_utc:%Y-%m-%d})')
+            continue
+        out += piece if out else piece.lstrip()
+        kept.append(cert)
+    return bytes(out) + pem[position:], kept
+
+
 def generate(download: Callable[[str], bytes] = download_bytes) -> int:
-    warn_days = _expiry_warn_days()
     pem = verified_curl_bundle(download)
+    merged = build_merged(pem)
+
+    # The verbatim curl base, so `sha256sum {BASE_PEM_FILE}` matches curl's published hash. Written only once the
+    # merged store has been built from it.
+    log(f'Saving {BASE_PEM_FILE} (verbatim curl base, atomic)')
+    atomic_write(HERE / BASE_PEM_FILE, pem)
+    atomic_write(HERE / MERGED_PEM_FILE, merged)
+    log('Done')
+    return 0
+
+
+def merge() -> int:
+    """Rebuild the merged store from the committed base, which was verified against curl when it was committed."""
+    try:
+        pem = (HERE / BASE_PEM_FILE).read_bytes()
+    except OSError as e:
+        raise InputError(f'Cannot read {BASE_PEM_FILE}: {e}') from e
+    atomic_write(HERE / MERGED_PEM_FILE, build_merged(pem))
+    log('Done')
+    return 0
+
+
+def build_merged(pem: bytes) -> bytes:
+    """The trust store the firmware packs: curl's unexpired roots, the pinned ones and any local custom ones."""
+    warn_days = _expiry_warn_days()
 
     # Curl/Mozilla base.
-    blocks = extract_pem_cert_blocks(pem, source='downloaded curl CA bundle')
-    curl_certs = load_all_certs(blocks, label='CA', origins=['curl bundle'] * len(blocks))
-    log(f'Found {len(blocks)} certificate blocks in curl bundle')
+    base, curl_certs = drop_expired_base(pem, datetime.datetime.now(datetime.timezone.utc))
 
     # Pinned roots (tracked, shipped, expiry-monitored), then custom roots (local-only, git-ignored self-hosted PKI).
     pinned = load_group(PINNED_CERTS_DIR, 'pinned')
@@ -692,21 +760,9 @@ def generate(download: Callable[[str], bytes] = download_bytes) -> int:
     log(f'Bundle: {len(curl_certs)} base + {len(extras)} pinned/custom = {len(certs)} certs')
     validate_unique_subjects(certs)
 
-    # Save the verbatim curl base (so `sha256sum {BASE_PEM_FILE}` matches curl's published
-    # hash) and the merged store the firmware actually packs. The firmware build converts
-    # and packs cacert-merged.pem via ESP-IDF's certificate-bundle step; this script does not emit
-    # the packed x509 bundle itself.
-    log(f'Saving {BASE_PEM_FILE} (verbatim curl base, {len(blocks)} certs, atomic)')
-    atomic_write(HERE / BASE_PEM_FILE, pem)
-
-    # Merged file gets our own banner in place of curl's leading header, then all certs.
-    base_no_header = pem[pem.find(PEM_BEGIN) :]
-    combined = MERGED_BANNER + _append_pem_blocks(base_no_header, [e.block for e in extras])
-    log(f'Saving {MERGED_PEM_FILE} ({len(certs)} certs, atomic)')
-    atomic_write(HERE / MERGED_PEM_FILE, combined)
-
-    log('Done')
-    return 0
+    # Our own banner in place of curl's header, then all certs. The firmware build converts and packs this file via
+    # ESP-IDF's certificate-bundle step; this script does not emit the packed x509 bundle itself.
+    return MERGED_BANNER + _append_pem_blocks(base, [e.block for e in extras])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -714,13 +770,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         'command',
         nargs='?',
-        choices=['generate', 'audit'],
+        choices=['generate', 'merge', 'audit'],
         default='generate',
         help="generate (default): download + verify curl's bundle, write cacert-curl.pem (base) and "
-        'cacert-merged.pem (base+pinned+custom); audit: check expiry of every shipped cert and probe endpoints '
-        'for pinned relevance, exit 1 on a still-needed expired/expiring cert',
+        'cacert-merged.pem (base+pinned+custom); merge: rebuild cacert-merged.pem from the committed base, offline; '
+        'audit: check expiry of every shipped cert and probe endpoints '
+        'for pinned relevance, exit 1 on a still-needed expired/expiring pin or an expired base root',
     )
-    return audit() if ap.parse_args(argv).command == 'audit' else generate()
+    return {'generate': generate, 'merge': merge, 'audit': audit}[ap.parse_args(argv).command]()
 
 
 if __name__ == '__main__':
