@@ -919,13 +919,16 @@ bool WiFiManager::RefreshNetworkCredentials()
 {
   OS_LOGV(TAG, "Refreshing network credentials");
 
-  s_autoConnectHeld.store(false);  // A new set of networks was just provisioned, to be connected to
-
   ScopedLock lock__(&s_networksMutex);
 
   for (auto& net : s_wifiNetworks) {
     net.credentialsID = Config::GetWiFiCredentialsIDbySSID(net.ssid);
   }
+
+  // A replacement list may reuse IDs or correct a password. Resume only after refreshing every ID.
+  s_hiddenBackoff.reset();
+  s_lastHiddenCredentialsID = 0;
+  s_autoConnectHeld.store(false);
 
   return true;
 }
