@@ -46,11 +46,21 @@ static std::optional<OpenShock::ShockerCommandType> toShockerCommandType(FbsComm
   return std::nullopt;
 }
 
+// Far more shockers than one hub drives. Each command can wait on a full RF queue, so a list as long as a message can
+// hold (about 1000 entries, which may all point at the same command) would block the receiving task for seconds.
+static constexpr flatbuffers::uoffset_t kMaxCommandsPerList = 128;
+
 void OpenShock::MessageHandlers::HandleShockerCommandList(const OpenShock::Serialization::Common::ShockerCommandList* cmdList)
 {
   auto commands = cmdList->commands();
   if (commands == nullptr) {
     OS_LOGE(TAG, "Received invalid command list");
+    return;
+  }
+
+  // The whole list, before any of it runs: half a list is a state nobody asked for
+  if (commands->size() > kMaxCommandsPerList) {
+    OS_LOGE(TAG, "Rejecting command list: %u commands, the limit is %u", static_cast<unsigned>(commands->size()), static_cast<unsigned>(kMaxCommandsPerList));
     return;
   }
 

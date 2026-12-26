@@ -4,9 +4,9 @@
 
 const char* const TAG = "CaptivePortalHttp";
 
-#include "Convert.h"
+#include "captiveportal/OriginPolicy.h"
 #include "Logging.h"
-#include "util/HexUtils.h"
+#include "StringHelpers.h"
 
 using namespace OpenShock;
 using namespace OpenShock::CaptivePortal;
@@ -20,7 +20,7 @@ esp_err_t CaptivePortal::sendResp(httpd_req_t* req, const char* status, const ch
   return httpd_resp_send(req, body.data(), body.size());
 }
 
-void CaptivePortal::registerHandler(httpd_handle_t server, const char* uri, httpd_method_t method, esp_err_t (*handler)(httpd_req_t*), void* userCtx)
+void CaptivePortal::detail::registerHandler(httpd_handle_t server, const char* uri, httpd_method_t method, esp_err_t (*handler)(httpd_req_t*), void* userCtx)
 {
   httpd_uri_t def = {};
   def.uri         = uri;
@@ -33,66 +33,50 @@ void CaptivePortal::registerHandler(httpd_handle_t server, const char* uri, http
   }
 }
 
-// Fails with ParamError::Invalid for an encoded NUL ("%00"), which would silently truncate the value at every c_str() use.
-[[nodiscard]] static std::expected<std::string, ParamError> urlDecode(std::string_view s)
+bool CaptivePortal::isAllowedOrigin(httpd_req_t* req)
 {
-  std::string out;
-  out.reserve(s.size());
-  for (std::size_t i = 0; i < s.size(); ++i) {
-    char c = s[i];
-    if (c == '+') {
-      out += ' ';
-      continue;
-    }
-    // A '%' without two characters after it is kept as-is.
-    if (c == '%' && i + 2 < s.size()) {
-      if (auto decoded = HexUtils::TryParseHexPair(s[i + 1], s[i + 2])) {
-        if (*decoded == 0) {
-          return std::unexpected(ParamError::Invalid);
-        }
-        out += static_cast<char>(*decoded);
-        i += 2;
-        continue;
-      }
-    }
-    out += c;
+  char origin[sizeof("http://255.255.255.255:65535")];
+  esp_err_t err = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
+  if (err == ESP_ERR_NOT_FOUND) {
+    return true;  // Not a browser page
   }
-  return out;
+  if (err != ESP_OK) {
+    return false;  // Too long to be one we allow
+  }
+
+  char host[sizeof("255.255.255.255:65535")];
+  if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
+    host[0] = '\0';
+  }
+  return IsAllowedOriginValue(origin, host);
 }
 
-std::expected<std::string, ParamError> CaptivePortal::getQueryParam(httpd_req_t* req, const char* key)
+bool CaptivePortal::detail::answerForeignRequest(httpd_req_t* req, esp_err_t& result)
 {
-  size_t qlen = httpd_req_get_url_query_len(req);
-  if (qlen == 0) {
-    return std::unexpected(ParamError::Missing);
-  }
-
-  std::string query;
-  query.resize(qlen + 1);
-  if (httpd_req_get_url_query_str(req, query.data(), query.size()) != ESP_OK) {
-    return std::unexpected(ParamError::Missing);
-  }
-
-  char val[256];
-  if (httpd_query_key_value(query.c_str(), key, val, sizeof(val)) != ESP_OK) {
-    return std::unexpected(ParamError::Missing);
-  }
-
-  return urlDecode(val);
-}
-
-std::optional<bool> CaptivePortal::parseBool(std::string_view str)
-{
-  if (str == "1") {
+  if (RFC8908::IsForeignHost(req)) {
+    result = RFC8908::EmitRedirect(req);
     return true;
   }
-  if (str == "0") {
-    return false;
+  if (req->method != HTTP_GET && req->method != HTTP_HEAD && !isAllowedOrigin(req)) {
+    OS_LOGW(TAG, "Refusing a request to %s from another origin", req->uri);
+    result = sendResp(req, S403, nullptr, {});
+    return true;
   }
-  return Convert::ToBool(str);
+  return false;
 }
 
-std::expected<bool, ParamError> CaptivePortal::getBoolQueryParam(httpd_req_t* req, const char* key)
+std::string_view CaptivePortal::getQuery(httpd_req_t* req)
+{
+  // req->uri is the request target as received, NUL-terminated
+  return StringSplitByFirst(std::string_view(req->uri), '?').second;
+}
+
+std::expected<std::string, ParamError> CaptivePortal::getQueryParam(httpd_req_t* req, std::string_view key)
+{
+  return getParam(getQuery(req), key);
+}
+
+std::expected<bool, ParamError> CaptivePortal::getBoolQueryParam(httpd_req_t* req, std::string_view key)
 {
   auto str = getQueryParam(req, key);
   if (!str) {
@@ -133,13 +117,4 @@ std::optional<std::string> CaptivePortal::recvBody(httpd_req_t* req)
     off += r;
   }
   return out;
-}
-
-std::expected<std::string, ParamError> CaptivePortal::getFormParam(const std::string& body, const char* key)
-{
-  char val[256];
-  if (httpd_query_key_value(body.c_str(), key, val, sizeof(val)) != ESP_OK) {
-    return std::unexpected(ParamError::Missing);
-  }
-  return urlDecode(val);
 }

@@ -15,6 +15,11 @@ namespace OpenShock::RFC8908 {
   // paths to match.
   esp_err_t RegisterProbeHandlers(httpd_handle_t server, const char* apIpv4);
 
+  // True when the request's Host header is a name rather than an IP literal (IsForeignHostValue in HostPolicy.h): a
+  // connectivity probe or a user browsing elsewhere, sent here by the wildcard DNS server, or a page on a name rebound
+  // to our address. Should get the captive redirect whatever the path.
+  bool IsForeignHost(httpd_req_t* req);
+
   // Emit the standard captive redirect (302 -> http://<apIpv4>/). Exposed so a static
   // file handler can share the exact same fallthrough behaviour on unknown paths.
   esp_err_t EmitRedirect(httpd_req_t* req);

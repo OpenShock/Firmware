@@ -42,6 +42,8 @@ static const char* const JSON_ERR_PASSWORD_SHORT  = "{\"error\":\"PasswordTooSho
 static const char* const JSON_ERR_PASSWORD_LONG   = "{\"error\":\"PasswordTooLong\"}";
 static const char* const JSON_ERR_CODE_REQUIRED   = "{\"error\":\"CodeRequired\"}";
 static const char* const JSON_ERR_INVALID_CHANNEL = "{\"error\":\"InvalidChannel\"}";
+static const char* const JSON_ERR_OTA_DISABLED    = "{\"error\":\"UpdatesDisabled\"}";
+static const char* const JSON_ERR_MANUAL_APPROVAL = "{\"error\":\"ManualApprovalRequired\"}";
 static const char* const JSON_ERR_RATE_LIMITED    = "{\"error\":\"RateLimited\"}";
 
 using namespace OpenShock;
@@ -223,7 +225,7 @@ static esp_err_t apiWifiNetworksAdd(httpd_req_t* req)
     return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_MISSING_SSID);
   }
 
-  auto ssid = getFormParam(*body, "ssid");
+  auto ssid = getParam(*body, "ssid");
   if (!ssid && ssid.error() == ParamError::Invalid) {
     return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_INVALID_SSID);
   }
@@ -232,8 +234,8 @@ static esp_err_t apiWifiNetworksAdd(httpd_req_t* req)
   }
 
   // Missing means an open network; an undecodable one is rejected rather than saved as a different password.
-  auto passwordParam = getFormParam(*body, "password");
-  if (!passwordParam && passwordParam.error() == ParamError::Invalid) {
+  std::optional<std::string> passwordParam, connectStr, securityStr;
+  if (!getOptionalParam(*body, "password", passwordParam) || !getOptionalParam(*body, "connect", connectStr) || !getOptionalParam(*body, "security", securityStr)) {
     return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_INVALID_PARAM);
   }
   std::string password = std::move(passwordParam).value_or(std::string());
@@ -247,7 +249,7 @@ static esp_err_t apiWifiNetworksAdd(httpd_req_t* req)
   }
 
   bool connect = true;
-  if (auto connectStr = getFormParam(*body, "connect")) {
+  if (connectStr) {
     auto parsed = parseBool(*connectStr);
     if (!parsed) {
       return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_INVALID_PARAM);
@@ -256,7 +258,7 @@ static esp_err_t apiWifiNetworksAdd(httpd_req_t* req)
   }
 
   wifi_auth_mode_t authMode = WIFI_AUTH_MAX;
-  if (auto securityStr = getFormParam(*body, "security")) {
+  if (securityStr) {
     auto sec = Convert::ToUint8(*securityStr);
     if (!sec || *sec > static_cast<uint8_t>(WIFI_AUTH_MAX)) {
       return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_INVALID_PARAM);
@@ -276,7 +278,7 @@ static esp_err_t apiWifiConnect(httpd_req_t* req)
   if (!body) {
     return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_MISSING_SSID);
   }
-  auto ssid = getFormParam(*body, "ssid");
+  auto ssid = getParam(*body, "ssid");
   if (!ssid) {
     return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_MISSING_SSID);
   }
@@ -319,14 +321,22 @@ static esp_err_t apiOtaSettings(httpd_req_t* req)
     return response;
   }
 
-  if (auto channelStr = getQueryParam(req, "channel")) {
+  std::optional<std::string> channelStr, intervalStr;
+  if (!getOptionalParam(getQuery(req), "channel", channelStr)) {
+    return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_INVALID_CHANNEL);
+  }
+  if (!getOptionalParam(getQuery(req), "interval", intervalStr)) {
+    return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_INVALID_PARAM);
+  }
+
+  if (channelStr) {
     channel = TryParseOtaUpdateChannel(*channelStr);
     if (!channel) {
       return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_INVALID_CHANNEL);
     }
   }
 
-  if (auto intervalStr = getQueryParam(req, "interval")) {
+  if (intervalStr) {
     // Minutes; 0 would make periodic checks fire on every OTA task wake-up
     interval = Convert::ToUint16(*intervalStr);
     if (!interval || *interval == 0) {
@@ -361,6 +371,12 @@ static esp_err_t apiOtaSettings(httpd_req_t* req)
 
 static esp_err_t apiOtaCheck(httpd_req_t* req)
 {
+  // The update task drops the request in these cases, so say so instead of reporting a check that never runs
+  const auto config = Config::GetOtaUpdateConfig();
+  if (!config.isEnabled || config.requireManualApproval) {
+    return sendResp(req, S409, HTTP::ContentType::JSON, config.isEnabled ? JSON_ERR_MANUAL_APPROVAL : JSON_ERR_OTA_DISABLED);
+  }
+
   // Checks the configured channel; the update task reports progress over the gateway as usual.
   if (!AppHooks::OtaRequestUpdateCheck()) {
     return sendResp(req, S503, HTTP::ContentType::JSON, JSON_ERR_INTERNAL);
@@ -370,19 +386,19 @@ static esp_err_t apiOtaCheck(httpd_req_t* req)
 
 void CaptivePortal::RegisterApiHandlers(httpd_handle_t server, CaptivePortalInstance* instance)
 {
-  registerHandler(server, "/api/board", HTTP_GET, apiBoard, instance);
-  registerHandler(server, "/api/portal/close", HTTP_POST, apiPortalClose, instance);
-  registerHandler(server, "/api/wifi/scan", HTTP_POST, apiWifiScan, instance);
-  registerHandler(server, "/api/wifi/networks", HTTP_DELETE, apiWifiNetworksDelete, instance);
-  registerHandler(server, "/api/wifi/networks", HTTP_POST, apiWifiNetworksAdd, instance);
-  registerHandler(server, "/api/wifi/connect", HTTP_POST, apiWifiConnect, instance);
-  registerHandler(server, "/api/wifi/disconnect", HTTP_POST, apiWifiDisconnect, instance);
-  registerHandler(server, "/api/account/link", HTTP_POST, apiAccountLink, instance);
-  registerHandler(server, "/api/account", HTTP_DELETE, apiAccountDelete, instance);
-  registerHandler(server, "/api/config/rf/pin", HTTP_PUT, apiConfigRfPin, instance);
+  registerHandler<apiBoard>(server, "/api/board", HTTP_GET, instance);
+  registerHandler<apiPortalClose>(server, "/api/portal/close", HTTP_POST, instance);
+  registerHandler<apiWifiScan>(server, "/api/wifi/scan", HTTP_POST, instance);
+  registerHandler<apiWifiNetworksDelete>(server, "/api/wifi/networks", HTTP_DELETE, instance);
+  registerHandler<apiWifiNetworksAdd>(server, "/api/wifi/networks", HTTP_POST, instance);
+  registerHandler<apiWifiConnect>(server, "/api/wifi/connect", HTTP_POST, instance);
+  registerHandler<apiWifiDisconnect>(server, "/api/wifi/disconnect", HTTP_POST, instance);
+  registerHandler<apiAccountLink>(server, "/api/account/link", HTTP_POST, instance);
+  registerHandler<apiAccountDelete>(server, "/api/account", HTTP_DELETE, instance);
+  registerHandler<apiConfigRfPin>(server, "/api/config/rf/pin", HTTP_PUT, instance);
   // No /api/config/estop/*: the portal is an open, unauthenticated AP, so the E-Stop is configured over serial only.
   // No /api/ota/domain: the portal is an open, unauthenticated AP, and OTA trusts the hashes served by that domain, so
   // changing it would let anyone in range install firmware. It can only be changed over serial (jsonconfig).
-  registerHandler(server, "/api/ota/settings", HTTP_PUT, apiOtaSettings, instance);
-  registerHandler(server, "/api/ota/check", HTTP_POST, apiOtaCheck, instance);
+  registerHandler<apiOtaSettings>(server, "/api/ota/settings", HTTP_PUT, instance);
+  registerHandler<apiOtaCheck>(server, "/api/ota/check", HTTP_POST, instance);
 }

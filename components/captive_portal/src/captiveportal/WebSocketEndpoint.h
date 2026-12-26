@@ -2,6 +2,7 @@
 
 #include <freertos/FreeRTOS.h>
 
+#include "captiveportal/WsOutbox.h"
 #include "enums/WebSocketMessageType.h"
 #include "OpenShock.h"
 #include "SimpleMutex.h"
@@ -10,7 +11,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <deque>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -22,12 +22,12 @@ namespace OpenShock::CaptivePortal {
     DISABLE_MOVE(WebSocketEndpoint);
 
   public:
-    WebSocketEndpoint() = default;
+    WebSocketEndpoint();
 
     /// @brief Attaches to a started server. Stop the server before destroying this: its session callbacks land here.
     void registerHandler(httpd_handle_t server);
 
-    /// @brief Schedules a drain if sends are waiting and none is pending: retries a doorbell httpd's work mailbox
+    /// @brief Schedules a drain if sends or closes are waiting and none is pending: retries what httpd's work mailbox
     ///        refused. Called from the manager's tick.
     void retryDrain();
 
@@ -42,50 +42,41 @@ namespace OpenShock::CaptivePortal {
     bool hasClients();
 
   private:
-    struct WsClient {
-      bool used;
-      int fd;
-      bool reasmActive;                // a fragmented message is in progress
-      WebSocketMessageType reasmType;  // opcode of an in-progress fragmented message
-      std::vector<uint8_t> reasm;      // reassembly buffer for continuation frames
+    // A fragmented message in progress on a client
+    struct Reassembly {
+      bool active               = false;
+      WebSocketMessageType type = WebSocketMessageType::Binary;
+      std::vector<uint8_t> data;
     };
 
+    static esp_err_t wsPreHandshake(httpd_req_t* req);
     static esp_err_t wsPostHandshake(httpd_req_t* req);
     static esp_err_t wsHandler(httpd_req_t* req);
 
-    uint8_t onWsOpen(int fd);
     void onWsClose(int fd);
-    void onWsFrame(int fd, httpd_ws_type_t opcode, bool final, std::span<const uint8_t> payload);
+    esp_err_t onWsFrame(int fd, httpd_ws_type_t opcode, bool final, std::span<const uint8_t> payload);
     void dispatchWsMessage(uint8_t socketId, WebSocketMessageType type, std::span<const uint8_t> payload);
-    void handleWebSocketClientConnected(httpd_req_t* req, uint8_t socketId);
+    [[nodiscard]] bool handleWebSocketClientConnected(httpd_req_t* req, uint8_t socketId);
     void handleWebSocketClientDisconnected(uint8_t socketId);
 
-    int fdForId(uint8_t socketId);
-    int idForFd(int fd);  // -1 if not found
-
-    bool queueSend(int fd, bool broadcast, bool binary, std::span<const uint8_t> data);
+    bool queueSend(uint8_t socketId, bool binary, std::span<const uint8_t> data);  // WsOutbox::kNoClient to broadcast
     static void wsDrainWork(void* arg);
     void scheduleDrain();
     void drainSends();
+    void requestCloses();
 
     // Per-session free callback fired by httpd on socket close/LRU/timeout.
     static void wsSessCtxFree(void* ctx);
 
     httpd_handle_t m_server = nullptr;
 
-    WsClient m_clients[CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS] {};
-    SimpleMutex m_clientsMutex;
+    Reassembly m_reassembly[CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS];  // By client id. httpd task only.
 
-    struct WsSend {
-      int fd;  // -1 to broadcast
-      bool binary;
-      std::vector<uint8_t> data;
-    };
-
-    // Sends waiting for the httpd task. httpd's own work mailbox is only a few slots deep (and shared with its
-    // control messages), so it carries at most one pending drain request ("doorbell") instead of one per message.
-    SimpleMutex m_sendMutex;
-    std::deque<WsSend> m_sendQueue;
+    // The clients and the sends waiting for the httpd task. httpd's own work mailbox is only a few slots deep (and
+    // shared with its control messages), so it carries at most one pending drain request ("doorbell") instead of one
+    // per message.
+    SimpleMutex m_outboxMutex;
+    WsOutbox m_outbox;
     std::atomic<bool> m_drainQueued = false;
   };
 }  // namespace OpenShock::CaptivePortal

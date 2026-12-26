@@ -402,8 +402,8 @@ TEST_CASE("Out-of-range JSON values are not stored", "[config][corrupt][json]")
 {
   InitDefault();
 
-  // txPin outside uint8 / not a real GPIO -> board default; id outside uint8 -> credentials rejected.
-  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":300},"wifi":{"credentials":[{"id":1,"ssid":"ok"},{"id":"x","ssid":""}]},"otaUpdate":{"checkInterval":70000,"updateChannel":"nightly"}})"));
+  // txPin outside uint8 / not a real GPIO -> board default. Invalid credentials refuse the document (test_wifi_config.cpp).
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":300},"wifi":{"credentials":[{"id":1,"ssid":"ok"}]},"otaUpdate":{"checkInterval":70000,"updateChannel":"nightly"}})"));
 
   const Full loaded = Snapshot();
   TEST_ASSERT_EQUAL_INT(OPENSHOCK_RF_TX_GPIO, loaded.rf.txPin);

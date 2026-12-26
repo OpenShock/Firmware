@@ -38,7 +38,8 @@ namespace OpenShock::WiFiManager {
   /// @return True if the saved network was found and the connection process was started successfully
   bool Connect(const char* ssid);
 
-  /// @brief Disconnects from the currently connected network
+  /// @brief Disconnects from the currently connected network and stays offline, for a user who asked for that, until
+  ///        Connect(), a Save() that connects, or a restart
   void Disconnect();
 
   /// @brief Checks if the hub is currently connected to a network

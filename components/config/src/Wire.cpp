@@ -151,9 +151,16 @@ namespace {
         if (creds == nullptr) {
           continue;
         }
+        // WiFiConfig::FromJSON refuses a document with such an entry, and one network that never worked must not cost
+        // a hub coming from 1.x the rest of its config
+        const flatbuffers::uoffset_t ssidLen = creds->ssid() != nullptr ? creds->ssid()->size() : 0;
+        if (ssidLen == 0 || ssidLen > 32 || (creds->password() != nullptr && creds->password()->size() > 64)) {
+          OS_LOGW(TAG, "Leaving out credential %u: its SSID or password has an impossible length", creds->id());
+          continue;
+        }
         json_gen_start_object(gen);
         json_gen_obj_set_int(gen, "id", creds->id());
-        setString(gen, "ssid", creds->ssid());  // A credential without an SSID is dropped by WiFiCredentials::FromJSON
+        setString(gen, "ssid", creds->ssid());
         setString(gen, "password", creds->password());
         json_gen_obj_set_int(gen, "authMode", std::to_underlying(creds->auth_mode()));
         if (const auto* bssid = creds->bssid()) {

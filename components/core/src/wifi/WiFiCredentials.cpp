@@ -69,11 +69,20 @@ bool WiFiCredentials::FromJSON(JSON::JsonView json)
     return *done;
   }
 
-  id = json["id"].tryGetU8().value_or(0);
+  // A field that is left out is its default; one of the wrong type refuses the entry, whatever was meant by it is lost
+  auto idVal       = json["id"].tryGetU8();
+  auto ssidVal     = json["ssid"].tryGetStr();
+  auto passwordVal = json["password"].tryGetStr();
+  if ((!idVal && json["id"].valid()) || !ssidVal || (!passwordVal && json["password"].valid() && !json["password"].isNull()) || (json["authMode"].valid() && !json["authMode"].tryGetU8())) {
+    OS_LOGE(TAG, "id, ssid, password or authMode has the wrong type");
+    return false;
+  }
 
-  ssid = json["ssid"].tryGetStr().value_or(std::string());
+  id = idVal.value_or(0);
 
-  password = json["password"].tryGetStr().value_or(std::string());
+  ssid = std::move(*ssidVal);
+
+  password = std::move(passwordVal).value_or(std::string());
 
   uint8_t authModeVal = json["authMode"].tryGetU8().value_or(std::to_underlying(FbsAuthMode::UNKNOWN));
   authMode            = FromFbsAuthMode(static_cast<FbsAuthMode>(authModeVal));

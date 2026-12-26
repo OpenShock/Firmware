@@ -2,6 +2,7 @@
 
 const char* const TAG = "WSLocal";
 
+#include "BoardDescriptor.h"
 #include "Chipset.h"
 #include "config/Wire.h"
 #include "Logging.h"
@@ -10,6 +11,9 @@ const char* const TAG = "WSLocal";
 #include "wifi/WiFiNetwork.h"
 
 #include "serialization/_fbs/HubToLocalMessage_generated.h"
+
+#include <algorithm>
+#include <span>
 
 using namespace OpenShock::Serialization;
 
@@ -61,7 +65,9 @@ bool Local::SerializeReadyMessage(const WiFiNetwork* connectedNetwork, bool acco
   auto outputPins       = OpenShock::GetValidOutputPinsVector();
   auto outputPinsOffset = builder.CreateVector(outputPins);
 
-  auto readyMessageOffset = Serialization::Local::CreateReadyMessage(builder, true, fbsNetwork, accountLinked, configOffset, inputPinsOffset, outputPinsOffset);
+  const bool hasPredefinedPins = OpenShock::Board::Get().rfTxGpio != OPENSHOCK_GPIO_INVALID;  // As GET /api/board reports it
+
+  auto readyMessageOffset = Serialization::Local::CreateReadyMessage(builder, true, fbsNetwork, accountLinked, configOffset, inputPinsOffset, outputPinsOffset, hasPredefinedPins);
 
   return finishMessage(builder, Local::HubToLocalMessagePayload::ReadyMessage, readyMessageOffset, callback);
 }
@@ -86,20 +92,36 @@ bool Local::SerializeWiFiNetworkEvent(Types::WifiNetworkEventType eventType, con
   return finishMessage(builder, Local::HubToLocalMessagePayload::WifiNetworkEvent, wrapperOffset, callback);
 }
 
+// Each entry of a networks event stands on its own, so a long list goes out as several messages: a dense scan in one
+// buffer would need a large contiguous allocation (twice over while it grows), and a failed one aborts.
+static constexpr std::size_t kNetworksPerMessage = 16;
+// A network with a full-length SSID, including its share of the vector and tables
+static constexpr std::size_t kNetworkSizeEstimate = 112;
+
 bool Local::SerializeWiFiNetworksEvent(Types::WifiNetworkEventType eventType, const std::vector<WiFiNetwork>& networks, Common::SerializationCallbackFn callback)
 {
-  flatbuffers::FlatBufferBuilder builder(256);
+  std::span<const WiFiNetwork> remaining(networks);
+  bool ok = true;
 
-  std::vector<flatbuffers::Offset<Serialization::Types::WifiNetwork>> fbsNetworks;
-  fbsNetworks.reserve(networks.size());
+  do {  // An empty list is still one (empty) message
+    auto chunk = remaining.first(std::min(remaining.size(), kNetworksPerMessage));
+    remaining  = remaining.subspan(chunk.size());
 
-  for (const auto& network : networks) {
-    fbsNetworks.push_back(createWiFiNetwork(builder, network));
-  }
+    flatbuffers::FlatBufferBuilder builder(64 + chunk.size() * kNetworkSizeEstimate);
 
-  auto wrapperOffset = Local::CreateWifiNetworkEvent(builder, eventType, builder.CreateVector(fbsNetworks));
+    std::vector<flatbuffers::Offset<Serialization::Types::WifiNetwork>> fbsNetworks;
+    fbsNetworks.reserve(chunk.size());
 
-  return finishMessage(builder, Local::HubToLocalMessagePayload::WifiNetworkEvent, wrapperOffset, callback);
+    for (const auto& network : chunk) {
+      fbsNetworks.push_back(createWiFiNetwork(builder, network));
+    }
+
+    auto wrapperOffset = Local::CreateWifiNetworkEvent(builder, eventType, builder.CreateVector(fbsNetworks));
+
+    ok = finishMessage(builder, Local::HubToLocalMessagePayload::WifiNetworkEvent, wrapperOffset, callback);
+  } while (ok && !remaining.empty());
+
+  return ok;
 }
 
 bool Local::SerializeWiFiGotIpEvent(const char* ip, Common::SerializationCallbackFn callback)
