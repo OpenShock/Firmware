@@ -253,6 +253,16 @@ TEST_CASE("CommandHandler keep-alive enable/disable starts and stops its task", 
   TEST_ASSERT_EQUAL(queuesBefore, HostFake::LiveQueueCount());
 }
 
+TEST_CASE("PET998DR never registers for zero-level keep-alives", "[device_control][command]")
+{
+  resetCommandHandler();
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(true));
+  auto queue = HostFake::NewestQueue();
+  TEST_ASSERT_TRUE(CommandHandler::HandleCommand(ShockerModelType::Petrainer998DR, kShockerId, ShockerCommandType::Vibrate, 10, 100));
+  TEST_ASSERT_EQUAL(0, HostFake::QueueLength(queue));
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
+}
+
 TEST_CASE("CommandHandler only feeds keep-alive for accepted commands", "[device_control][command][keepalive][estop]")
 {
   resetCommandHandler();
