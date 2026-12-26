@@ -24,7 +24,7 @@ namespace OpenShock::WiFiManager {
   /// @return True if the network was removed successfully
   bool Forget(const char* ssid);
 
-  /// @brief Refreshes all the networks with updated credential IDs from the config
+  /// @brief Takes over a list of saved networks replaced in the config: refreshes the credential IDs, and ends a manual Disconnect()
   /// @return True if the networks were refreshed successfully
   bool RefreshNetworkCredentials();
 

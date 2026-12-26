@@ -98,7 +98,8 @@ static std::atomic<WiFiState> s_wifiState {WiFiState::Disconnected};
 static uint8_t s_connectedBSSID[6]                   = {0};  // Guarded by s_networksMutex
 static std::atomic<uint8_t> s_connectedCredentialsID = 0;
 static std::atomic<uint8_t> s_preferredCredentialsID = 0;
-// Set when the user disconnects: the hub then stays offline until it is told to connect (Connect, Save) or restarts,
+// Set when the user disconnects: the hub then stays offline until it is told to connect (Connect, Save), is
+// given a new list of networks over serial (RefreshNetworkCredentials) or restarts,
 // instead of the update task rejoining the network a second later.
 static std::atomic<bool> s_autoConnectHold = false;
 // The connect under way is a background try for a hidden network that may not even be in range: failing is expected,
@@ -836,6 +837,11 @@ bool WiFiManager::RefreshNetworkCredentials()
 
   ScopedLock lock__(&s_networksMutex);
 
+  // The ids may belong to other networks now, or the passwords have changed
+  for (const auto& creds : Config::GetWiFiCredentials()) {
+    s_hiddenSchedule.reset(creds.id);
+  }
+
   for (auto& net : s_wifiNetworks) {
     net.credentialsID = Config::GetWiFiCredentialsIDbySSID(net.ssid);
     if (net.credentialsID != 0) {
@@ -844,6 +850,9 @@ bool WiFiManager::RefreshNetworkCredentials()
       OS_LOGV(TAG, "Failed to find credentials for network %s (" BSSID_FMT ")", net.ssid, BSSID_ARG(net.bssid));
     }
   }
+
+  // Networks set after a manual disconnect are there to be joined. Last, once every entry has its new id.
+  s_autoConnectHold.store(false, std::memory_order_relaxed);
 
   return true;
 }

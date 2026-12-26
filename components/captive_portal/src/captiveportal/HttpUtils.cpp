@@ -58,7 +58,9 @@ bool CaptivePortal::detail::answerForeignRequest(httpd_req_t* req, esp_err_t& re
     return true;
   }
   if (req->method != HTTP_GET && req->method != HTTP_HEAD && !isAllowedOrigin(req)) {
-    OS_LOGW(TAG, "Refusing a request to %s from another origin", req->uri);
+    // The path only: the query can hold an account link code or a network name
+    const std::string_view path = StringSplitByFirst(std::string_view(req->uri), '?').first;
+    OS_LOGW(TAG, "Refusing a request to %.*s from another origin", static_cast<int>(path.size()), path.data());
     result = sendResp(req, S403, nullptr, {});
     return true;
   }
