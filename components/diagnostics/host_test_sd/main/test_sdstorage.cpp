@@ -18,10 +18,10 @@ const char* const OpenShock::Constants::FW_VERSION = "1.6.0-test";
 static std::vector<uint8_t> s_flashDump;  // Empty: no coredump
 static int s_delivered = 0;
 
-std::optional<Coredump::Image> Coredump::Find()
+std::expected<Coredump::Image, Coredump::FindError> Coredump::Find()
 {
   if (s_flashDump.empty()) {
-    return std::nullopt;
+    return std::unexpected(FindError::NotStored);
   }
   return Image {.address = 0, .size = s_flashDump.size()};
 }
