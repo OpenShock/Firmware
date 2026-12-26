@@ -1,6 +1,7 @@
 #include "unity.h"
 
 #include "Checksum.h"
+#include "sd_test_support.h"
 #include "sdcard/SdLayout.h"
 
 #include <algorithm>
@@ -10,76 +11,13 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <map>
 #include <string>
 #include <vector>
 
 using namespace OpenShock::Diagnostics::SdCard;
+using namespace SdTest;
 
 namespace {
-  using Sector = std::array<uint8_t, kSectorSize>;
-
-  // A sparse card: sectors never written read as `fill`.
-  class MemoryDevice final : public BlockDevice {
-  public:
-    explicit MemoryDevice(uint32_t sectors, uint8_t fill = 0x00)
-      : m_sectors(sectors)
-      , m_fill(fill)
-    {
-    }
-
-    uint32_t SectorCount() const override { return m_sectors; }
-
-    bool ReadSector(uint32_t lba, uint8_t* out) override
-    {
-      reads++;
-      if (lba >= m_sectors) {
-        return false;
-      }
-      auto it = data.find(lba);
-      if (it == data.end()) {
-        std::memset(out, m_fill, kSectorSize);
-      } else {
-        std::memcpy(out, it->second.data(), kSectorSize);
-      }
-      return true;
-    }
-
-    bool WriteSector(uint32_t lba, const uint8_t* in) override
-    {
-      if (lba >= m_sectors || failWrites) {
-        return false;
-      }
-      std::memcpy(data[lba].data(), in, kSectorSize);
-      return true;
-    }
-
-    void Corrupt(uint32_t lba) { data[lba][100] ^= 0xFF; }
-
-    std::map<uint32_t, Sector> data;
-    uint64_t reads  = 0;
-    bool failWrites = false;
-
-  private:
-    uint32_t m_sectors;
-    uint8_t m_fill;
-  };
-
-  constexpr uint32_t kTestEpoch = 0x0BADC0DE;
-
-  FormatInfo testFormatInfo(uint32_t epoch = kTestEpoch)
-  {
-    FormatInfo info {};
-    info.epoch           = epoch;
-    info.diskSignature   = 0x5EED1234;
-    info.formatUnixS     = 1'790'000'000;
-    const uint8_t mac[6] = {0x02, 0x00, 0x5E, 0x10, 0x20, 0x30};
-    std::memcpy(info.mac, mac, sizeof(mac));
-    info.fwVersion = "1.6.0-test";
-    info.board     = "Host-Test-Board";
-    return info;
-  }
-
   // A small ring for the head-recovery and writer tests; the real card plan has millions of blocks.
   Geometry smallGeometry(uint32_t ringBlocks, uint32_t epoch = kTestEpoch)
   {
@@ -88,12 +26,13 @@ namespace {
 
   RingHead recover(MemoryDevice& device, const Geometry& geometry, bool* scanned = nullptr)
   {
-    bool fullScan = false;
-    auto head     = RecoverHead(device, geometry, [&] { fullScan = true; });
+    bool scan = false;
+    std::array<LogBlock, kRecoveryWindow> scratch;
+    auto head = RecoverHead(device, geometry, scratch, [&] { return scan = true; });
     TEST_ASSERT_TRUE(head.has_value());
-    TEST_ASSERT_EQUAL(fullScan, head->fullScan);
+    TEST_ASSERT_EQUAL(scan, head->scanned);
     if (scanned != nullptr) {
-      *scanned = fullScan;
+      *scanned = scan;
     }
     return *head;
   }
@@ -108,44 +47,6 @@ namespace {
       TEST_ASSERT_TRUE(ring.AddLog(3, "test", "block", i));
       TEST_ASSERT_TRUE(ring.Flush());
     }
-  }
-
-  LogBlock readBlock(MemoryDevice& device, const Geometry& geometry, uint32_t position)
-  {
-    LogBlock block;
-    TEST_ASSERT_TRUE(device.ReadSector(geometry.RingLba(position), reinterpret_cast<uint8_t*>(&block)));
-    return block;
-  }
-
-  struct Record {
-    RecordType type;
-    uint8_t flags;
-    std::vector<uint8_t> data;
-  };
-
-  std::vector<Record> parseRecords(const LogBlock& block)
-  {
-    std::vector<Record> records;
-    std::size_t pos = 0;
-    while (pos + kRecordHeaderSize <= block.payloadLen) {
-      uint16_t len;
-      std::memcpy(&len, block.payload + pos + 2, 2);
-      auto type = static_cast<RecordType>(block.payload[pos]);
-      if (type == RecordType::Invalid || type == RecordType::End) {
-        break;
-      }
-      const uint8_t* data = block.payload + pos + kRecordHeaderSize;
-      records.push_back(Record {type, block.payload[pos + 1], std::vector<uint8_t>(data, data + len)});
-      pos += kRecordHeaderSize + len;
-    }
-    TEST_ASSERT_EQUAL(block.payloadLen, pos);
-    return records;
-  }
-
-  std::string logMessage(const Record& record)
-  {
-    uint8_t tagLen = record.data[5];
-    return std::string(record.data.begin() + 6 + tagLen, record.data.end());
   }
 }  // namespace
 
@@ -276,7 +177,7 @@ TEST_CASE("A freshly formatted full-size ring is empty and found in a handful of
   card.reads    = 0;
   RingHead head = recover(card, cls.geometry);
   TEST_ASSERT_TRUE(head.empty);
-  TEST_ASSERT_LESS_THAN(100, card.reads);
+  TEST_ASSERT_LESS_THAN(200, card.reads);
 }
 
 TEST_CASE("The head is found before and after the ring wraps", "[sdlayout]")
@@ -328,19 +229,98 @@ TEST_CASE("Blocks of another epoch or with a bad CRC never count", "[sdlayout]")
   TEST_ASSERT_EQUAL_UINT64(2, recover(card, g).seq);
 }
 
-TEST_CASE("Damage in the middle of the ring falls back to a full scan", "[sdlayout]")
+TEST_CASE("Damage before the head does not matter", "[sdlayout]")
 {
   Geometry g = smallGeometry(256);
   MemoryDevice card(kMinCardSectors);
   writeBlocks(card, g, 200);
   for (uint32_t p = 40; p < 100; p++) {
-    card.Corrupt(g.RingLba(p));  // Defeats the binary search and fails the probes
+    card.Corrupt(g.RingLba(p));
   }
 
-  bool scanned  = false;
+  bool scanned  = true;
   RingHead head = recover(card, g, &scanned);
-  TEST_ASSERT_TRUE(scanned);
+  TEST_ASSERT_FALSE(scanned);
   TEST_ASSERT_EQUAL_UINT64(199, head.seq);
+}
+
+namespace {
+  // Blocks `first` to `last` as the writer leaves them, without going through it once per block.
+  void fillRing(MemoryDevice& device, const Geometry& g, uint64_t first, uint64_t last)
+  {
+    for (uint64_t seq = first; seq <= last; seq++) {
+      LogBlock block {};
+      block.magic = kBlockMagic;
+      block.epoch = g.epoch;
+      block.seq   = seq;
+      block.boot  = 5;
+      block.crc32 = SectorCrc(&block);
+      device.WriteSector(g.RingLba(static_cast<uint32_t>(seq % g.ringBlocks)), reinterpret_cast<const uint8_t*>(&block));
+    }
+  }
+}  // namespace
+
+TEST_CASE("Damage on the search path of a full-size ring does not hide newer blocks", "[sdlayout]")
+{
+  Geometry g    = *PlanGeometry(kMinCardSectors, kTestEpoch);
+  uint32_t path = g.ringBlocks / 256;  // 6,111: the search looks here on its way to the head
+
+  const struct {
+    uint32_t from, count;
+  } damage[] = {
+    {   0,   1},
+    {   0,   8},
+    {   0, 100},
+    {path,   1},
+    {path,   8},
+    {6000, 500},
+    {9000, 600}
+  };
+  for (const auto& d : damage) {
+    MemoryDevice card(kMinCardSectors);
+    fillRing(card, g, 0, 9999);
+    for (uint32_t i = 0; i < d.count; i++) {
+      card.Corrupt(g.RingLba(d.from + i));
+    }
+
+    card.reads    = 0;
+    RingHead head = recover(card, g);
+    TEST_ASSERT_FALSE(head.empty);
+    TEST_ASSERT_EQUAL_UINT64(9999, head.seq);
+    TEST_ASSERT_EQUAL_UINT32(5, head.boot);
+    TEST_ASSERT_LESS_THAN(9000, card.reads);  // One read per block would be 1,564,664
+  }
+}
+
+TEST_CASE("The head is found at every kind of position, torn block or not", "[sdlayout]")
+{
+  for (uint32_t n : {8u, 16u, 64u, 72u, 256u}) {
+    for (uint32_t head : {0u, 1u, 6u, 7u, 8u, n / 2, n - 2, n - 1, n, n + 1, n + n / 2, 2 * n - 2, 2 * n - 1, 2 * n, 3 * n + 3}) {
+      Geometry g = smallGeometry(n);
+      MemoryDevice card(kMinCardSectors);
+      fillRing(card, g, 0, head);
+      TEST_ASSERT_EQUAL_UINT64(head, recover(card, g).seq);
+
+      for (uint32_t torn = 1; torn < std::min(n, 9u); torn++) {
+        card.Corrupt(g.RingLba((head + torn) % n));
+        TEST_ASSERT_EQUAL_UINT64(head, recover(card, g).seq);
+      }
+    }
+  }
+}
+
+TEST_CASE("A ring scan stops when it is told to, and on a read error", "[sdlayout]")
+{
+  Geometry g = *PlanGeometry(kMinCardSectors, kTestEpoch);
+  MemoryDevice card(kMinCardSectors);
+  fillRing(card, g, 100, 200);  // Position 0 to 99 invalid: needs the scan
+
+  std::array<LogBlock, kRecoveryWindow> scratch;
+  int calls = 0;
+  TEST_ASSERT_FALSE(RecoverHead(card, g, scratch, [&] { return ++calls < 10; }).has_value());
+  TEST_ASSERT_EQUAL(10, calls);
+
+  TEST_ASSERT_FALSE(RecoverHead(card, g, scratch, [&] { return card.failReads = true; }).has_value());
 }
 
 TEST_CASE("LogRing packs whole records, carries boot and uptime, and splits writes at the ring end", "[sdlayout]")
@@ -444,6 +424,34 @@ TEST_CASE("LogRing keeps its blocks for a retry when a flush fails", "[sdlayout]
   TEST_ASSERT_EQUAL_UINT64(1, ring.NextSeq());
 }
 
+TEST_CASE("LogRing knows what it has not written, including the drops it was to report", "[sdlayout]")
+{
+  Geometry g = smallGeometry(16);
+  MemoryDevice card(kMinCardSectors);
+  std::array<LogBlock, 4> buffer;
+  LogRing ring(buffer);
+  ring.Open(card, g, recover(card, g), 0);
+
+  const uint8_t mount[4]   = {1, 0, 0, 0};
+  const uint8_t dropped[8] = {3, 0, 0, 0, 150, 0, 0, 0};
+  TEST_ASSERT_TRUE(ring.Add(RecordType::Mount, mount, 0));
+  TEST_ASSERT_TRUE(ring.Add(RecordType::Dropped, dropped, 0));
+  TEST_ASSERT_TRUE(ring.AddLog(3, "tag", "message", 0));
+  TEST_ASSERT_TRUE(ring.AddTimeSync(1, TimeSource::Ntp, 0));
+
+  card.failWrites = true;
+  TEST_ASSERT_FALSE(ring.Flush());
+  TEST_ASSERT_EQUAL_UINT32(2, ring.Unwritten().records);
+  TEST_ASSERT_EQUAL_UINT32((4 + 6 + 3 + 7) + (4 + 16), ring.Unwritten().bytes);
+  TEST_ASSERT_EQUAL_UINT32(3, ring.Unwritten().reportedRecords);
+  TEST_ASSERT_EQUAL_UINT32(150, ring.Unwritten().reportedBytes);
+
+  card.failWrites = false;
+  TEST_ASSERT_TRUE(ring.Flush());
+  TEST_ASSERT_EQUAL_UINT32(0, ring.Unwritten().records);
+  TEST_ASSERT_EQUAL_UINT32(0, ring.Unwritten().reportedRecords);
+}
+
 namespace {
   std::vector<uint8_t> testDump(std::size_t size)
   {
@@ -509,6 +517,70 @@ TEST_CASE("DumpStore commits a dump into slot seq % 255 and finds it again", "[s
   card.Corrupt(Geometry::SlotLba(1));
   TEST_ASSERT_TRUE(reopened.Open(card, g));
   TEST_ASSERT_EQUAL_UINT64(0, reopened.Head()->seq);
+}
+
+TEST_CASE("A dump that does not read back is not committed, and is stored again after a remount", "[sdlayout]")
+{
+  MemoryDevice card(kMinCardSectors);
+  TEST_ASSERT_TRUE(Format(card, testFormatInfo()));
+  auto g = Classify(card).geometry;
+  DumpStore store;
+  TEST_ASSERT_TRUE(store.Open(card, g));
+
+  auto dump      = testDump(10'000);
+  card.badSector = Geometry::SlotLba(0) + 5;
+  TEST_ASSERT_FALSE(storeDump(store, dump, 1).has_value());
+  TEST_ASSERT_FALSE(store.Head().has_value());
+
+  card.badSector.reset();
+  DumpStore reopened;
+  TEST_ASSERT_TRUE(reopened.Open(card, g));
+  TEST_ASSERT_FALSE(reopened.Head().has_value());
+  TEST_ASSERT_EQUAL_UINT64(0, storeDump(reopened, dump, 1)->seq);
+}
+
+TEST_CASE("A header that does not read back is taken back", "[sdlayout]")
+{
+  MemoryDevice card(kMinCardSectors);
+  TEST_ASSERT_TRUE(Format(card, testFormatInfo()));
+  auto g = Classify(card).geometry;
+  DumpStore store;
+  TEST_ASSERT_TRUE(store.Open(card, g));
+
+  // The card takes the header, then fails to read it back
+  card.writes  = 0;
+  card.onWrite = [&] {
+    if (card.writes == 3) {  // Invalidate, data, commit
+      card.failReads = true;
+    }
+  };
+  TEST_ASSERT_FALSE(storeDump(store, testDump(600), 1).has_value());
+  card.failReads = false;
+  card.onWrite   = nullptr;
+
+  TEST_ASSERT_TRUE(store.Open(card, g));
+  TEST_ASSERT_FALSE(store.Head().has_value());
+}
+
+TEST_CASE("DumpStore only recognises a dump whose data is still intact", "[sdlayout]")
+{
+  MemoryDevice card(kMinCardSectors);
+  TEST_ASSERT_TRUE(Format(card, testFormatInfo()));
+  DumpStore store;
+  TEST_ASSERT_TRUE(store.Open(card, Classify(card).geometry));
+
+  const std::array<uint8_t, 32> otherApp {};
+  std::vector<uint8_t> scratch(4096);
+  auto dump = testDump(10'000);
+  TEST_ASSERT_FALSE(store.HeadHolds(10'000, 0, otherApp, scratch));
+  auto stored = storeDump(store, dump, 1);
+  TEST_ASSERT_TRUE(store.HeadHolds(10'000, stored->dataCrc32, stored->appElfSha256, scratch));
+  TEST_ASSERT_FALSE(store.HeadHolds(9'999, stored->dataCrc32, stored->appElfSha256, scratch));
+  TEST_ASSERT_FALSE(store.HeadHolds(10'000, stored->dataCrc32 ^ 1, stored->appElfSha256, scratch));
+  TEST_ASSERT_FALSE(store.HeadHolds(10'000, stored->dataCrc32, otherApp, scratch));
+
+  card.Corrupt(Geometry::SlotLba(0) + 20);  // The last data sector; the header is still valid
+  TEST_ASSERT_FALSE(store.HeadHolds(10'000, stored->dataCrc32, stored->appElfSha256, scratch));
 }
 
 TEST_CASE("DumpStore refuses an object larger than a slot", "[sdlayout]")

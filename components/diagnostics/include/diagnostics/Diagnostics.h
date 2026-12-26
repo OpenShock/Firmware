@@ -18,8 +18,8 @@
 //
 // The SD card (diagnostics/SdCard.h) gets every log record and every coredump.
 namespace OpenShock::Diagnostics {
-  /// @brief Installs the log capture, looks for a stored coredump and, with the SD card, mounts the card and copies the
-  ///        coredump to it. Call from app_main after NVS and the board descriptor, before WiFi starts.
+  /// @brief Installs the log capture, looks for a stored coredump and, with the SD card, starts the task that mounts
+  ///        the card and copies the coredump to it. Call from app_main after NVS and the board descriptor, before WiFi starts.
   bool Init();
 
   /// @brief Starts an upload when one is due (a no-op without uploading). Cheap; call from the main loop.

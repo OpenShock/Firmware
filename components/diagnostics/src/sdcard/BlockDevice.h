@@ -6,11 +6,24 @@
 namespace OpenShock::Diagnostics::SdCard {
   inline constexpr std::size_t kSectorSize = 512;
 
+  /// @brief The card's identity (its CID register), to tell whether a card is still the same one after a re-init.
+  struct CardId {
+    int mfgId       = 0;
+    int oemId       = 0;
+    int revision    = 0;
+    int serial      = 0;
+    int date        = 0;
+    char product[8] = {};
+
+    bool operator==(const CardId&) const = default;
+  };
+
   /// @brief 512-byte sector storage addressed by 32-bit LBA: the SD card on the device, memory in the host tests.
   class BlockDevice {
   public:
     virtual ~BlockDevice() = default;
 
+    virtual CardId Id() const                                   = 0;
     virtual uint32_t SectorCount() const                        = 0;
     virtual bool ReadSector(uint32_t lba, uint8_t* out)         = 0;
     virtual bool WriteSector(uint32_t lba, const uint8_t* data) = 0;

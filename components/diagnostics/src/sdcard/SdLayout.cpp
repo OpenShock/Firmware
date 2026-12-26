@@ -6,12 +6,15 @@
 #include <array>
 #include <cstring>
 
+using namespace OpenShock;
 using namespace OpenShock::Diagnostics::SdCard;
 
 static constexpr std::size_t kCrcCoverage   = kSectorSize - sizeof(uint32_t);  // Every sector CRC covers 0x000 to 0x1FB
 static constexpr uint32_t kProbeCount       = 64;
+static constexpr uint32_t kCheckBlocks      = 64;                              // Blocks read right after the head to confirm it
+static constexpr uint32_t kMinScanSamples   = 8192;                            // A ring of this many windows or fewer is scanned completely
 static constexpr std::size_t kMaxTagLen     = 32;
-static constexpr std::size_t kMinCutMessage = 32;  // Below this a cut message goes to a fresh block instead
+static constexpr std::size_t kMinCutMessage = 32;                              // Below this a cut message goes to a fresh block instead
 
 uint32_t OpenShock::Diagnostics::SdCard::SectorCrc(const void* sector)
 {
@@ -239,10 +242,10 @@ Classification OpenShock::Diagnostics::SdCard::Classify(BlockDevice& device)
 
   result.cardClass = CardClass::Ours;
   result.geometry  = Geometry {
-     .cardSectors = device.SectorCount(),
-     .epoch       = logSb.epoch,
-     .logSectors  = log.sectors,
-     .ringBlocks  = ringBlocks,
+    .cardSectors = device.SectorCount(),
+    .epoch       = logSb.epoch,
+    .logSectors  = log.sectors,
+    .ringBlocks  = ringBlocks,
   };
   return result;
 }
@@ -250,123 +253,252 @@ Classification OpenShock::Diagnostics::SdCard::Classify(BlockDevice& device)
 // ---------------------------------------------------------------------------------------------------------------------
 // Ring head recovery
 
-static ReadResult readBlock(BlockDevice& device, const Geometry& geometry, uint32_t position, LogBlock& block)
-{
-  if (!device.ReadSector(geometry.RingLba(position), reinterpret_cast<uint8_t*>(&block))) {
-    return ReadResult::IoError;
-  }
-
-  bool valid = block.magic == kBlockMagic && block.epoch == geometry.epoch && block.crc32 == SectorCrc(&block) && block.payloadLen <= kBlockPayloadSize && block.seq % geometry.ringBlocks == position;
-  return valid ? ReadResult::Valid : ReadResult::Invalid;
-}
-
-std::optional<RingHead> OpenShock::Diagnostics::SdCard::RecoverHead(BlockDevice& device, const Geometry& geometry, Util::FunctionRef<void()> onFullScan)
-{
-  const uint32_t n = geometry.ringBlocks;
-  LogBlock block;
-
-  // lap(p): seq / n of a valid block, -1 for an invalid one. "lap(p) == K" holds for positions 0..head and fails
-  // after them - the previous lap, never-written blocks and a torn block at head + 1 alike.
-  bool ioError = false;
-  auto lapAt   = [&](uint32_t position, LogBlock& out) -> int64_t {
-    ReadResult r = readBlock(device, geometry, position, out);
-    if (r == ReadResult::IoError) {
-      ioError = true;
-    }
-    return r == ReadResult::Valid ? static_cast<int64_t>(out.seq / n) : -1;
+namespace {
+  // The parts of a valid block that head recovery needs.
+  struct BlockRef {
+    uint64_t seq;
+    uint32_t boot;
   };
 
-  bool empty    = false;
-  bool tornZero = false;  // Position 0 invalid but n - 1 valid: torn at the start of a new lap
-  uint32_t head = 0;
-  int64_t lap   = -1;
-  LogBlock headBlock {};
+  // Reads windows of ring blocks through the caller's buffer.
+  class RingReader {
+  public:
+    RingReader(BlockDevice& device, const Geometry& geometry, std::span<LogBlock> scratch)
+      : m_device(device)
+      , m_geometry(geometry)
+      , m_scratch(scratch.first(kRecoveryWindow))
+    {
+    }
 
-  int64_t lap0 = lapAt(0, block);
-  if (ioError) {
-    return std::nullopt;
-  }
-  if (lap0 >= 0) {
-    lap         = lap0;
-    headBlock   = block;
-    uint32_t lo = 0, hi = n;  // lap(lo) == K; hi is past the end or known != K
-    while (hi - lo > 1) {
-      uint32_t mid = lo + (hi - lo) / 2;
-      if (lapAt(mid, block) == lap) {
-        lo        = mid;
-        headBlock = block;
-      } else {
-        hi = mid;
+    // Reads up to `limit` blocks from `position`, stopping at the window size and the end of the ring. 0 on a read error.
+    uint32_t Read(uint32_t position, uint32_t limit = kRecoveryWindow)
+    {
+      uint32_t count = std::min({limit, static_cast<uint32_t>(kRecoveryWindow), m_geometry.ringBlocks - position});
+      if (!m_device.ReadSectors(m_geometry.RingLba(position), reinterpret_cast<uint8_t*>(m_scratch.data()), count)) {
+        return 0;
       }
-      if (ioError) {
+      m_position = position;
+      return count;
+    }
+
+    // Block `index` of the last window, nullopt if it is not valid.
+    std::optional<BlockRef> At(uint32_t index) const
+    {
+      const LogBlock& block = m_scratch[index];
+      // The CRC last: it is by far the most expensive check
+      if (block.magic != kBlockMagic || block.epoch != m_geometry.epoch || block.payloadLen > kBlockPayloadSize || block.seq % m_geometry.ringBlocks != m_position + index || block.crc32 != SectorCrc(&block)) {
         return std::nullopt;
       }
+      return BlockRef {block.seq, block.boot};
     }
-    head = lo;
-  } else {
-    int64_t lapLast = lapAt(n - 1, block);
-    if (ioError) {
-      return std::nullopt;
+
+    // The newest valid block of the last window.
+    std::optional<BlockRef> Newest(uint32_t count) const
+    {
+      std::optional<BlockRef> newest;
+      for (uint32_t i = 0; i < count; i++) {
+        auto block = At(i);
+        if (block && (!newest || block->seq > newest->seq)) {
+          newest = block;
+        }
+      }
+      return newest;
     }
-    if (lapLast >= 0) {
-      lap       = lapLast;
-      head      = n - 1;
-      headBlock = block;
-      tornZero  = true;
-    } else {
-      empty = true;
+
+  private:
+    BlockDevice& m_device;
+    const Geometry& m_geometry;
+    std::span<LogBlock> m_scratch;
+    uint32_t m_position = 0;
+  };
+
+  enum class HeadCheck : uint8_t {
+    Confirmed,
+    Damaged,  // There may be newer blocks past it
+    IoError,
+  };
+}  // namespace
+
+// Step 1 to 3 of "Head recovery": the newest block, unless damage misled the search. That can only make it stop short,
+// because a valid block of the newest lap proves that the head is not before it. False on a read error.
+static bool searchHead(RingReader& reader, uint32_t n, std::optional<BlockRef>& head)
+{
+  // Everything up to the head is of one lap, which the first window shows. If all of it is torn or damaged, the end of
+  // the ring stands in: the head is there when the writer had just started a new lap.
+  uint32_t count = reader.Read(0);
+  if (count == 0) {
+    return false;
+  }
+  head = reader.Newest(count);
+  if (!head) {
+    count = reader.Read(n - std::min<uint32_t>(n, kRecoveryWindow));
+    if (count == 0) {
+      return false;
+    }
+    head = reader.Newest(count);
+    if (!head) {
+      return true;
     }
   }
 
-  // Verify: the block after the head must not continue its sequence, and 64 evenly spaced probes must agree.
-  bool consistent = true;
-  if (!empty) {
-    uint32_t next = (head + 1) % n;
-    if (next != head && lapAt(next, block) >= 0 && block.seq == headBlock.seq + 1) {
-      consistent = false;
+  const uint64_t lap = head->seq / n;
+  uint32_t lo = static_cast<uint32_t>(head->seq % n), hi = n;  // lo is of the newest lap; hi is past the end or not known to be
+  while (hi - lo > 1) {
+    // A whole window per step, so that a few damaged blocks don't decide the direction
+    uint32_t mid = lo + (hi - lo) / 2;
+    count        = reader.Read(mid, hi - mid);
+    if (count == 0) {
+      return false;
+    }
+
+    bool decided = false;  // A window without any valid block counts as past the head
+    for (uint32_t i = 0; i < count; i++) {
+      auto block = reader.At(i);
+      if (!block) {
+        continue;
+      }
+      decided = true;
+      if (block->seq / n != lap) {
+        hi = mid + i;
+        break;
+      }
+      lo   = mid + i;
+      head = block;
+    }
+    if (!decided) {
+      hi = mid;
     }
   }
-  for (uint32_t i = 1; consistent && i < kProbeCount; i++) {
-    uint32_t position = static_cast<uint32_t>(static_cast<uint64_t>(i) * n / kProbeCount);
-    if (position == 0 || (!empty && position == head)) {
-      continue;
+  return true;
+}
+
+// Step 4: looks for newer blocks past `head`, or for any block at all when the ring seems empty. One that turns up becomes
+// `head`, for the scan to go on from.
+static HeadCheck checkHead(RingReader& reader, uint32_t n, std::optional<BlockRef>& head)
+{
+  const uint32_t first  = head ? static_cast<uint32_t>(head->seq % n) + 1 : 0;  // n: the ring's end
+  const uint32_t closeN = std::min(kCheckBlocks, n - (head ? 1 : 0));
+
+  for (uint32_t distance = 0; distance < closeN;) {
+    uint32_t count = reader.Read(static_cast<uint32_t>((static_cast<uint64_t>(first) + distance) % n), closeN - distance);
+    if (count == 0) {
+      return HeadCheck::IoError;
     }
-    int64_t probe = lapAt(position, block);
-    if (empty) {
-      consistent = probe < 0;
-    } else if (position <= head && !(tornZero && position == 0)) {
-      consistent = probe == lap;
-    } else {
-      consistent = probe < 0 || probe == lap - 1;
+    for (uint32_t i = 0; i < count; i++) {
+      if (auto block = reader.At(i)) {
+        // An older block was never overwritten, so the writer has not got this far.
+        if (head && block->seq < head->seq) {
+          return HeadCheck::Confirmed;
+        }
+        head = block;
+        return HeadCheck::Damaged;
+      }
+    }
+    distance += count;
+  }
+
+  if (head && head->seq + 1 >= n) {
+    // The previous lap wrote every block after the head. A torn write invalidates only the few it covered.
+    return closeN == n - 1 ? HeadCheck::Confirmed : HeadCheck::Damaged;
+  }
+
+  // First lap: blocks after the head have never been written. Sample them, further apart the further out.
+  uint64_t distance = kCheckBlocks;
+  while (first + distance < n) {
+    uint32_t count = reader.Read(static_cast<uint32_t>(first + distance));
+    if (count == 0) {
+      return HeadCheck::IoError;
+    }
+    if (auto block = reader.Newest(count)) {
+      head = block;
+      return HeadCheck::Damaged;
+    }
+    distance += std::max<uint64_t>(kRecoveryWindow, std::min<uint64_t>(distance / 4, n / kProbeCount));
+  }
+  return HeadCheck::Confirmed;
+}
+
+// Step 5: the newest of evenly spaced samples, and from there on block by block to the head. False on a read error or when
+// `onScan` gave up.
+static bool scanHead(RingReader& reader, uint32_t n, Util::FunctionRef<bool()> onScan, std::optional<BlockRef>& head)
+{
+  // Small rings are read completely. On large ones the spacing grows until sampling costs about as much as reading on.
+  uint64_t stride = kRecoveryWindow;
+  while (n / stride > std::max<uint64_t>(kMinScanSamples, 2 * stride / kRecoveryWindow)) {
+    stride *= 2;
+  }
+
+  for (uint64_t position = 0; position < n; position += stride) {
+    uint32_t count = onScan() ? reader.Read(static_cast<uint32_t>(position)) : 0;
+    if (count == 0) {
+      return false;
+    }
+    auto block = reader.Newest(count);
+    if (block && (!head || block->seq > head->seq)) {
+      head = block;
     }
   }
-  if (ioError) {
+  if (!head || stride == kRecoveryWindow) {
+    return true;
+  }
+
+  // The next sample is past the head, or damaged. Only an older block, or a gap longer than a damaged sample accounts for,
+  // ends the walk.
+  const uint32_t start = static_cast<uint32_t>(head->seq % n) + 1;
+  uint64_t invalidRun  = 0;
+  for (uint32_t distance = 0; distance < n - 1 && invalidRun < 2 * stride;) {
+    uint32_t count = onScan() ? reader.Read(static_cast<uint32_t>((static_cast<uint64_t>(start) + distance) % n), n - 1 - distance) : 0;
+    if (count == 0) {
+      return false;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+      auto block = reader.At(i);
+      if (!block) {
+        invalidRun++;
+      } else if (block->seq < head->seq) {
+        return true;
+      } else {
+        head       = block;
+        invalidRun = 0;
+      }
+    }
+    distance += count;
+  }
+  return true;
+}
+
+std::optional<RingHead> OpenShock::Diagnostics::SdCard::RecoverHead(BlockDevice& device, const Geometry& geometry, std::span<LogBlock> scratch, Util::FunctionRef<bool()> onScan)
+{
+  if (scratch.size() < kRecoveryWindow) {
     return std::nullopt;
   }
 
-  if (consistent) {
-    if (empty) {
-      return RingHead {.empty = true, .seq = 0, .boot = 0, .fullScan = false};
-    }
-    return RingHead {.empty = false, .seq = headBlock.seq, .boot = headBlock.boot, .fullScan = false};
+  const uint32_t n = geometry.ringBlocks;
+  RingReader reader(device, geometry, scratch);
+
+  std::optional<BlockRef> head;
+  if (!searchHead(reader, n, head)) {
+    return std::nullopt;
   }
 
-  // Damaged blocks in the middle of the ring: the head is the valid block with the highest seq.
-  onFullScan();
-  std::optional<LogBlock> best;
-  for (uint32_t position = 0; position < n; position++) {
-    if (lapAt(position, block) >= 0 && (!best || block.seq > best->seq)) {
-      best = block;
-    }
-    if (ioError) {
+  bool scanned = false;
+  switch (checkHead(reader, n, head)) {
+    case HeadCheck::Confirmed:
+      break;
+    case HeadCheck::Damaged:
+      scanned = true;
+      if (!scanHead(reader, n, onScan, head)) {
+        return std::nullopt;
+      }
+      break;
+    case HeadCheck::IoError:
       return std::nullopt;
-    }
   }
 
-  if (!best) {
-    return RingHead {.empty = true, .seq = 0, .boot = 0, .fullScan = true};
+  if (!head) {
+    return RingHead {.empty = true, .seq = 0, .boot = 0, .scanned = scanned};
   }
-  return RingHead {.empty = false, .seq = best->seq, .boot = best->boot, .fullScan = true};
+  return RingHead {.empty = false, .seq = head->seq, .boot = head->boot, .scanned = scanned};
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -385,13 +517,22 @@ void LogRing::Open(BlockDevice& device, const Geometry& geometry, const RingHead
   m_boot     = boot;
   m_sealed   = 0;
   m_fill     = 0;
+
+  m_unwritten = {};
 }
 
 void LogRing::Close()
 {
-  m_device = nullptr;
-  m_sealed = 0;
-  m_fill   = 0;
+  m_device    = nullptr;
+  m_sealed    = 0;
+  m_fill      = 0;
+  m_unwritten = {};
+}
+
+void LogRing::countUnwritten(std::size_t bytes)
+{
+  m_unwritten.records++;
+  m_unwritten.bytes += static_cast<uint32_t>(bytes);
 }
 
 uint32_t LogRing::deltaMs(uint64_t uptimeMs) const
@@ -444,6 +585,12 @@ bool LogRing::Add(RecordType type, std::span<const uint8_t> data, uint64_t uptim
   }
 
   std::memcpy(reserve(type, flags, data.size()), data.data(), data.size());
+  if (type == RecordType::Dropped && data.size() >= 8) {
+    uint32_t counts[2];
+    std::memcpy(counts, data.data(), sizeof(counts));
+    m_unwritten.reportedRecords += counts[0];
+    m_unwritten.reportedBytes += counts[1];
+  }
   return true;
 }
 
@@ -486,6 +633,7 @@ bool LogRing::AddLog(uint8_t level, std::string_view tag, std::string_view messa
   data[5] = static_cast<uint8_t>(tag.size());
   std::memcpy(data + 6, tag.data(), tag.size());
   std::memcpy(data + 6 + tag.size(), message.data(), messageLen);
+  countUnwritten(base + messageLen);
   return true;
 }
 
@@ -506,6 +654,7 @@ bool LogRing::AddTimeSync(int64_t unixUs, TimeSource source, uint64_t uptimeMs)
   std::memcpy(data, &delta, sizeof(delta));
   std::memcpy(data + 4, &unixUs, sizeof(unixUs));
   data[12] = static_cast<uint8_t>(source);
+  countUnwritten(kRecordHeaderSize + kLen);
   return true;
 }
 
@@ -547,8 +696,31 @@ bool LogRing::Flush()
   }
 
   m_nextSeq += m_sealed;
-  m_sealed = 0;
+  m_sealed    = 0;
+  m_unwritten = {};
   return true;
+}
+
+FlushResult OpenShock::Diagnostics::SdCard::FlushOrReconnect(LogRing& ring, BlockDevice& device, const Geometry& geometry, const CardId& id, Util::FunctionRef<bool()> reconnect)
+{
+  if (ring.Flush()) {
+    return FlushResult::Ok;
+  }
+  if (!reconnect()) {
+    return FlushResult::Failed;
+  }
+
+  if (device.Id() != id) {
+    return FlushResult::DifferentCard;
+  }
+  Classification cls = Classify(device);
+  if (cls.cardClass == CardClass::IoError) {
+    return FlushResult::Failed;
+  }
+  if (cls.cardClass != CardClass::Ours || cls.geometry != geometry) {
+    return FlushResult::DifferentCard;
+  }
+  return ring.Flush() ? FlushResult::Ok : FlushResult::Failed;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -589,6 +761,27 @@ std::optional<uint32_t> DumpStore::Checksum(uint32_t size, ObjectReader reader, 
   return crc;
 }
 
+std::optional<uint32_t> DumpStore::storedChecksum(uint32_t slot, uint32_t size, std::span<uint8_t> scratch)
+{
+  const uint32_t dataLba = Geometry::SlotLba(slot) + 1;
+  auto readSlot          = [&](uint32_t offset, uint8_t* out, std::size_t len) {
+    // Whole sectors into `out`, which is always the start of the sector-aligned scratch
+    return m_device->ReadSectors(dataLba + offset / kSectorSize, out, static_cast<uint32_t>((len + kSectorSize - 1) / kSectorSize));
+  };
+  return Checksum(size, readSlot, scratch.first(scratch.size() - scratch.size() % kSectorSize));
+}
+
+bool DumpStore::HeadHolds(uint32_t size, uint32_t dataCrc32, std::span<const uint8_t, 32> appElfSha256, std::span<uint8_t> scratch)
+{
+  if (m_device == nullptr || !m_head || scratch.size() < kSectorSize || size > kSlotDataBytes) {
+    return false;
+  }
+  if (m_head->size != size || m_head->dataCrc32 != dataCrc32 || std::memcmp(m_head->appElfSha256, appElfSha256.data(), appElfSha256.size()) != 0) {
+    return false;
+  }
+  return storedChecksum(static_cast<uint32_t>(m_head->seq % kSlotCount), size, scratch) == dataCrc32;
+}
+
 std::optional<SlotHeader> DumpStore::Store(SlotHeader header, uint32_t size, ObjectReader reader, std::span<uint8_t> scratch)
 {
   const std::size_t chunk = scratch.size() - scratch.size() % kSectorSize;
@@ -596,8 +789,9 @@ std::optional<SlotHeader> DumpStore::Store(SlotHeader header, uint32_t size, Obj
     return std::nullopt;
   }
 
-  const uint64_t seq = NextSeq();
-  const uint32_t lba = Geometry::SlotLba(static_cast<uint32_t>(seq % kSlotCount));
+  const uint64_t seq  = NextSeq();
+  const uint32_t slot = static_cast<uint32_t>(seq % kSlotCount);
+  const uint32_t lba  = Geometry::SlotLba(slot);
 
   // A zeroed header first invalidates the object the slot held.
   std::memset(scratch.data(), 0, kSectorSize);
@@ -620,6 +814,11 @@ std::optional<SlotHeader> DumpStore::Store(SlotHeader header, uint32_t size, Obj
     offset += static_cast<uint32_t>(len);
   }
 
+  // Before the commit, so that a valid header never sits in front of data that didn't make it.
+  if (storedChecksum(slot, size, scratch) != crc) {
+    return std::nullopt;
+  }
+
   header.magic     = kSlotMagic;
   header.epoch     = m_geometry.epoch;
   header.seq       = seq;
@@ -631,19 +830,9 @@ std::optional<SlotHeader> DumpStore::Store(SlotHeader header, uint32_t size, Obj
 
   // The commit.
   if (!writeVerified(*m_device, lba, &header)) {
-    return std::nullopt;
-  }
-
-  // Read the data back.
-  auto readBack = [&](uint32_t offset, uint8_t* out, std::size_t len) {
-    std::size_t sectors = (len + kSectorSize - 1) / kSectorSize;
-    if (sectors * kSectorSize > scratch.size() || out != scratch.data()) {
-      return false;
-    }
-    return m_device->ReadSectors(lba + 1 + offset / kSectorSize, out, static_cast<uint32_t>(sectors));
-  };
-  auto storedCrc = Checksum(size, readBack, scratch.first(chunk));
-  if (!storedCrc || *storedCrc != crc) {
+    // Take the header back if the card still lets us. HeadHolds() checks the data in case it doesn't.
+    std::memset(scratch.data(), 0, kSectorSize);
+    m_device->WriteSector(lba, scratch.data());
     return std::nullopt;
   }
 

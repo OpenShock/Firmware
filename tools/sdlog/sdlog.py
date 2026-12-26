@@ -19,6 +19,7 @@ starting at that LBA. Sectors in no extent read as zero. `image` writes one; `du
 from __future__ import annotations
 
 import argparse
+import bisect
 import datetime
 import json
 import os
@@ -28,7 +29,7 @@ import struct
 import subprocess
 import sys
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -52,7 +53,12 @@ DUMP_SB_MAGIC = b'OSDMPSB\0'
 BLOCK_MAGIC = b'OBLK'
 SLOT_MAGIC = b'ODMP'
 PAYLOAD_SIZE = 476
+
+# Head recovery, as in the firmware (SdLayout.cpp)
 PROBES = 64
+WINDOW = 8
+CHECK_BLOCKS = 64
+MIN_SCAN_SAMPLES = 8192
 
 # Superblock: magic, version, flags, epoch, unit_sectors, data_start, unit_count, partition_lba, partition_sectors,
 # card_sectors, format_unix_s, mac, reserved, fw_version, board
@@ -138,18 +144,24 @@ class ImageDirSource(Source):
     def __init__(self, path: Path) -> None:
         meta = json.loads((path / 'card.json').read_text())
         self.card_sectors = int(meta['card_sectors'])
-        self._extents: list[tuple[int, bytes]] = []
-        for f in sorted((path / 'extents').glob('*.bin'), key=lambda p: int(p.stem)):
-            self._extents.append((int(f.stem), f.read_bytes()))
+        # Read on demand: the log extent of a full card is the size of the card
+        self._extents = [
+            (int(f.stem), f.stat().st_size // SECTOR, f)
+            for f in sorted((path / 'extents').glob('*.bin'), key=lambda p: int(p.stem))
+        ]
 
     def read(self, lba: int, count: int = 1) -> bytes:
         out = bytearray(count * SECTOR)
         end = lba + count
-        for start, data in self._extents:
-            stop = start + len(data) // SECTOR
-            lo, hi = max(lba, start), min(end, stop)
+        for start, sectors, path in self._extents:
+            lo, hi = max(lba, start), min(end, start + sectors)
             if lo < hi:
-                out[(lo - lba) * SECTOR : (hi - lba) * SECTOR] = data[(lo - start) * SECTOR : (hi - start) * SECTOR]
+                with open(path, 'rb') as f:
+                    f.seek((lo - start) * SECTOR)
+                    data = f.read((hi - lo) * SECTOR)
+                if len(data) != (hi - lo) * SECTOR:
+                    raise CardError(f'short read in {path}')
+                out[(lo - lba) * SECTOR : (hi - lba) * SECTOR] = data
         return bytes(out)
 
 
@@ -264,75 +276,110 @@ def block_status(sector: bytes, card: Card, position: int) -> tuple[str, Block |
     return 'valid', Block(position, seq, boot, uptime, sector[0x20 : 0x20 + payload_len])
 
 
-def read_block(src: Source, card: Card, position: int) -> Block | None:
-    return block_status(src.read(card.ring_lba(position)), card, position)[1]
+def read_window(src: Source, card: Card, position: int, limit: int = WINDOW) -> list[Block | None]:
+    """Up to `limit` blocks from `position`, ending at the window size or the end of the ring. None: not valid."""
+    count = min(limit, WINDOW, card.ring_blocks - position)
+    data = src.read(card.ring_lba(position), count)
+    return [block_status(data[i * SECTOR : (i + 1) * SECTOR], card, position + i)[1] for i in range(count)]
 
 
-def lap(block: Block | None, card: Card) -> int:
-    return -1 if block is None else block.seq // card.ring_blocks
+def newest(blocks: Iterable[Block | None]) -> Block | None:
+    return max((b for b in blocks if b is not None), key=lambda b: b.seq, default=None)
 
 
 @dataclass
 class Head:
     block: Block | None  # None: empty ring
-    full_scan: bool = False
+    scanned: bool = False
 
 
 def recover_head(src: Source, card: Card) -> Head:
-    """The firmware's head recovery (SdLayout.cpp RecoverHead): binary search over laps, 64 probes, full scan."""
+    """The firmware's head recovery (SdLayout.cpp RecoverHead): search, look past the result, scan if it was wrong."""
+    head = search_head(src, card)
+    confirmed, head = check_head(src, card, head)
+    if confirmed:
+        return Head(head)
+    print('note: ring damaged, looking for its newest block', file=sys.stderr)
+    return Head(scan_head(src, card, head), scanned=True)
+
+
+def search_head(src: Source, card: Card) -> Block | None:
+    """Binary search for the last block of the newest lap. Damage can only make it stop short."""
     n = card.ring_blocks
-    empty = torn_zero = False
-    head_block: Block | None = None
-    k = -1
+    head = newest(read_window(src, card, 0)) or newest(read_window(src, card, n - min(n, WINDOW)))
+    if head is None:
+        return None
+    lap = head.seq // n
+    lo, hi = head.position, n
+    while hi - lo > 1:
+        mid = lo + (hi - lo) // 2
+        decided = False
+        for b in read_window(src, card, mid, hi - mid):
+            if b is None:
+                continue
+            decided = True
+            if b.seq // n != lap:
+                hi = b.position
+                break
+            lo, head = b.position, b
+        if not decided:
+            hi = mid
+    return head
 
-    first = read_block(src, card, 0)
-    if first is not None:
-        k, head_block = lap(first, card), first
-        lo, hi = 0, n
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            b = read_block(src, card, mid)
-            if lap(b, card) == k:
-                lo, head_block = mid, b
+
+def check_head(src: Source, card: Card, head: Block | None) -> tuple[bool, Block | None]:
+    """Whether nothing newer follows `head` (None: no block at all), and the newer block to go on from if one does."""
+    n = card.ring_blocks
+    first = head.position + 1 if head else 0
+    close = min(CHECK_BLOCKS, n - (1 if head else 0))
+    distance = 0
+    while distance < close:
+        window = read_window(src, card, (first + distance) % n, close - distance)
+        b = next((b for b in window if b is not None), None)
+        if b is not None:
+            older = head is not None and b.seq < head.seq
+            return older, head if older else b
+        distance += len(window)
+
+    if head and head.seq + 1 >= n:
+        return close == n - 1, head  # The previous lap wrote every block after the head; a torn write covers only a few
+
+    # First lap: blocks after the head have never been written. Sample them, further apart the further out.
+    distance = CHECK_BLOCKS
+    while first + distance < n:
+        b = newest(read_window(src, card, first + distance))
+        if b is not None:
+            return False, b
+        distance += max(WINDOW, min(distance // 4, n // PROBES))
+    return True, head
+
+
+def scan_head(src: Source, card: Card, head: Block | None) -> Block | None:
+    """The newest of evenly spaced samples, and from there on block by block to the head."""
+    n = card.ring_blocks
+    stride = WINDOW
+    while n // stride > max(MIN_SCAN_SAMPLES, 2 * stride // WINDOW):
+        stride *= 2
+    for position in range(0, n, stride):
+        b = newest(read_window(src, card, position))
+        if b is not None and (head is None or b.seq > head.seq):
+            head = b
+    if head is None or stride == WINDOW:
+        return head
+
+    start = head.position + 1
+    distance = invalid_run = 0
+    while distance < n - 1 and invalid_run < 2 * stride:
+        window = read_window(src, card, (start + distance) % n, n - 1 - distance)
+        for b in window:
+            if b is None:
+                invalid_run += 1
+            elif b.seq < head.seq:
+                return head
             else:
-                hi = mid
-    else:
-        last = read_block(src, card, n - 1)
-        if last is not None:
-            k, head_block, torn_zero = lap(last, card), last, True
-        else:
-            empty = True
-
-    consistent = True
-    if head_block is not None:
-        nxt = read_block(src, card, (head_block.position + 1) % n)
-        if nxt is not None and nxt.position != head_block.position and nxt.seq == head_block.seq + 1:
-            consistent = False
-    head_pos = head_block.position if head_block else 0
-    for i in range(1, PROBES):
-        if not consistent:
-            break
-        pos = i * n // PROBES
-        if pos == 0 or (not empty and pos == head_pos):
-            continue
-        probe = lap(read_block(src, card, pos), card)
-        if empty:
-            consistent = probe < 0
-        elif pos <= head_pos and not (torn_zero and pos == 0):
-            consistent = probe == k
-        else:
-            consistent = probe < 0 or probe == k - 1
-
-    if consistent:
-        return Head(None if empty else head_block)
-
-    print(f'note: ring damaged, scanning all {n} blocks', file=sys.stderr)
-    best: Block | None = None
-    for pos, sector in iter_ring(src, card, range(n)):
-        status, b = block_status(sector, card, pos)
-        if b is not None and (best is None or b.seq > best.seq):
-            best = b
-    return Head(best, full_scan=True)
+                head, invalid_run = b, 0
+        distance += len(window)
+    return head
 
 
 def iter_ring(src: Source, card: Card, positions: range, chunk: int = 2048) -> Iterator[tuple[int, bytes]]:
@@ -344,14 +391,13 @@ def iter_ring(src: Source, card: Card, positions: range, chunk: int = 2048) -> I
             yield start + i, data[i * SECTOR : (i + 1) * SECTOR]
 
 
-def ring_order(src: Source, card: Card, head: Head) -> list[range]:
-    """Positions oldest first: from head + 1 if that holds the previous lap, otherwise from 0."""
+def ring_order(card: Card, head: Head) -> list[range]:
+    """Positions oldest first. Once the ring has wrapped, everything after the head holds the previous lap."""
     if head.block is None:
         return []
     h = head.block.position
     n = card.ring_blocks
-    nxt = read_block(src, card, (h + 1) % n)
-    if h + 1 < n and nxt is not None and lap(nxt, card) == lap(head.block, card) - 1:
+    if head.block.seq >= n and h + 1 < n:
         return [range(h + 1, n), range(0, h + 1)]
     return [range(0, h + 1)]
 
@@ -438,40 +484,51 @@ def parse_records(block: Block) -> list[Record]:
 
 @dataclass
 class LogScan:
-    records: list[Record]
+    """What a pass over the log saw, filled in by iter_records()."""
+
+    records: int = 0
     blocks: int = 0
-    invalid: list[int] = field(default_factory=list)  # Positions torn or damaged inside the run
-    other_epoch: list[int] = field(default_factory=list)
+    invalid: int = 0  # Torn or damaged blocks inside the run
+    invalid_positions: list[int] = field(default_factory=list)  # The first few of them
+    other_epoch: int = 0
 
 
-def scan_log(src: Source, card: Card, head: Head) -> LogScan:
-    scan = LogScan([])
-    for run in ring_order(src, card, head):
+def iter_records(src: Source, card: Card, head: Head, scan: LogScan | None = None) -> Iterator[Record]:
+    """Every record, oldest first, holding no more than a chunk of the ring in memory."""
+    scan = scan if scan is not None else LogScan()
+    for run in ring_order(card, head):
         for pos, sector in iter_ring(src, card, run):
             status, block = block_status(sector, card, pos)
-            if block is None:
-                (scan.other_epoch if status == 'other-epoch' else scan.invalid).append(pos)
-                continue
-            scan.blocks += 1
-            scan.records.extend(parse_records(block))
-    return scan
+            if status == 'other-epoch':
+                scan.other_epoch += 1
+            elif block is None:
+                scan.invalid += 1
+                if len(scan.invalid_positions) < 20:
+                    scan.invalid_positions.append(pos)
+            else:
+                scan.blocks += 1
+                records = parse_records(block)
+                scan.records += len(records)
+                yield from records
 
 
-def wall_times(records: list[Record]) -> dict[int, datetime.datetime | None]:
-    """Wall time per record index, from the nearest TIME_SYNC in the same boot (None when the boot has none)."""
-    syncs: dict[int, list[tuple[int, int]]] = {}
-    for r in records:
-        if r.type == 'time_sync':
-            syncs.setdefault(r.boot, []).append((r.uptime_ms, r.fields['unix_us']))
-    out: dict[int, datetime.datetime | None] = {}
-    for i, r in enumerate(records):
-        boot_syncs = syncs.get(r.boot)
-        if not boot_syncs:
-            out[i] = None
-            continue
-        up, unix_us = min(boot_syncs, key=lambda s: abs(s[0] - r.uptime_ms))
-        out[i] = datetime.datetime.fromtimestamp((unix_us + (r.uptime_ms - up) * 1000) / 1e6, datetime.timezone.utc)
-    return out
+class WallClock:
+    """Wall time from the nearest TIME_SYNC in the same boot (None when the boot has none)."""
+
+    def __init__(self, records: Iterable[Record]) -> None:
+        syncs: dict[int, dict[int, int]] = {}
+        for r in records:
+            if r.type == 'time_sync':
+                syncs.setdefault(r.boot, {}).setdefault(r.uptime_ms, r.fields['unix_us'])
+        self._syncs = {boot: sorted(by_uptime.items()) for boot, by_uptime in syncs.items()}
+
+    def at(self, r: Record) -> datetime.datetime | None:
+        syncs = self._syncs.get(r.boot)
+        if not syncs:
+            return None
+        i = bisect.bisect_left(syncs, (r.uptime_ms,))
+        up, unix_us = min(syncs[max(i - 1, 0) : i + 1], key=lambda s: abs(s[0] - r.uptime_ms))
+        return datetime.datetime.fromtimestamp((unix_us + (r.uptime_ms - up) * 1000) / 1e6, datetime.timezone.utc)
 
 
 def format_time(r: Record, wall: datetime.datetime | None) -> str:
@@ -581,20 +638,23 @@ def cmd_dump(source: str, outdir: Path) -> int:
     src = open_source(source)
     card = require_ours(src)
     head = recover_head(src, card)
-    scan = scan_log(src, card, head)
-    walls = wall_times(scan.records)
+    # Twice over the log, since a record's wall time can come from a later sync
+    clock = WallClock(iter_records(src, card, head))
     dumps = scan_dumps(src, card)
 
     outdir.mkdir(parents=True, exist_ok=True)
+    scan, stats = LogScan(), LogStats()
     with (
         open(outdir / 'log.txt', 'w', encoding='utf-8') as txt,
         open(outdir / 'log.jsonl', 'w', encoding='utf-8') as jl,
     ):
-        for i, r in enumerate(scan.records):
-            txt.write(format_record(r, walls[i]) + '\n')
+        for r in iter_records(src, card, head, scan):
+            wall = clock.at(r)
+            stats.add(r, wall)
+            txt.write(format_record(r, wall) + '\n')
             entry = {'seq': r.seq, 'boot': r.boot, 'uptime_ms': r.uptime_ms, 'type': r.type, **r.fields}
-            if walls[i] is not None:
-                entry['time'] = format_time(r, walls[i])
+            if wall is not None:
+                entry['time'] = format_time(r, wall)
             if r.truncated:
                 entry['truncated'] = True
             jl.write(json.dumps(entry, ensure_ascii=False) + '\n')
@@ -615,14 +675,45 @@ def cmd_dump(source: str, outdir: Path) -> int:
             + ('' if ok else ' - DATA CRC MISMATCH, not written')
         )
 
-    (outdir / 'summary.txt').write_text(summary(card, head, scan, walls, dump_lines), encoding='utf-8')
-    print(f'{len(scan.records)} records from {scan.blocks} blocks, {len(dumps)} crash dumps -> {outdir}')
+    (outdir / 'summary.txt').write_text(summary(card, head, scan, stats, dump_lines), encoding='utf-8')
+    print(f'{scan.records} records from {scan.blocks} blocks, {len(dumps)} crash dumps -> {outdir}')
     return 0
 
 
-def summary(
-    card: Card, head: Head, scan: LogScan, walls: dict[int, datetime.datetime | None], dump_lines: list[str]
-) -> str:
+@dataclass
+class LogStats:
+    """The parts of the summary that come from the records."""
+
+    boots: list[str] = field(default_factory=list)
+    unsynced_boots: set[int] = field(default_factory=set)
+    first: datetime.datetime | None = None
+    last: datetime.datetime | None = None
+    dropped_records: int = 0
+    dropped_bytes: int = 0
+    unclean: int = 0
+    mounted: bool = False
+
+    def add(self, r: Record, wall: datetime.datetime | None) -> None:
+        if wall is None:
+            self.unsynced_boots.add(r.boot)
+        else:
+            self.first = min(self.first or wall, wall)
+            self.last = max(self.last or wall, wall)
+
+        if r.type == 'boot':
+            self.boots.append(f'  boot {r.boot}: reset {r.fields["reset_reason"]}, firmware {r.fields["fw_version"]}')
+        elif r.type == 'mount':
+            if self.mounted and r.fields['reason'] == 'reinserted':
+                self.unclean += 1
+            self.mounted = True
+        elif r.type == 'unmount':
+            self.mounted = False
+        elif r.type == 'dropped':
+            self.dropped_records += r.fields['records']
+            self.dropped_bytes += r.fields['bytes']
+
+
+def summary(card: Card, head: Head, scan: LogScan, stats: LogStats, dump_lines: list[str]) -> str:
     sb = card.superblock
     formatted = (
         datetime.datetime.fromtimestamp(sb.format_unix_s, datetime.timezone.utc).isoformat()
@@ -634,40 +725,28 @@ def summary(
         f'  size: {card.card_sectors * SECTOR / 2**30:.2f} GiB ({card.card_sectors} sectors)',
         f'  epoch: {card.epoch:08x}, formatted {formatted} by {sb.fw_version} on {sb.board} ({sb.mac.hex(":")})',
         f'  ring: {card.ring_blocks} blocks, head seq {head.block.seq if head.block else "-"}'
-        + (' (recovered by full scan)' if head.full_scan else ''),
+        + (' (ring damaged, found by scan)' if head.scanned else ''),
         '',
         'Boots',
-    ]
-    unclean, mounted = 0, False
-    dropped_records = dropped_bytes = 0
-    for r in scan.records:
-        if r.type == 'boot':
-            lines.append(f'  boot {r.boot}: reset {r.fields["reset_reason"]}, firmware {r.fields["fw_version"]}')
-        elif r.type == 'mount':
-            if mounted and r.fields['reason'] == 'reinserted':
-                unclean += 1
-            mounted = True
-        elif r.type == 'unmount':
-            mounted = False
-        elif r.type == 'dropped':
-            dropped_records += r.fields['records']
-            dropped_bytes += r.fields['bytes']
-
-    synced = [walls[i] for i in walls if walls[i] is not None]
-    unsynced_boots = sorted({r.boot for i, r in enumerate(scan.records) if walls[i] is None})
-    lines += [
+        *stats.boots,
         '',
         'Time',
-        f'  synced: {min(synced).isoformat()} .. {max(synced).isoformat()}' if synced else '  synced: none',
-        f'  unsynced boots: {", ".join(map(str, unsynced_boots)) or "none"}',
+        f'  synced: {stats.first.isoformat()} .. {stats.last.isoformat()}'
+        if stats.first and stats.last
+        else '  synced: none',
+        f'  unsynced boots: {", ".join(map(str, sorted(stats.unsynced_boots))) or "none"}',
         '',
         'Integrity',
-        f'  records: {len(scan.records)} in {scan.blocks} blocks',
-        f'  dropped: {dropped_records} records, {dropped_bytes} bytes',
-        f'  torn or damaged blocks: {len(scan.invalid)}'
-        + (f' (positions {scan.invalid[:20]})' if scan.invalid else ''),
-        f'  blocks of another format: {len(scan.other_epoch)}',
-        f'  unclean removals: {unclean}',
+        f'  records: {scan.records} in {scan.blocks} blocks',
+        f'  dropped: {stats.dropped_records} records, {stats.dropped_bytes} bytes',
+        f'  torn or damaged blocks: {scan.invalid}'
+        + (
+            f' (positions {scan.invalid_positions}{", ..." if scan.invalid > len(scan.invalid_positions) else ""})'
+            if scan.invalid
+            else ''
+        ),
+        f'  blocks of another format: {scan.other_epoch}',
+        f'  unclean removals: {stats.unclean}',
         '',
         'Crash dumps',
         *(dump_lines or ['  none']),
@@ -677,6 +756,10 @@ def summary(
 
 
 def cmd_image(device: str, outdir: Path) -> int:
+    # Extents of an earlier image would read as part of this card
+    if outdir.exists() and (not outdir.is_dir() or any(outdir.iterdir())):
+        raise CardError(f'{outdir} exists and is not an empty directory')
+
     src = open_source(device)
     card = require_ours(src)
     head = recover_head(src, card)
@@ -684,7 +767,7 @@ def cmd_image(device: str, outdir: Path) -> int:
     extents: list[tuple[int, int]] = [(0, 1), (DUMP_LBA, 2), (LOG_LBA, 2)]
     for d in scan_dumps(src, card):
         extents.append((d.lba, 1 + (d.size + SECTOR - 1) // SECTOR))
-    for run in ring_order(src, card, head):  # Before a wrap: blocks 0..head only
+    for run in ring_order(card, head):  # Before a wrap: blocks 0..head only
         extents.append((card.ring_lba(run.start), len(run)))
 
     (outdir / 'extents').mkdir(parents=True, exist_ok=True)

@@ -8,6 +8,9 @@ const char* const TAG = "SdHostCard";
 
 #include <sdmmc_cmd.h>
 
+#include <algorithm>
+#include <cstring>
+
 #if CONFIG_OPENSHOCK_DIAG_SDCARD_BUS_SDMMC
 #include <driver/sdmmc_host.h>
 #else
@@ -158,6 +161,18 @@ void SdHostCard::Deinit()
 {
   m_sectors = 0;
   deinitHost();
+}
+
+CardId SdHostCard::Id() const
+{
+  if (!Ready()) {
+    return {};
+  }
+
+  const sdmmc_cid_t& cid = m_card.cid;
+  CardId id {.mfgId = cid.mfg_id, .oemId = cid.oem_id, .revision = cid.revision, .serial = cid.serial, .date = cid.date};
+  std::memcpy(id.product, cid.name, std::min(sizeof(id.product), sizeof(cid.name)));
+  return id;
 }
 
 bool SdHostCard::ReadSectors(uint32_t lba, uint8_t* out, uint32_t count)
