@@ -54,6 +54,14 @@ void OpenShock::MessageHandlers::HandleShockerCommandList(const OpenShock::Seria
     return;
   }
 
+  // Checked before anything runs, so a list is refused whole instead of partly executed. A longer list can overflow the RF
+  // queue, and once that is full every further command blocks this task. The size counts offsets, which a small message
+  // can point at the same command many times over, so the message size limit alone allows about a thousand.
+  if (commands->size() > CONFIG_OPENSHOCK_RF_QUEUE_SIZE) {
+    OS_LOGE(TAG, "Rejected command list (%u commands, max %d)", static_cast<unsigned>(commands->size()), CONFIG_OPENSHOCK_RF_QUEUE_SIZE);
+    return;
+  }
+
   OS_LOGV(TAG, "Received command list (%u commands)", static_cast<unsigned>(commands->size()));
 
   for (auto command : *commands) {
