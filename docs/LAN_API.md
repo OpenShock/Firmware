@@ -6,7 +6,7 @@ This experimental service is off by default. A trusted serial owner can provisio
 
 Connect to TCP port 8843 on the station IPv4 address or preferred Ethernet address. The server binds the selected interface and accepts one TLS 1.2 PSK client with identity openshock and the decoded binary key. There is no plaintext fallback. Support requires a client with TLS PSK, so a browser cannot connect directly. Keep the device on an isolated network. Do not forward this port.
 
-Send UTF-8 JSON objects separated by LF, at most 512 bytes per line. A malformed, empty or overlong frame may close the connection. The session expires after 60 seconds without a complete request. Reconnect on a route change. Never automatically replay a command after losing a response.
+Send UTF-8 JSON objects separated by LF, at most 512 bytes per line. A malformed, empty or overlong frame may close the connection. The session expires after 60 seconds without a complete request. A client has 4 seconds from connecting to finish the TLS handshake, however it paces its data. One client is served at a time; another one waits until the current session ends. The hub closes sessions and unfinished handshakes within about half a second of a route change or a changed key, and listens again within about a second of the address coming back. Reconnect on a route change. Never automatically replay a command after losing a response.
 
 | Request | Behavior |
 | --- | --- |

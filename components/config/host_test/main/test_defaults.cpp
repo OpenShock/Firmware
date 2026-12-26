@@ -324,3 +324,15 @@ TEST_CASE("A stored access point SSID with '|' falls back to the default", "[con
   TEST_ASSERT_FALSE(Config::SetWiFiAccessPointSSID("My\tHub"));
   TEST_ASSERT_TRUE(AccessPoint::IsValidSSID("Caf\xC3\xA9 Hub"));
 }
+
+TEST_CASE("A partial LAN key write leaves the LAN API off", "[config][defaults]")
+{
+  WipeStore();
+  {
+    auto lan = Open(Keys::Ns::kLan);
+    TEST_ASSERT_TRUE(lan.SetU8(Keys::Lan::kKeyEnabled, 1));  // the power went before api_key was written
+    TEST_ASSERT_TRUE(lan.Commit());
+  }
+  Reload();
+  TEST_ASSERT_FALSE(Config::GetLanConfig().apiKeyEnabled);
+}
