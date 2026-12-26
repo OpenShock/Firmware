@@ -691,11 +691,10 @@ static void otaum_updatetask(void* arg)
     OS_LOGI(TAG, "Restarting into new firmware...");
     reopenPortalOnFailure.succeeded = true;
     vTaskDelay(pdMS_TO_TICKS(200));
-    break;
+    // In here, not after the loop: leaving it gives the flash-write lock back, and the storage migration must not start
+    // on the partition table of a hub that is about to restart into another firmware
+    esp_restart();
   }
-
-  // Restart.
-  esp_restart();
 }
 
 static const char* otaum_channel_name(OpenShock::OtaUpdateChannel channel)
@@ -797,11 +796,13 @@ bool OtaUpdateManager::Init()
   const esp_partition_t* other         = esp_ota_get_next_update_partition(nullptr);
   esp_ota_img_states_t otherState      = ESP_OTA_IMG_UNDEFINED;
   const bool otherRejected             = other != nullptr && esp_ota_get_state_partition(other, &otherState) == ESP_OK && (otherState == ESP_OTA_IMG_INVALID || otherState == ESP_OTA_IMG_ABORTED);
+  _validating                          = OtaPolicy::NeedsValidation(imageState == ESP_OTA_IMG_PENDING_VERIFY, imageState == ESP_OTA_IMG_NEW, recordedStep, Config::StorageLabel() != nullptr);
   const OtaPolicy::BootVerdict verdict = OtaPolicy::ClassifyBoot({
     .step              = recordedStep,
     .targetRecorded    = !target.empty(),
     .runningTarget     = runningTarget,
     .otherSlotRejected = otherRejected,
+    .needsValidation   = _validating,
   });
   const OtaUpdateStep updateStep       = verdict.step;
 
@@ -817,10 +818,6 @@ bool OtaUpdateManager::Init()
 
   // Infer boot type from update step.
   _bootType = OpenShock::InferFirmwareBootType(updateStep);
-
-  // A bootloader from before rollback support leaves a new image at NEW instead of PENDING_VERIFY. It cannot roll back
-  // from a crash, but the checks of the first boot still run, and a failed one still goes back to the other slot.
-  _validating = imageState == ESP_OTA_IMG_PENDING_VERIFY || (imageState == ESP_OTA_IMG_NEW && updateStep == OtaUpdateStep::Updated);
 
   // The image state decides whether this boot is validated, so a step that cannot be saved is not a reason to stop
   const OtaUpdateStep nextStep = updateStep == OtaUpdateStep::Updated ? OtaUpdateStep::Validating : updateStep;
@@ -1083,6 +1080,22 @@ void OtaUpdateManager::InvalidateAndRollback()
   }
 
   esp_restart();
+}
+
+void OtaUpdateManager::RollbackWithoutConfig()
+{
+  // Marks this image invalid and restarts into the other slot, which every bootloader honours
+  esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
+  OS_LOGE(TAG, "Rollback failed: %s", esp_err_to_name(err));
+
+  // A bootloader with rollback support drops an image that restarts while PENDING_VERIFY. Any other one boots this
+  // image again, and nothing can be stored to stop it from ending up here every time.
+  esp_ota_img_states_t state;
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  if (running != nullptr && esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY) {
+    esp_restart();
+  }
+  _validating = false;
 }
 
 void OtaUpdateManager::ValidateApp()

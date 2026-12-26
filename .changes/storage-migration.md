@@ -15,8 +15,7 @@ After updating from 1.x, the hub verifies a copy of its settings before converti
 - `migrate` over serial reports whether a migration is pending, `migrate now` retries at once, and `migrate www <url> <sha256>` runs the www step from an image of your own, for builds with no published release
 - The migration firmware is numbered 2.x and published twice: to the 1.x CDN with a littlefs portal image, which is what 1.x firmware can install, and to the repository server with the `www` image it then migrates to
 - `ci-build`'s `legacy-cdn` rollout only accepts a 2.x tag of the migration branch on prod, and advances the 1.x develop pointer only once both servers are verified to serve every board's files
-
-- The hub limits automatic retries after a failed partition table write. Check migration status with `migrate` over serial.
+- Each partition migration step allows up to three automatic write attempts per firmware version. Check status with `migrate` over serial and use `migrate now` to retry manually.
 
 ## Notices
 - warning: **Downgrading to 1.x is no longer possible once the migration has run.** 1.x firmware does not start without the partitions the migration replaced, so a hub it is installed on may restart endlessly until it is flashed over USB. Stay on 2.x.

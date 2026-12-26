@@ -142,11 +142,23 @@ namespace OpenShock::OtaPolicy {
     return InstallResult::Installed;
   }
 
+  /// @brief Whether the running image still has to pass its first-boot checks.
+  ///
+  /// A bootloader without rollback support leaves a new image at NEW instead of PENDING_VERIFY, on every boot until it
+  /// is marked valid. The recorded step then tells an image that was never checked, or was cut short while it was, from
+  /// one that failed the checks and has nothing to roll back to (None): checking that again would restart forever.
+  /// Without a config store there is no step to read, and an image that cannot use the config must not be kept.
+  [[nodiscard]] constexpr bool NeedsValidation(bool isPendingVerify, bool isNew, OtaUpdateStep recordedStep, bool hasConfigStore)
+  {
+    return isPendingVerify || (isNew && (!hasConfigStore || recordedStep == OtaUpdateStep::Updated || recordedStep == OtaUpdateStep::Validating));
+  }
+
   struct BootEvidence {
     OtaUpdateStep step;      // as the previous boot left it
     bool targetRecorded;     // an install recorded the version it was about to select
     bool runningTarget;      // and that is the version running now
     bool otherSlotRejected;  // the other slot's image was rolled back (marked invalid or aborted)
+    bool needsValidation;    // NeedsValidation(): this is the running image's first boot
   };
   struct BootVerdict {
     OtaUpdateStep step;  // what this boot is
@@ -157,6 +169,11 @@ namespace OpenShock::OtaPolicy {
   ///        selected, so a power cut in between leaves the old firmware running with a step that says it is new.
   [[nodiscard]] constexpr BootVerdict ClassifyBoot(const BootEvidence& evidence)
   {
+    if (evidence.needsValidation) {
+      // Just installed, whatever is recorded: 1.x keeps no target, so after a downgrade to it and an update back the
+      // 1.x version is still there. Validating is this same image, cut short during its checks.
+      return {evidence.step == OtaUpdateStep::Validating ? OtaUpdateStep::Updated : evidence.step, false};
+    }
     if (!evidence.targetRecorded || evidence.runningTarget) {
       return {evidence.step, false};
     }

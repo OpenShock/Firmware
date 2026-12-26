@@ -37,7 +37,6 @@ namespace Faults {
   extern Fault nvsGet;                 // nvs_get_str, by key
   extern Fault erase;                  // esp_partition_erase_range, by partition
   extern Fault read;                   // esp_partition_read, by partition
-  extern uint32_t uptimeSeconds;       // added to the tick count
 
   void reset();
 

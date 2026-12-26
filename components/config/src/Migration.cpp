@@ -24,34 +24,6 @@ namespace PT = OpenShock::PartitionTable;
 namespace {
   constexpr const char* kSharedPartition = "nvs";
 
-  // How often the table write was tried: outside the config's namespaces, so it is not copied into cfg
-  constexpr const char* kMigrationNamespace = "migration";
-  constexpr const char* kAttemptsKey        = "cfg_attempts";
-
-  // Whether another table write may be tried now; counts it when it may.
-  bool countAttempt()
-  {
-    auto handle      = Config::Nvs::Handle::Open(kSharedPartition, kMigrationNamespace, true);
-    uint8_t attempts = 0;
-    if (!handle || !Config::Nvs::Load(*handle, kAttemptsKey, attempts, 0)) {
-      OS_LOGE(TAG, "Cannot read how often the partition table was tried; not migrating");
-      return false;
-    }
-    if (attempts >= Config::kMaxCfgAttempts) {
-      OS_LOGE(TAG, "The partition table did not change in %u attempts; giving up", attempts);
-      return false;
-    }
-    if (xTaskGetTickCount() / configTICK_RATE_HZ < attempts * Config::kCfgAttemptBackoffSecs) {
-      OS_LOGW(TAG, "Attempt %u at the partition table failed; trying again later", attempts);
-      return false;
-    }
-    if (!handle->SetU8(kAttemptsKey, attempts + 1) || !handle->Commit()) {
-      OS_LOGE(TAG, "Cannot count the attempt; not migrating");
-      return false;
-    }
-    return true;
-  }
-
   // The WiFi driver's own store from the Arduino builds: one STA profile, with the password in plain text. Nothing
   // reads it any more (CONFIG_ESP_WIFI_NVS_ENABLED=n).
   constexpr const char* kWifiDriverNamespace = "nvs.net80211";
@@ -64,7 +36,7 @@ namespace {
   }
 }  // namespace
 
-Config::MigrationResult Config::MigrateToCfgPartition()
+Config::MigrationResult Config::MigrateToCfgPartition(BeforeTableWrite beforeTableWrite)
 {
   // A raw table and a parsed one come to some 6.5 KiB: on the heap, not the caller's stack
   struct Tables {
@@ -102,7 +74,7 @@ Config::MigrationResult Config::MigrateToCfgPartition()
     return MigrationResult::Refused;
   }
 
-  if (!countAttempt()) {
+  if (!beforeTableWrite()) {
     return MigrationResult::Refused;
   }
 

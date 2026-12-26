@@ -9,7 +9,7 @@
 // The `root` namespace is the store's own: `schema` (u8) marks a store that has been filled, and `legacy` (blob) says
 // from what. An unmarked store is filled from the 1.x littlefs config file when the hub has one, else from every
 // section's defaults; as long as the 1.x partition is there, a file that changed since (a rollback to 1.x) is imported
-// again.
+// again. A store from an early 2.x build has no `legacy`; it is kept as it is, unless it holds nothing but the defaults.
 //
 // Nothing is ever erased, reformatted or marked on a guess. When a partition does not read, or the 1.x file is there
 // but cannot be imported, the hub runs on defaults in RAM, saves nothing (every setter fails) and tries again on the

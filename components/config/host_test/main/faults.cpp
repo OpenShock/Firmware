@@ -1,6 +1,3 @@
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
-
 #include "faults.h"
 
 #include <esp_partition.h>
@@ -10,13 +7,11 @@
 namespace Faults {
   std::string hiddenPartition;
   Fault nvsInit, nvsOpen, nvsSet, nvsGet, erase, read;
-  uint32_t uptimeSeconds = 0;
 
   void reset()
   {
     hiddenPartition.clear();
     nvsInit = nvsOpen = nvsSet = nvsGet = erase = read = Fault {};
-    uptimeSeconds                                      = 0;
   }
 }  // namespace Faults
 
@@ -80,12 +75,6 @@ esp_err_t __real_esp_partition_read(const esp_partition_t* partition, size_t off
 esp_err_t __wrap_esp_partition_read(const esp_partition_t* partition, size_t offset, void* out, size_t size)
 {
   return Faults::read.hit(partition->label) ? Faults::read.error : __real_esp_partition_read(partition, offset, out, size);
-}
-
-TickType_t __real_xTaskGetTickCount(void);
-TickType_t __wrap_xTaskGetTickCount(void)
-{
-  return __real_xTaskGetTickCount() + Faults::uptimeSeconds * configTICK_RATE_HZ;
 }
 
 [[noreturn]] void __wrap_esp_restart(void)

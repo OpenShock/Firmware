@@ -19,7 +19,6 @@ const char* const TAG = "main";
 #include "wifi/WiFiManager.h"
 
 #include <esp_err.h>
-#include <esp_ota_ops.h>
 #include <esp_system.h>
 
 // Internal setup function, returns true if setup succeeded, false otherwise.
@@ -64,18 +63,32 @@ static bool trySetup()
   return true;
 }
 
+// App setup is the same as normal setup, but we restart if it fails.
+static void appSetup()
+{
+  if (!trySetup()) {
+    OpenShock::VisualStateManager::SetCriticalError();  // Shown for the 5 s until the restart
+    OS_LOGI(TAG, "Restarting in 5 seconds...");
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    esp_restart();
+  }
+}
+
 // OTA setup is the same as normal setup, but we invalidate the currently running app, and roll back if it fails.
 static void otaSetup()
 {
   OS_LOGI(TAG, "Validating OTA app");
 
   // Nothing was imported or loaded, and nothing can be saved: the previous firmware still has the config where it left
-  // it. Straight to the bootloader, since InvalidateAndRollback records the step in the config first. Should it return,
-  // the restart below rolls back just the same.
+  // it. Not InvalidateAndRollback, which needs the config to record that a rollback failed.
   if (OpenShock::Config::StorageLabel() == nullptr) {
     OS_LOGE(TAG, "This firmware cannot use the stored config, rolling back");
-    esp_ota_mark_app_invalid_rollback_and_reboot();
-    esp_restart();
+    OpenShock::OtaUpdateManager::RollbackWithoutConfig();
+
+    // Nothing to roll back to. On defaults in RAM the hub can still be reached to update or reset it.
+    OS_LOGE(TAG, "There is no firmware to roll back to, running on the defaults");
+    appSetup();
+    return;
   }
 
   if (!OpenShock::OtaUpdateManager::IsPendingImageForThisBoard()) {
@@ -94,17 +107,6 @@ static void otaSetup()
   OpenShock::OtaUpdateManager::ValidateApp();
 
   OS_LOGI(TAG, "Done validating OTA app");
-}
-
-// App setup is the same as normal setup, but we restart if it fails.
-static void appSetup()
-{
-  if (!trySetup()) {
-    OpenShock::VisualStateManager::SetCriticalError();  // Shown for the 5 s until the restart
-    OS_LOGI(TAG, "Restarting in 5 seconds...");
-    vTaskDelay(pdMS_TO_TICKS(5000));
-    esp_restart();
-  }
 }
 
 // ESP-IDF application entry point. Runs the one-time setup, then stays in the

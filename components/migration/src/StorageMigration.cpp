@@ -155,7 +155,7 @@ namespace {
     return left > 0 ? pdMS_TO_TICKS(static_cast<uint32_t>(left)) : 0;
   }
 
-  // Counts a try before it is made, so one that ends in a restart or a power cut counts too
+  // Counts a try right before the table write, so one that ends in a restart or a power cut counts too
   bool countTry(Attempts::Step step)
   {
     const auto made = Attempts::Made(step, Constants::FW_VERSION);
@@ -174,16 +174,10 @@ namespace {
       OS_LOGI(TAG, "An update is being installed; migrating the config partition later");
       return;
     }
-    const auto before = Attempts::Made(Attempts::Step::Config, Constants::FW_VERSION);
-    if (!before || !countTry(Attempts::Step::Config)) {
-      return;
-    }
-    if (Config::MigrateToCfgPartition() != Config::MigrationResult::NotNeeded) {
+    // Counted only once nothing but the table write is left. A count stands whatever comes of it: the table may have
+    // been erased and put back.
+    if (Config::MigrateToCfgPartition([] { return countTry(Attempts::Step::Config); }) != Config::MigrationResult::NotNeeded) {
       OS_LOGE(TAG, "The config partition was not migrated; the config stays in the shared nvs");
-    }
-    // It returned, so the table on flash was never touched: that was not a try
-    if (!Attempts::Record(Attempts::Step::Config, *before, Constants::FW_VERSION)) {
-      OS_LOGW(TAG, "Failed to take back a try at the partition table that was not made");
     }
   }
 

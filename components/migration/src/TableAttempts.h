@@ -1,8 +1,8 @@
 #pragma once
 
 // How often the storage migration may try to rewrite the partition table. Every try that reaches flash risks the
-// erase-to-write window (docs/STORAGE.md, Recovery) and ends in a restart, so a table that never sticks must not turn
-// into a reboot loop: tries are counted across restarts, the next one waits for the hub to have been up for a while,
+// erase-to-write window (docs/STORAGE.md, Recovery) and may end in a restart, so a table that never sticks must not
+// turn into a reboot loop: tries are counted across restarts, the next one waits for the hub to have been up for a while,
 // and after the last one the hub stays on the table it has until someone asks (`migrate now`) or a new firmware runs.
 
 #include <cstdint>
