@@ -238,6 +238,41 @@ TEST_CASE("A failed token change on the same domain keeps the stored token", "[c
   TEST_ASSERT_EQUAL_STRING("old-token", Config::GetBackendAuthToken().c_str());
 }
 
+TEST_CASE("A conditional token change needs the expected domain and token", "[config][faults][backend]")
+{
+  using Result = Config::BackendTokenUpdate;
+  InitWithBackend(kOldBackend);
+  const std::size_t before            = UsedEntries();
+  const Config::BackendConfig stale[] = {
+    kNewBackend,
+    {kNewBackend.domain, kOldBackend.authToken},
+    {kOldBackend.domain, kNewBackend.authToken},
+  };
+  for (const Config::BackendConfig& expected : stale) {
+    TEST_ASSERT_FALSE(Config::IsCurrentBackendConfig(expected));
+    TEST_ASSERT_TRUE(Config::CompareExchangeBackendAuthToken(expected, "replacement") == Result::Superseded);
+    TEST_ASSERT_TRUE(Config::CompareExchangeBackendAuthToken(expected, "") == Result::Superseded);
+  }
+  TEST_ASSERT_EQUAL_size_t(before, UsedEntries());
+  TEST_ASSERT_TRUE(Config::IsCurrentBackendConfig(kOldBackend));
+
+  {
+    NvsFaults faults;
+    faults.writeNs = Keys::Ns::kBackend;
+    TEST_ASSERT_TRUE(Config::CompareExchangeBackendAuthToken(kOldBackend, "replacement") == Result::SaveFailed);
+    TEST_ASSERT_TRUE(Config::CompareExchangeBackendAuthToken(kNewBackend, "replacement") == Result::Superseded);
+  }
+  TEST_ASSERT_TRUE(Config::IsCurrentBackendConfig(kOldBackend));
+
+  TEST_ASSERT_TRUE(Config::CompareExchangeBackendAuthToken(kOldBackend, "replacement") == Result::Saved);
+  Reload();
+  const Config::BackendConfig replaced = Config::GetBackendConfig();
+  TEST_ASSERT_TRUE(replaced == Config::BackendConfig(kOldBackend.domain, "replacement"));
+  TEST_ASSERT_TRUE(Config::CompareExchangeBackendAuthToken(replaced, "") == Result::Saved);
+  Reload();
+  TEST_ASSERT_FALSE(Config::HasBackendAuthToken());
+}
+
 TEST_CASE("After a failed save, an update that changes nothing still has to reach flash", "[config][faults]")
 {
   InitDefault();

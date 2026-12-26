@@ -137,3 +137,26 @@ bool OpenShock::Config::ClearBackendAuthToken()
     return true;
   });
 }
+
+bool OpenShock::Config::IsCurrentBackendConfig(const BackendConfig& backend)
+{
+  return s_section.Read([&](const BackendConfig& current) { return current == backend; });
+}
+
+BackendTokenUpdate OpenShock::Config::CompareExchangeBackendAuthToken(const BackendConfig& expected, std::string token)
+{
+  // Writers are serialized by the write lock, so the value can't change between this check and the save
+  bool superseded = false;
+  bool saved      = s_section.Update([&](BackendConfig& backend) {
+    if (backend != expected) {
+      superseded = true;
+      return false;
+    }
+    backend.authToken = std::move(token);
+    return true;
+  });
+  if (superseded) {
+    return BackendTokenUpdate::Superseded;
+  }
+  return saved ? BackendTokenUpdate::Saved : BackendTokenUpdate::SaveFailed;
+}

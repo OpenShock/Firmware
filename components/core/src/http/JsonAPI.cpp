@@ -14,21 +14,20 @@ const char* const TAG = "JsonAPI";
 
 using namespace OpenShock;
 
-// "https://<configured backend domain><path><suffix>", NUL-terminated for the HTTP client
-[[nodiscard]] static std::string backendUri(std::string_view path, std::string_view suffix = {})
+// "https://<domain><path><suffix>", NUL-terminated for the HTTP client
+[[nodiscard]] static std::string backendUri(std::string_view domain, std::string_view path, std::string_view suffix = {})
 {
   constexpr std::string_view kScheme = "https://";
 
-  const std::string domain = Config::GetBackendDomain();
   std::string uri;
   uri.reserve(kScheme.size() + domain.size() + path.size() + suffix.size());
   uri.append(kScheme).append(domain).append(path).append(suffix);
   return uri;
 }
 
-HTTP::Response<Serialization::JsonAPI::AccountLinkResponse> HTTP::JsonAPI::LinkAccount(std::string_view accountLinkCode)
+HTTP::Response<Serialization::JsonAPI::AccountLinkResponse> HTTP::JsonAPI::LinkAccount(std::string_view domain, std::string_view accountLinkCode)
 {
-  const std::string uri = backendUri("/1/device/pair/", accountLinkCode);
+  const std::string uri = backendUri(domain, "/1/device/pair/", accountLinkCode);
 
   return HTTP::GetJSON<Serialization::JsonAPI::AccountLinkResponse>(
     uri.c_str(),
@@ -40,30 +39,30 @@ HTTP::Response<Serialization::JsonAPI::AccountLinkResponse> HTTP::JsonAPI::LinkA
   );
 }
 
-HTTP::Response<Serialization::JsonAPI::HubInfoResponse> HTTP::JsonAPI::GetHubInfo(const char* hubToken)
+HTTP::Response<Serialization::JsonAPI::HubInfoResponse> HTTP::JsonAPI::GetHubInfo(const Config::BackendConfig& backend)
 {
-  const std::string uri = backendUri("/1/device/self");
+  const std::string uri = backendUri(backend.domain, "/1/device/self");
 
   return HTTP::GetJSON<Serialization::JsonAPI::HubInfoResponse>(
     uri.c_str(),
     {
-      {     "Accept", ContentType::JSON},
-      {"DeviceToken",          hubToken}
+      {     "Accept",         ContentType::JSON},
+      {"DeviceToken", backend.authToken.c_str()}
   },
     Serialization::JsonAPI::ParseHubInfoJsonResponse,
     std::array<uint16_t, 2> {200}
   );
 }
 
-HTTP::Response<Serialization::JsonAPI::AssignLcgResponse> HTTP::JsonAPI::AssignLcg(const char* hubToken)
+HTTP::Response<Serialization::JsonAPI::AssignLcgResponse> HTTP::JsonAPI::AssignLcg(const Config::BackendConfig& backend)
 {
-  const std::string uri = backendUri("/2/device/assignLCG?version=2");
+  const std::string uri = backendUri(backend.domain, "/2/device/assignLCG?version=2");
 
   return HTTP::GetJSON<Serialization::JsonAPI::AssignLcgResponse>(
     uri.c_str(),
     {
-      {     "Accept", ContentType::JSON},
-      {"DeviceToken",          hubToken}
+      {     "Accept",         ContentType::JSON},
+      {"DeviceToken", backend.authToken.c_str()}
   },
     Serialization::JsonAPI::ParseAssignLcgJsonResponse,
     std::array<uint16_t, 2> {200}
