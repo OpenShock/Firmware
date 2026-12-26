@@ -153,8 +153,9 @@ std::optional<JsonAPI::HubInfoResponse> JsonAPI::ParseHubInfoJsonResponse(int co
 
     auto shockerModelType = OpenShock::TryParseShockerModelType(*shockerModel, true);  // PetTrainer is a typo in the API, we pass true to allow it
     if (!shockerModelType) {
-      ESP_LOGJSONE("value at 'shocker.model' is not a valid shocker model", shocker);
-      return std::nullopt;
+      // A model newer than this firmware must not keep the hub offline: an update that supports it comes that way too
+      OS_LOGW(TAG, "Skipping shocker of unknown model: %.*s", static_cast<int>(shocker.raw().size()), shocker.raw().data());
+      continue;
     }
 
     out.shockers.push_back({.id = std::move(*shockerId), .rfId = shockerRfIdU16, .model = *shockerModelType});

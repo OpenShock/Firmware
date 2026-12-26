@@ -5,6 +5,7 @@ const char* const TAG = "NetworkManager";
 #include "events/Events.h"
 #include "Logging.h"
 #include "SimpleMutex.h"
+#include "Temporal.h"
 
 #include <esp_eth.h>
 #include <esp_event.h>
@@ -14,9 +15,18 @@ const char* const TAG = "NetworkManager";
 
 using namespace OpenShock;
 
-static OpenShock::SimpleMutex s_mutex = {};  // Serializes state transitions so UP/DOWN edges are posted once
-static std::atomic<bool> s_wifiHasIp  = false;
-static std::atomic<bool> s_ethHasIp   = false;
+static OpenShock::SimpleMutex s_mutex     = {};  // Serializes state transitions so UP/DOWN edges are posted once
+static std::atomic<bool> s_wifiHasIp      = false;
+static std::atomic<bool> s_ethHasIp       = false;
+static NetworkManager::Interface s_routed = NetworkManager::Interface::None;  // Last one made the default, under s_mutex
+
+// Posted to ourselves when an Ethernet link comes up, so it is handled after every handler of that link event
+ESP_EVENT_DEFINE_BASE(NETWORK_PRIVATE_EVENTS);
+enum {
+  NETWORK_PRIVATE_EVENT_ETH_LINK_UP,
+};
+
+static constexpr int64_t kRouteRefreshIntervalMs = 1000;
 
 static NetworkManager::Interface computePreferred()
 {
@@ -47,7 +57,8 @@ static void postNetworkEvent(int32_t eventId, NetworkManager::Interface iface)
   }
 }
 
-// Route outgoing traffic through the preferred interface.
+// Route outgoing traffic through the preferred interface, and use its DNS servers: esp_netif copies them into lwIP's one
+// global list when the default is set (CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF). Harmless to repeat. Requires s_mutex.
 static void setDefaultNetif(NetworkManager::Interface iface)
 {
   const char* key = nullptr;
@@ -74,7 +85,18 @@ static void setDefaultNetif(NetworkManager::Interface iface)
     return;
   }
 
-  OS_LOGI(TAG, "Default netif set to %s", key);
+  if (s_routed != iface) {
+    s_routed = iface;
+    OS_LOGI(TAG, "Default netif set to %s", key);
+  }
+}
+
+// lwIP's DNS server list doesn't stay the default interface's own: esp_netif empties it whenever any interface starts
+// DHCP, and doesn't update it when a renewed lease brings other servers. Setting the default again restores it.
+static void refreshRoute()
+{
+  OpenShock::ScopedLock lock__(&s_mutex);
+  setDefaultNetif(computePreferred());
 }
 
 static void onInterfaceIpChanged(NetworkManager::Interface iface, bool hasIp)
@@ -123,6 +145,10 @@ static void handleWiFiStateChanged(void* arg, esp_event_base_t base, int32_t id,
     case OPENSHOCK_WIFI_STATE_GOT_IP:
       onInterfaceIpChanged(NetworkManager::Interface::WiFi, true);
       break;
+    case OPENSHOCK_WIFI_STATE_CONNECTED:
+      // Posted by a handler of the driver's own event, so by now all of those ran and DHCP has started
+      refreshRoute();
+      break;
     case OPENSHOCK_WIFI_STATE_DISCONNECTED:
       onInterfaceIpChanged(NetworkManager::Interface::WiFi, false);
       break;
@@ -155,10 +181,33 @@ static void handleEthEvent(void* arg, esp_event_base_t base, int32_t id, void* d
   (void)base;
   (void)data;
 
-  // LOST_IP isn't emitted until the DHCP lease times out; drop the IP ourselves on link loss for faster failover.
-  if (id == ETHERNET_EVENT_DISCONNECTED) {
-    onInterfaceIpChanged(NetworkManager::Interface::Ethernet, false);
+  switch (id) {
+    case ETHERNET_EVENT_CONNECTED:
+    {
+      // DHCP starts in a handler that runs after this one. If the post fails, Update() catches up.
+      esp_err_t err = esp_event_post(NETWORK_PRIVATE_EVENTS, NETWORK_PRIVATE_EVENT_ETH_LINK_UP, nullptr, 0, 0);
+      if (err != ESP_OK) {
+        OS_LOGW(TAG, "Failed to post Ethernet link event: %s", esp_err_to_name(err));
+      }
+      break;
+    }
+    case ETHERNET_EVENT_DISCONNECTED:
+      // LOST_IP isn't emitted until the DHCP lease times out; drop the IP ourselves on link loss for faster failover.
+      onInterfaceIpChanged(NetworkManager::Interface::Ethernet, false);
+      break;
+    default:
+      break;
   }
+}
+
+static void handlePrivateEvent(void* arg, esp_event_base_t base, int32_t id, void* data)
+{
+  (void)arg;
+  (void)base;
+  (void)id;
+  (void)data;
+
+  refreshRoute();
 }
 
 bool NetworkManager::Init()
@@ -177,13 +226,32 @@ bool NetworkManager::Init()
     return false;
   }
 
-  err = esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_DISCONNECTED, handleEthEvent, nullptr);
+  err = esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, handleEthEvent, nullptr);
   if (err != ESP_OK) {
     OS_LOGE(TAG, "Failed to register ETH_EVENT handler: %s", esp_err_to_name(err));
     return false;
   }
 
+  err = esp_event_handler_register(NETWORK_PRIVATE_EVENTS, NETWORK_PRIVATE_EVENT_ETH_LINK_UP, handlePrivateEvent, nullptr);
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "Failed to register Ethernet link handler: %s", esp_err_to_name(err));
+    return false;
+  }
+
   return true;
+}
+
+void NetworkManager::Update()
+{
+  static int64_t lastRefresh = 0;
+
+  int64_t now = OpenShock::millis();
+  if (now - lastRefresh < kRouteRefreshIntervalMs) {
+    return;
+  }
+  lastRefresh = now;
+
+  refreshRoute();
 }
 
 NetworkManager::Interface NetworkManager::GetActive()

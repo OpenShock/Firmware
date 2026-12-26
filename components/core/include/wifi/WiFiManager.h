@@ -25,7 +25,7 @@ namespace OpenShock::WiFiManager {
   /// @return True if the network was removed successfully
   bool Forget(const char* ssid);
 
-  /// @brief Refreshes all the networks with updated credential IDs from the config
+  /// @brief Refreshes all the networks with updated credential IDs from the config, and lifts a Disconnect()
   /// @return True if the networks were refreshed successfully
   bool RefreshNetworkCredentials();
 
@@ -34,7 +34,8 @@ namespace OpenShock::WiFiManager {
   /// @return True if the saved network was found and the connection process was started successfully
   bool Connect(const char* ssid);
 
-  /// @brief Disconnects from the currently connected network
+  /// @brief Disconnects from the current network and stays disconnected: nothing reconnects automatically until the
+  ///        next Connect(), Save() with `connect`, RefreshNetworkCredentials() or reboot
   void Disconnect();
 
   /// @brief Checks if the hub is currently connected to a network
