@@ -587,6 +587,41 @@ TEST_CASE("A power cut never leaves the old token with a new domain", "[config][
   }
 }
 
+TEST_CASE("Setting another backend domain drops the token, setting the same one keeps it", "[config][backend]")
+{
+  InitWith(MakeSampleConfig());
+  const Config::BackendConfig before = Config::GetBackendConfig();
+  TEST_ASSERT_TRUE(Config::SetBackendDomain(before.domain));
+  TEST_ASSERT_TRUE(Config::IsCurrentBackendConfig(before));
+
+  TEST_ASSERT_TRUE(Config::SetBackendDomain("other.example.org"));
+  TEST_ASSERT_FALSE(Config::HasBackendAuthToken());
+  Reload();
+  TEST_ASSERT_TRUE(Config::GetBackendConfig() == Config::BackendConfig("other.example.org", ""));
+}
+
+TEST_CASE("A conditional token change needs the expected domain and token", "[config][backend]")
+{
+  using Result = Config::BackendTokenUpdate;
+  InitWith(MakeSampleConfig());
+  const Config::BackendConfig current = Config::GetBackendConfig();
+  const Config::BackendConfig stale[] = {
+    {"other.example.org", current.authToken},
+    {     current.domain,     "other-token"},
+  };
+  for (const Config::BackendConfig& expected : stale) {
+    TEST_ASSERT_TRUE(Config::CompareExchangeBackendAuthToken(expected, "replacement") == Result::Superseded);
+    TEST_ASSERT_TRUE(Config::CompareExchangeBackendAuthToken(expected, "") == Result::Superseded);
+  }
+  Faults::nvsSet = {.where = "token", .count = 1};
+  TEST_ASSERT_TRUE(Config::CompareExchangeBackendAuthToken(current, "replacement") == Result::SaveFailed);
+  TEST_ASSERT_TRUE(Config::IsCurrentBackendConfig(current));
+
+  TEST_ASSERT_TRUE(Config::CompareExchangeBackendAuthToken(current, "replacement") == Result::Saved);
+  Reload();
+  TEST_ASSERT_TRUE(Config::GetBackendConfig() == Config::BackendConfig(current.domain, "replacement"));
+}
+
 // ---------------------------------------------------------------------------
 // The wire and JSON forms
 // ---------------------------------------------------------------------------

@@ -6,6 +6,7 @@
 #include "config/Section.h"
 #include "serialization/_fbs/HubConfig_generated.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -34,14 +35,33 @@ namespace OpenShock::Config {
 
     bool FromJSON(JSON::JsonView json);
     void ToJSON(json_gen_str_t* gen, const char* name, bool withSensitiveData) const;
+
+    bool operator==(const BackendConfig&) const = default;
   };
+
+  enum class BackendTokenUpdate : uint8_t {
+    Saved,
+    Superseded,  // the domain or token is no longer the expected one; nothing was changed
+    SaveFailed,
+  };
+
+  // Work that takes a while (a request to the backend) runs on one GetBackendConfig() copy, so its token only ever goes
+  // to its own domain, and applies its result only while that copy is still current. Reading the domain and the token
+  // separately can pair one with the other's successor.
 
   [[nodiscard]] BackendConfig GetBackendConfig();
   bool SetBackendConfig(const BackendConfig& config);
   [[nodiscard]] std::string GetBackendDomain();
+  /// @brief Changing the domain also clears the auth token, which only the old domain may see: the hub has to be linked
+  ///        again. To set both, use SetBackendConfig.
   bool SetBackendDomain(std::string domain);
   bool HasBackendAuthToken();
   [[nodiscard]] std::string GetBackendAuthToken();
   bool SetBackendAuthToken(std::string token);
   bool ClearBackendAuthToken();
+  /// @brief Whether `backend` is still the running domain and token.
+  [[nodiscard]] bool IsCurrentBackendConfig(const BackendConfig& backend);
+  /// @brief Sets the token (empty clears it) only if the domain and token are still `expected`, with no other writer in
+  ///        between: for a token that was requested or checked with `expected`.
+  BackendTokenUpdate CompareExchangeBackendAuthToken(const BackendConfig& expected, std::string token);
 }  // namespace OpenShock::Config
