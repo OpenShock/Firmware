@@ -16,3 +16,4 @@ The hub connects to hidden WiFi networks and finds them again after a restart. W
 - A gateway message with more commands than `CONFIG_OPENSHOCK_MAX_COMMANDS_PER_MESSAGE` (default 64) is rejected before any of them runs
 - Long WiFi scan results are sent to the setup page in messages of 16 networks
 - An unreadable access point name or hostname no longer drops the saved networks, and `jsonconfig set` refuses a network it can't store instead of leaving it out
+- Unlinking the account reports an error and keeps the link if the hub can't save it, instead of reporting success and linking itself again

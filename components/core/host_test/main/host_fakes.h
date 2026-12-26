@@ -71,6 +71,7 @@ namespace HostFake {
 
   extern std::vector<OpenShock::Config::WiFiCredentials> Credentials;
   extern std::string AuthToken;
+  extern bool FailTokenSave;  // Storing or clearing the token fails and changes nothing
 
   // --- Backend and gateway ---
 

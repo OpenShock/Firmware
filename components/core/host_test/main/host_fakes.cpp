@@ -149,6 +149,7 @@ namespace HostFake {
 
   std::vector<OpenShock::Config::WiFiCredentials> Credentials;
   std::string AuthToken;
+  bool FailTokenSave = false;
 
   int HubInfoCode   = 200;
   int AssignLcgCode = 200;
@@ -166,6 +167,7 @@ namespace HostFake {
     FailEventPost   = false;
     FailScanStart   = false;
     FailScan        = false;
+    FailTokenSave   = false;
     OnWiFiSetConfig = nullptr;
     OnAssignLcg     = nullptr;
     HubInfoCode     = 200;
@@ -630,11 +632,17 @@ namespace OpenShock {
   }
   bool Config::SetBackendAuthToken(std::string token)
   {
+    if (FailTokenSave) {
+      return false;
+    }
     AuthToken = std::move(token);
     return true;
   }
   bool Config::ClearBackendAuthToken()
   {
+    if (FailTokenSave) {
+      return false;
+    }
     AuthToken.clear();
     return true;
   }

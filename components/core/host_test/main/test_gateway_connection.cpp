@@ -156,3 +156,39 @@ TEST_CASE("the main loop keeps the DNS servers in place", "[gateway]")
   RunMain(2);
   TEST_ASSERT_EQUAL(9, GlobalDns);
 }
+
+TEST_CASE("unlinking drops the connection and the token", "[gateway]")
+{
+  Reset();
+  AuthToken = "token";
+  ConnectEthernet();
+  RunMain(25);
+  TEST_ASSERT_TRUE(GatewayConnectionManager::IsConnected());
+
+  TEST_ASSERT_TRUE(GatewayConnectionManager::UnLink());
+  TEST_ASSERT_FALSE(GatewayConnectionManager::IsLinked());
+  RunMain(60);
+  TEST_ASSERT_FALSE(GatewayConnectionManager::IsLinked());
+  TEST_ASSERT_EQUAL(0, LiveClients);
+  TEST_ASSERT_EQUAL_STRING("", AuthToken.c_str());
+}
+
+TEST_CASE("an unlink that can't be saved fails and leaves the hub linked", "[gateway]")
+{
+  Reset();
+  AuthToken = "token";
+  ConnectEthernet();
+  RunMain(25);
+  TEST_ASSERT_TRUE(GatewayConnectionManager::IsConnected());
+
+  FailTokenSave = true;
+  TEST_ASSERT_FALSE(GatewayConnectionManager::UnLink());
+  TEST_ASSERT_TRUE(GatewayConnectionManager::IsLinked());
+  TEST_ASSERT_TRUE(GatewayConnectionManager::IsConnected());
+  RunMain(25);
+  TEST_ASSERT_EQUAL(1, GatewayConnects);  // Still the same session
+
+  FailTokenSave = false;
+  TEST_ASSERT_TRUE(GatewayConnectionManager::UnLink());
+  TEST_ASSERT_FALSE(GatewayConnectionManager::IsLinked());
+}
