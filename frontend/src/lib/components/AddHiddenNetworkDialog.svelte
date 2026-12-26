@@ -1,6 +1,7 @@
 <script lang="ts">
   import { WifiAuthMode } from '#lib/_fbs/open-shock/serialization/types/wifi-auth-mode.js';
   import { saveWifiNetwork } from '#lib/api.js';
+  import { hubState } from '#lib/stores/index.js';
   import { isValidWifiPassword, isValidWifiSsid } from '#lib/utils/wifiValidation.js';
   import { Button, buttonVariants } from '@openshock/svelte-core/components/ui/button';
   import {
@@ -14,7 +15,7 @@
   } from '@openshock/svelte-core/components/ui/dialog';
   import { Input } from '@openshock/svelte-core/components/ui/input';
   import { Label } from '@openshock/svelte-core/components/ui/label';
-  import { Plus } from '@lucide/svelte';
+  import Plus from '@lucide/svelte/icons/plus';
 
   const securityOptions = [
     { value: WifiAuthMode.Open, label: 'Open (no password)' },
@@ -97,7 +98,9 @@
       </div>
       <DialogFooter>
         <Button variant="outline" onclick={() => handleOpenChange(false)}>Cancel</Button>
-        <Button type="submit" disabled={!canSave || saving}>Save & Connect</Button>
+        <Button type="submit" disabled={!hubState.isReady || !canSave || saving}
+          >Save & Connect</Button
+        >
       </DialogFooter>
     </form>
   </DialogContent>

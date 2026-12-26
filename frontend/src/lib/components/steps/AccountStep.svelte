@@ -6,7 +6,10 @@
   import { Button } from '@openshock/svelte-core/components/ui/button';
   import { Input } from '@openshock/svelte-core/components/ui/input';
   import { Label } from '@openshock/svelte-core/components/ui/label';
-  import { CircleCheck, Wifi, WifiOff, Unlink } from '@lucide/svelte';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
+  import Unlink from '@lucide/svelte/icons/unlink';
+  import Wifi from '@lucide/svelte/icons/wifi';
+  import WifiOff from '@lucide/svelte/icons/wifi-off';
 
   function isValidLinkCode(str: string) {
     if (typeof str != 'string') return false;

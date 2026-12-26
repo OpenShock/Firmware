@@ -97,7 +97,29 @@ export default defineConfig(({ mode }) => {
     test: {
       // A test that runs no assertions fails instead of silently passing.
       expect: { requireAssertions: true },
-      include: ['src/**/*.{test,spec}.{js,ts}'],
+      projects: [
+        {
+          extends: true,
+          test: {
+            name: 'unit',
+            environment: 'node',
+            include: ['src/**/*.{test,spec}.{js,ts}'],
+            exclude: ['src/**/*.{test,spec}.svelte.{js,ts}'],
+          },
+        },
+        {
+          extends: true,
+          // Resolve Svelte to its browser (client) build so that `mount` and
+          // other client-only APIs are available in the jsdom test environment.
+          resolve: { conditions: ['browser', 'module', 'svelte', 'development', 'production'] },
+          test: {
+            name: 'components',
+            environment: 'jsdom',
+            include: ['src/**/*.{test,spec}.svelte.{js,ts}'],
+            setupFiles: ['./vitest.setup.ts'],
+          },
+        },
+      ],
     },
   };
 });

@@ -14,6 +14,7 @@
   import { Button } from '@openshock/svelte-core/components/ui/button';
   import { Input } from '@openshock/svelte-core/components/ui/input';
   import { Label } from '@openshock/svelte-core/components/ui/label';
+  import { toast } from 'svelte-sonner';
 
   const channels = [
     { value: OtaUpdateChannel.Stable, label: 'Stable' },
@@ -60,7 +61,9 @@
   async function checkForUpdates() {
     if (saving) return;
     saving = true;
-    await checkOtaUpdates(otaConfig?.updateChannel ?? OtaUpdateChannel.Stable);
+    if (await checkOtaUpdates(otaConfig?.updateChannel ?? OtaUpdateChannel.Stable)) {
+      toast.success('Update check started');
+    }
     saving = false;
   }
 </script>
@@ -109,7 +112,7 @@
       <Input
         id="ota-interval"
         type="number"
-        min={0}
+        min={1}
         max={65535}
         step={1}
         aria-invalid={!intervalValid}
@@ -133,11 +136,16 @@
   <SettingSwitch
     id="ota-manual-approval"
     class="rounded-lg border p-3"
-    label="Require Manual Approval"
-    description="Prompt before installing updates."
+    label="Pause Updates"
+    description="Block all checks and installations, including gateway requests. Turn this off to resume automatic updates."
     checked={otaConfig?.requireManualApproval ?? false}
     onchange={otaConfig ? setOtaRequireManualApproval : undefined}
   />
 
-  <Button onclick={checkForUpdates} disabled={!otaConfig || saving}>Check for Updates</Button>
+  <Button
+    onclick={checkForUpdates}
+    disabled={!otaConfig?.isEnabled || otaConfig.requireManualApproval || saving}
+  >
+    Check for Updates
+  </Button>
 </div>

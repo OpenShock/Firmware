@@ -284,7 +284,7 @@ export function setOtaAllowBackendManagement(allowBackendManagement: boolean): P
 export function setOtaRequireManualApproval(requireManualApproval: boolean): Promise<boolean> {
   return setOtaSettings(
     { require: requireManualApproval ? '1' : '0' },
-    'Failed to update OTA manual approval setting',
+    'Failed to pause or resume updates',
     {
       requireManualApproval,
     }

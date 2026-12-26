@@ -1,5 +1,6 @@
 <script lang="ts">
   import { WebSocketClient } from '#lib/WebSocketClient.js';
+  import ConnectionBanner from '#lib/components/ConnectionBanner.svelte';
   import Header from '#lib/components/Layout/Header.svelte';
   import Landing from '#lib/views/Landing.svelte';
   import Guided from '#lib/views/Guided.svelte';
@@ -20,13 +21,20 @@
   });
 
   let showSuccess = $state(false);
+
+  async function finish(): Promise<boolean> {
+    const closed = await closePortal();
+    // The hub is about to go away on purpose, so don't report that as a lost connection
+    if (closed) WebSocketClient.Instance.Disconnect();
+    return closed;
+  }
 </script>
 
 <Toaster position="top-center" />
 <DialogManager />
 
 {#if showSuccess}
-  <Success onClose={closePortal} />
+  <Success onClose={finish} />
 {:else}
   <div class="flex min-h-svh flex-col">
     {#if $ViewModeStore === 'landing'}
@@ -39,5 +47,6 @@
         <Guided onComplete={() => (showSuccess = true)} />
       {/if}
     {/if}
+    <ConnectionBanner />
   </div>
 {/if}

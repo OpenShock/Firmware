@@ -6,7 +6,10 @@
   import { ScrollArea } from '@openshock/svelte-core/components/ui/scroll-area';
   import WiFiEntry from '#lib/components/WiFiEntry.svelte';
   import AddHiddenNetworkDialog from '#lib/components/AddHiddenNetworkDialog.svelte';
-  import { LoaderCircle, Radar, Wifi, WifiOff } from '@lucide/svelte';
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+  import Radar from '@lucide/svelte/icons/radar';
+  import Wifi from '@lucide/svelte/icons/wifi';
+  import WifiOff from '@lucide/svelte/icons/wifi-off';
 
   let scanStatus = $derived(hubState.wifiScanStatus);
   let isScanning = $derived(

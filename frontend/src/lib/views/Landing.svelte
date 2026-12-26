@@ -1,12 +1,13 @@
 <script lang="ts">
   import { ViewModeStore } from '#lib/stores/index.js';
-  import { WandSparkles, Settings } from '@lucide/svelte';
+  import Settings from '@lucide/svelte/icons/settings';
+  import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
 
   const choices = [
     {
       mode: 'wizard',
       label: 'Guided Setup',
-      description: 'Step by step: pins, a test shock, WiFi and your account.',
+      description: 'Step by step: pins, a test vibration, WiFi and your account.',
       icon: WandSparkles,
       primary: true,
     },

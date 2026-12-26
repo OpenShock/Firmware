@@ -4,7 +4,7 @@
   import { Button } from '@openshock/svelte-core/components/ui/button';
   import { Input } from '@openshock/svelte-core/components/ui/input';
   import { Label } from '@openshock/svelte-core/components/ui/label';
-  import { Zap } from '@lucide/svelte';
+  import Zap from '@lucide/svelte/icons/zap';
   import { toast } from 'svelte-sonner';
   import { Builder as FlatbufferBuilder } from 'flatbuffers';
   import { LocalToHubMessage } from '#lib/_fbs/open-shock/serialization/local/local-to-hub-message.js';

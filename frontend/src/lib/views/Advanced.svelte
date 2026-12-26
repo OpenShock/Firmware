@@ -1,5 +1,9 @@
 <script lang="ts" module>
-  import { Wifi, Zap, Cpu, User, Download } from '@lucide/svelte';
+  import Cpu from '@lucide/svelte/icons/cpu';
+  import Download from '@lucide/svelte/icons/download';
+  import User from '@lucide/svelte/icons/user';
+  import Wifi from '@lucide/svelte/icons/wifi';
+  import Zap from '@lucide/svelte/icons/zap';
   import type { Component } from 'svelte';
 
   export type AdvancedSection = 'menu' | 'wifi' | 'shocker' | 'hardware' | 'account' | 'ota';
@@ -28,9 +32,10 @@
   import WiFiStep from '#lib/components/steps/WiFiStep.svelte';
   import OtaSection from '#lib/components/sections/OtaSection.svelte';
   import SectionHeader from '#lib/components/SectionHeader.svelte';
-  import { ViewModeStore } from '#lib/stores/index.js';
+  import { hubState, ViewModeStore } from '#lib/stores/index.js';
   import { Button } from '@openshock/svelte-core/components/ui/button';
-  import { ChevronRight, ArrowLeft } from '@lucide/svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
 
   interface Props {
     activeSection?: AdvancedSection;
@@ -97,7 +102,11 @@
         Back
       </Button>
 
-      <div class="flex-1 rounded-lg border p-4 md:flex-none md:p-6">
+      <!-- The controls below all act on the hub, so none of them work without a connection to it -->
+      <fieldset
+        class="min-w-0 flex-1 rounded-lg border p-4 md:flex-none md:p-6"
+        disabled={!hubState.isReady}
+      >
         {#if shownSection === 'wifi'}
           <WiFiStep />
         {:else if shownSection === 'shocker'}
@@ -109,7 +118,7 @@
         {:else if shownSection === 'ota'}
           <OtaSection />
         {/if}
-      </div>
+      </fieldset>
     </div>
   </div>
 </div>

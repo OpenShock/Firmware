@@ -1,3 +1,6 @@
+// Has to run before anything else is loaded
+import './lib/browserCompat';
+
 import { mount } from 'svelte';
 import './app.css';
 import App from './App.svelte';

@@ -27,6 +27,12 @@ PayloadHandlers[HubToLocalMessagePayload.ReadyMessage] = (cli, msg) => {
   const payload = new ReadyMessage();
   msg.payload(payload);
 
+  // Read everything before applying any of it, so an unreadable message changes nothing
+  const config = mapConfig(payload.config());
+  if (!config) throw new Error('readyMessage.config is null');
+  const gpioValidInputs = payload.gpioValidInputsArray();
+  const gpioValidOutputs = payload.gpioValidOutputsArray();
+
   // A (re)connect starts from a clean slate: the hub re-sends its full network list after Ready, and anything
   // that changed while the socket was down would otherwise linger.
   hubState.clearWifiNetworks();
@@ -41,30 +47,36 @@ PayloadHandlers[HubToLocalMessagePayload.ReadyMessage] = (cli, msg) => {
       : null
   );
   hubState.accountLinked = payload.accountLinked();
-  hubState.config = mapConfig(payload.config());
+  hubState.config = config;
 
-  const gpioValidInputs = payload.gpioValidInputsArray();
   if (gpioValidInputs) {
     hubState.gpioValidInputs = gpioValidInputs;
   }
 
-  const gpioValidOutputs = payload.gpioValidOutputsArray();
   if (gpioValidOutputs) {
     hubState.gpioValidOutputs = gpioValidOutputs;
   }
+
+  cli.MarkReady();
 
   console.log('[WS] Updated hub state: ', hubState);
 
   toast.success('Websocket connection established');
 };
 
+// Error codes the hub broadcasts, mapped to user-facing text. Unknown codes are shown as-is.
+const _errorMessages: Record<string, string> = {
+  too_many_credentials: 'The hub cannot save any more WiFi networks. Forget one and try again.',
+};
+
 PayloadHandlers[HubToLocalMessagePayload.ErrorMessage] = (cli, msg) => {
   const payload = new ErrorMessage();
   msg.payload(payload);
 
-  console.error('[WS] Received error message: ', payload.message());
+  const message = payload.message();
+  console.error('[WS] Received error message: ', message);
 
-  toast.error(payload.message() ?? 'Unknown error');
+  toast.error(message ? (_errorMessages[message] ?? message) : 'Unknown error');
 };
 
 PayloadHandlers[HubToLocalMessagePayload.WifiScanStatusMessage] = (cli, msg) => {
@@ -94,19 +106,29 @@ PayloadHandlers[HubToLocalMessagePayload.AccountLinkStatusEvent] = (cli, msg) =>
 };
 
 export function WebSocketMessageBinaryHandler(cli: WebSocketClient, data: ArrayBuffer) {
-  const msg = HubToLocalMessage.getRootAsHubToLocalMessage(new ByteBuffer(new Uint8Array(data)));
-
-  const payloadType = msg.payloadType();
-  if (payloadType < 0 || payloadType >= PayloadHandlers.length) {
-    console.error('[WS] ERROR: Received unknown payload type (out of bounds)');
-    return;
-  }
+  let payloadType = HubToLocalMessagePayload.NONE;
 
   try {
+    const msg = HubToLocalMessage.getRootAsHubToLocalMessage(new ByteBuffer(new Uint8Array(data)));
+
+    payloadType = msg.payloadType();
+    if (payloadType < 0 || payloadType >= PayloadHandlers.length) {
+      console.error('[WS] ERROR: Received unknown payload type (out of bounds)');
+      return;
+    }
+
     PayloadHandlers[payloadType](cli, msg);
   } catch (e) {
     // A malformed message must not take the whole UI down (e.g. leave the config unset forever)
     console.error('[WS] ERROR: Failed to handle message: ', e);
+
+    // An unreadable Ready means the hub's firmware changed its layout (2.0 development builds did so without a new
+    // subprotocol), and nothing on this page works without it.
+    if (payloadType === HubToLocalMessagePayload.ReadyMessage) {
+      cli.MarkIncompatible();
+      return;
+    }
+
     toast.error('Received an invalid message from the hub');
   }
 }
