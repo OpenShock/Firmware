@@ -73,6 +73,8 @@ static SimpleMutex s_instanceMutex;
 static std::shared_ptr<CaptivePortalInstance> s_instance = nullptr;
 // Lock-free mirror of `s_instance != nullptr`, written under s_instanceMutex
 static std::atomic<bool> s_instanceLive = false;
+// Covers startup and teardown too, so the radio cannot stop under the portal.
+static std::atomic<bool> s_portalActive = false;
 // Instances taken down whose destruction waits for other tasks to drop their references; destroyed by the manager task.
 static RetiredList<CaptivePortalInstance> s_retiredInstances;
 static esp_netif_t* s_apNetif = nullptr;
@@ -446,7 +448,10 @@ static void captiveportal_tick(ManagerState& state)
   // Open portal if not running and device needs setup. Not while a retired instance still holds the www
   // image and ports 80/53: the new one would fail to start and flap the AP on every tick.
   if (!running && allDestroyed && (state.alwaysEnabled || !CommandHandler::Ok() || !isDeviceFullyConfigured())) {
-    captiveportal_start();
+    s_portalActive.store(true);
+    if (WiFiManager::IsRadioEnabled() && WiFiManager::IsRadioRunning()) {
+      captiveportal_start();
+    }
   }
 }
 
@@ -461,6 +466,8 @@ static void captiveportal_managertask(void* arg)
 
     applyCommands(state, commands);
     captiveportal_tick(state);
+    bool allDestroyed = s_retiredInstances.reap();
+    s_portalActive.store(GetInstance() != nullptr || !allDestroyed);
   }
 }
 
@@ -501,7 +508,7 @@ bool CaptivePortal::Init()
     return false;
   }
 
-  AppHooks::RegisterCaptivePortal(CaptivePortal::BroadcastMessageBIN, CaptivePortal::SetAlwaysEnabled, CaptivePortal::IsRunning);
+  AppHooks::RegisterCaptivePortal(CaptivePortal::BroadcastMessageBIN, CaptivePortal::SetAlwaysEnabled, CaptivePortal::IsActive);
 
   esp_timer_create_args_t args = {
     .callback              = captiveportal_timernotify,
@@ -570,6 +577,10 @@ void CaptivePortal::ReleaseForceClose()
 bool CaptivePortal::IsRunning()
 {
   return s_instanceLive.load(std::memory_order_relaxed);
+}
+bool CaptivePortal::IsActive()
+{
+  return s_portalActive.load();
 }
 
 const char* CaptivePortal::ApIPv4String()
