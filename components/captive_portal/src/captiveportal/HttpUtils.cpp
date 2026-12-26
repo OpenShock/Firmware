@@ -53,7 +53,8 @@ bool CaptivePortal::isAllowedOrigin(httpd_req_t* req)
 
 esp_err_t CaptivePortal::detail::rejectOrigin(httpd_req_t* req)
 {
-  OS_LOGW(TAG, "Rejecting %s from another origin", req->uri);
+  // The request target can contain an account link code or a network name.
+  OS_LOGW(TAG, "Rejecting portal request from another origin");
   return sendResp(req, S403, "application/json", "{\"error\":\"ForbiddenOrigin\"}");
 }
 
