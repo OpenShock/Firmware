@@ -39,7 +39,7 @@ namespace OpenShock::WiFiManager {
 
   /// @brief Whether the WiFi radio is wanted on. True after every boot: the setting is not saved.
   bool IsRadioEnabled();
-  /// Last successful driver start/stop, which may lag the requested setting.
+  /// Whether the driver is started, which may lag the requested setting. False from just before it is stopped.
   bool IsRadioRunning();
 
   /// @brief Turns the WiFi radio off or back on until the next restart. Off ends the network connection (and with it

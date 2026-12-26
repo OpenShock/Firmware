@@ -99,6 +99,11 @@ static std::atomic<uint8_t> s_connectedCredentialsID = 0;
 static std::atomic<uint8_t> s_preferredCredentialsID = 0;
 // What SetRadioEnabled() asked for. Runtime only (never saved); the update task starts and stops the driver to match.
 static std::atomic<bool> s_radioEnabled = true;
+// False from just before the driver is stopped until it has started again.
+//
+// The captive portal announces itself (AppHooks::CaptivePortalIsRunning) and then checks both flags, while the update
+// task clears this one and then checks for a portal. Whichever comes second sees the other, but only if those accesses
+// are seq_cst: weaker ones allow both to miss it, and the driver would be stopped under a portal that is starting.
 static std::atomic<bool> s_radioRunning = false;
 static OpenShock::SimpleMutex s_networksMutex;
 static std::vector<WiFiNetwork> s_wifiNetworks;
@@ -638,7 +643,7 @@ static void updatePowerSave(TickType_t& lastActivity, bool& awake)
 // or scans on its own, so the driver can't be stopped under one of those.
 static void applyRadioState(bool& radioOn)
 {
-  bool wanted = s_radioEnabled.load(std::memory_order_relaxed);
+  bool wanted = s_radioEnabled.load();
   if (wanted == radioOn) {
     return;
   }
@@ -652,11 +657,18 @@ static void applyRadioState(bool& radioOn)
     if (AppHooks::CaptivePortalIsRunning()) {
       return;
     }
+    // The radio may have been asked back on since, and a portal started with it: no new one can once this is false
+    s_radioRunning.store(false);
+    if (AppHooks::CaptivePortalIsRunning()) {
+      s_radioRunning.store(true);
+      return;
+    }
     err = esp_wifi_stop();  // Ends the connection and any scan; evWiFiStaStopped and WiFiScanManager pick that up
   }
 
   if (err != ESP_OK) {
     OS_LOGE(TAG, "Failed to %s WiFi: %s", wanted ? "start" : "stop", esp_err_to_name(err));
+    s_radioRunning.store(radioOn);
     return;  // Retried on the next pass
   }
 
@@ -912,12 +924,12 @@ bool WiFiManager::IsRadioRunning()
 
 bool WiFiManager::IsRadioEnabled()
 {
-  return s_radioEnabled.load(std::memory_order_relaxed);
+  return s_radioEnabled.load();
 }
 
 void WiFiManager::SetRadioEnabled(bool enabled)
 {
-  if (s_radioEnabled.exchange(enabled, std::memory_order_relaxed) == enabled) {
+  if (s_radioEnabled.exchange(enabled) == enabled) {
     return;
   }
 
