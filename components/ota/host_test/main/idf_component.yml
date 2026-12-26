@@ -1,0 +1,5 @@
+# osjson's Json.cpp and ota's GzipInflater.cpp are compiled into main (see CMakeLists.txt), so main needs what they do.
+dependencies:
+  espressif/jsmn: "^1.2.0"
+  espressif/json_generator: "^2.0.0"
+  espressif/zlib: "^1.3.2"

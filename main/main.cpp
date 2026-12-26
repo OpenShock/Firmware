@@ -17,6 +17,7 @@ const char* const TAG = "main";
 #include "serial_console/SerialInputHandler.h"
 #include "visual/VisualStateManager.h"
 #include "wifi/WiFiManager.h"
+#include "www/WwwPartition.h"
 
 #include <esp_err.h>
 #include <nvs_flash.h>
@@ -63,6 +64,22 @@ static bool trySetup()
   return true;
 }
 
+// Whether the flash has the partitions this firmware lives on. Without them it still starts, on default settings in RAM
+// and without a portal, which would pass for a working hub that has lost its WiFi and its account.
+static bool hasRequiredStorage()
+{
+  bool ok = true;
+  if (!OpenShock::Config::HasUsableStore()) {
+    OS_LOGE(TAG, "The config store is not usable");
+    ok = false;
+  }
+  if (OpenShock::Www::FindPartition() == nullptr) {
+    OS_LOGE(TAG, "There is no www partition");
+    ok = false;
+  }
+  return ok;
+}
+
 // OTA setup is the same as normal setup, but we invalidate the currently running app, and roll back if it fails.
 static void otaSetup()
 {
@@ -70,6 +87,11 @@ static void otaSetup()
 
   if (!OpenShock::OtaUpdateManager::IsPendingImageForThisBoard()) {
     OS_LOGE(TAG, "This image was not built for this board, rolling back");
+    OpenShock::OtaUpdateManager::InvalidateAndRollback();
+  }
+
+  if (!hasRequiredStorage()) {
+    OS_LOGE(TAG, "This firmware does not fit the partition layout, rolling back");
     OpenShock::OtaUpdateManager::InvalidateAndRollback();
   }
 

@@ -37,6 +37,9 @@ namespace OpenShock {
   {
     switch (step) {
       case OtaUpdateStep::Updated:
+      // Validated is kept until the gateway has accepted a boot status, so a restart in between still has to report
+      // the update it belongs to: a normal boot with an update id reads as a failed one.
+      case OtaUpdateStep::Validated:
         return FirmwareBootType::NewFirmware;
       // Validating means we crashed mid-validation of the new firmware, so this
       // boot is the rollback to the previous image.

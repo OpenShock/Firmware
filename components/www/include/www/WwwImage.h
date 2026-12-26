@@ -89,9 +89,11 @@ namespace OpenShock::Www {
   };
   [[nodiscard]] const char* ParseErrorName(ParseError error);
 
-  /// @brief Whether `bytes` begins with the image magic: enough to tell a www image from anything else in the first
-  ///        chunk of a download, before anything is erased. Not a validation; Parse() is.
-  [[nodiscard]] bool StartsLikeImage(std::span<const uint8_t> bytes);
+  /// @brief Whether the header at the start of `bytes` is one this firmware can read, for an image that has to fit
+  ///        `capacity` bytes. Checks every header field but the hash, so a download is refused before anything is
+  ///        erased. Not a validation of the image; Parse() is.
+  /// @return The first problem found, or nullopt when the header is fine.
+  [[nodiscard]] std::optional<ParseError> CheckHeader(std::span<const uint8_t> bytes, std::size_t capacity);
 
   class Image {
   public:

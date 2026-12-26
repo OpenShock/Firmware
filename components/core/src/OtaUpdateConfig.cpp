@@ -27,6 +27,11 @@ static constexpr const char* kKeyCheckMin    = "chk_min";
 static constexpr const char* kKeyBackendMgmt = "backend_mgmt";
 static constexpr const char* kKeyManual      = "manual";
 static constexpr const char* kKeyUpdateId    = "update_id";
+static constexpr const char* kKeyTargetSlot  = "tgt_slot";
+static constexpr const char* kKeyTargetId    = "tgt_update";
+static constexpr const char* kKeyTargetVer   = "tgt_ver";
+static constexpr const char* kKeyFailedVer   = "failed_ver";
+static constexpr const char* kKeyWwwRepair   = "www_repair";
 static constexpr const char* kKeyStep        = "step";
 
 static constexpr uint16_t kDefaultCheckInterval = 30;  // minutes
@@ -69,7 +74,14 @@ OtaUpdateConfig::OtaUpdateConfig(
 
 bool OtaUpdateConfig::FromJSON(JSON::JsonView json)
 {
+  OtaUpdateConfig before = *this;
   if (auto done = Parse::ObjectOrDefault(*this, json, TAG)) {
+    // Not in the document, and a reset of the settings doesn't change what is on flash
+    targetSlot     = before.targetSlot;
+    targetUpdateId = before.targetUpdateId;
+    targetVersion  = std::move(before.targetVersion);
+    failedVersion  = std::move(before.failedVersion);
+    wwwRepair      = before.wwwRepair;
     return *done;
   }
 
@@ -130,7 +142,8 @@ bool OtaUpdateConfig::LoadNvs(const char* partition)
   uint8_t step    = std::to_underlying(OtaUpdateStep::None);
   bool ok = Nvs::Load(*handle, kKeyEnabled, isEnabled, true) && Nvs::Load(*handle, kKeyDomain, cdnDomain, CONFIG_OPENSHOCK_FW_CDN_DOMAIN) && Nvs::Load(*handle, kKeyChannel, channel, channel) && Nvs::Load(*handle, kKeyCheckBoot, checkOnStartup, false)
          && Nvs::Load(*handle, kKeyCheckPeriod, checkPeriodically, false) && Nvs::Load(*handle, kKeyCheckMin, checkInterval, kDefaultCheckInterval) && Nvs::Load(*handle, kKeyBackendMgmt, allowBackendManagement, true)
-         && Nvs::Load(*handle, kKeyManual, requireManualApproval, false) && Nvs::Load(*handle, kKeyUpdateId, updateId, 0) && Nvs::Load(*handle, kKeyStep, step, step);
+         && Nvs::Load(*handle, kKeyManual, requireManualApproval, false) && Nvs::Load(*handle, kKeyUpdateId, updateId, 0) && Nvs::Load(*handle, kKeyTargetSlot, targetSlot, 0) && Nvs::Load(*handle, kKeyTargetId, targetUpdateId, 0)
+         && Nvs::Load(*handle, kKeyTargetVer, targetVersion, "") && Nvs::Load(*handle, kKeyFailedVer, failedVersion, "") && Nvs::Load(*handle, kKeyWwwRepair, wwwRepair, false) && Nvs::Load(*handle, kKeyStep, step, step);
   if (!ok) {
     return false;
   }
@@ -156,6 +169,12 @@ bool OtaUpdateConfig::SaveNvs(const char* partition, const OtaUpdateConfig* prev
     .Set(kKeyBackendMgmt, &OtaUpdateConfig::allowBackendManagement)
     .Set(kKeyManual, &OtaUpdateConfig::requireManualApproval)
     .Set(kKeyUpdateId, &OtaUpdateConfig::updateId)
+    .Set(kKeyTargetSlot, &OtaUpdateConfig::targetSlot)
+    .Set(kKeyTargetId, &OtaUpdateConfig::targetUpdateId)
+    .Set(kKeyTargetVer, &OtaUpdateConfig::targetVersion)
+    .Set(kKeyFailedVer, &OtaUpdateConfig::failedVersion)
+    .Set(kKeyWwwRepair, &OtaUpdateConfig::wwwRepair)
+    // Last: a power cut between keys must not leave a step without the target it is about
     .Set<uint8_t>(kKeyStep, &OtaUpdateConfig::updateStep)
     .Commit();
 }

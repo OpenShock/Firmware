@@ -207,16 +207,44 @@ TEST_CASE("An empty image is valid and finds nothing", "[www]")
   TEST_ASSERT_FALSE(image.Find("index.html").has_value());
 }
 
-TEST_CASE("Only bytes that begin with the magic start like an image", "[www]")
+TEST_CASE("The header check accepts a readable header and names what is wrong with any other", "[www]")
 {
-  const auto bytes = Fixture();
-  TEST_ASSERT_TRUE(Www::StartsLikeImage(bytes));
-  TEST_ASSERT_TRUE(Www::StartsLikeImage(std::span<const uint8_t>(bytes).first(4)));
-  TEST_ASSERT_FALSE(Www::StartsLikeImage(std::span<const uint8_t>(bytes).first(3)));
-  TEST_ASSERT_FALSE(Www::StartsLikeImage({}));
+  const auto image  = Fixture();
+  const auto header = std::vector<uint8_t>(image.begin(), image.begin() + Www::kHeaderSize);
+  auto check        = [&](std::span<const uint8_t> bytes) {
+    return Www::CheckHeader(bytes, image.size());
+  };
 
-  const uint8_t other[] = {0x01, 0x00, 0x00, 0x00, 0xF0, 0x0F, 0xFF, 0xF7};
-  TEST_ASSERT_FALSE(Www::StartsLikeImage(other));
+  TEST_ASSERT_FALSE(check(header).has_value());
+  TEST_ASSERT_TRUE(check(std::span<const uint8_t>(header).first(Www::kHeaderSize - 1)) == Www::ParseError::TooShort);
+  TEST_ASSERT_TRUE(check({}) == Www::ParseError::TooShort);
+  TEST_ASSERT_TRUE(Www::CheckHeader(header, image.size() - 1) == Www::ParseError::BadLength);  // does not fit the partition
+
+  auto bad = header;
+  bad[0] ^= 0xFF;
+  TEST_ASSERT_TRUE(check(bad) == Www::ParseError::BadMagic);
+  bad = header;
+  Put16(bad, 4, Www::kVersion + 1);
+  TEST_ASSERT_TRUE(check(bad) == Www::ParseError::BadVersion);
+  bad                       = header;
+  bad[Www::kReservedOffset] = 1;
+  TEST_ASSERT_TRUE(check(bad) == Www::ParseError::BadReserved);
+  bad = header;
+  Put32(bad, 8, 2);
+  TEST_ASSERT_TRUE(check(bad) == Www::ParseError::BadDirectory);
+  bad = header;
+  Put16(bad, 6, 0);
+  TEST_ASSERT_TRUE(check(bad) == Www::ParseError::BadTree);
+
+  // The first layout under this magic and version: the hash at 12, no image_len
+  bad = header;
+  for (std::size_t i = 0; i < 32; ++i) {
+    bad[12 + i] = static_cast<uint8_t>(0xA5 + i);
+  }
+  for (std::size_t i = 44; i < Www::kHeaderSize; ++i) {
+    bad[i] = 0;
+  }
+  TEST_ASSERT_TRUE(check(bad).has_value());
 }
 
 TEST_CASE("Every truncation is rejected", "[www]")

@@ -101,7 +101,13 @@ namespace OpenShock::HTTP {
     Client(Client&&)                 = delete;
     Client& operator=(Client&&)      = delete;
 
-    Response<std::size_t> Download(const char* url, std::initializer_list<Header> headers, GotContentLengthCallback contentLengthCallback, DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs = 10'000);
+    /// @param timeoutMs Bounds the whole request.
+    /// @param bodyStallTimeoutMs For large bodies: when nonzero, timeoutMs only has to cover the request up to its
+    ///        headers. The body may then take as long as it keeps coming: it times out when no data arrives for this
+    ///        long, or when it takes longer in total than CONFIG_OPENSHOCK_HTTP_MIN_BODY_RATE allows for its size.
+    Response<std::size_t> Download(
+      const char* url, std::initializer_list<Header> headers, GotContentLengthCallback contentLengthCallback, DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs = 10'000, uint32_t bodyStallTimeoutMs = 0
+    );
     Response<std::string> GetString(const char* url, std::initializer_list<Header> headers, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs = 10'000);
 
     template<typename T>
@@ -132,7 +138,7 @@ namespace OpenShock::HTTP {
     void drop();
 
     esp_http_client_handle_t m_handle;
-    std::string m_host;                     // host m_handle was created for; its saved TLS session belongs to it
+    std::string m_origin;                   // scheme://host:port m_handle was created for; its transport and TLS session belong to it
     std::optional<uint32_t> m_retryAfterS;  // "Retry-After" delay-seconds, captured by eventHandler
     bool m_connectionClose;                 // server sent "Connection: close"
   };
