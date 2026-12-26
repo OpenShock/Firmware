@@ -6,6 +6,7 @@
 #include "unity.h"
 
 #include "config_test_helpers.h"
+#include "faults.h"
 
 #include "events/Events.h"
 #include "GatewayClient.h"
@@ -219,6 +220,20 @@ TEST_CASE("A linked hub connects, and linking stores the token", "[config][gatew
   TEST_ASSERT_EQUAL_STRING("old.example.org/1/device/pair/123456", s_requests.at(0).c_str());
   TEST_ASSERT_TRUE(GatewayConnectionManager::IsLinked());
   AssertBackend("old.example.org", "linked-token");
+}
+
+TEST_CASE("Unlink keeps the session until the token can be cleared", "[config][gateway]")
+{
+  Boot(kOld);
+  AssertConnects(kOld, kOldGateway);
+  Faults::nvsSet = {.where = "token", .count = 1};
+  TEST_ASSERT_FALSE(GatewayConnectionManager::UnLink());
+  TEST_ASSERT_TRUE(GatewayConnectionManager::IsLinked());
+  AssertBackend("old.example.org", "old-token");
+
+  TEST_ASSERT_TRUE(GatewayConnectionManager::UnLink());
+  TEST_ASSERT_FALSE(GatewayConnectionManager::IsLinked());
+  AssertBackend("old.example.org", "");
 }
 
 TEST_CASE("A link answered after the backend changed stores nothing", "[config][gateway]")

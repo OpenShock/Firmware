@@ -188,7 +188,9 @@ static esp_err_t apiAccountLink(httpd_req_t* req)
 
 static esp_err_t apiAccountDelete(httpd_req_t* req)
 {
-  GatewayConnectionManager::UnLink();
+  if (!GatewayConnectionManager::UnLink()) {
+    return sendResp(req, S500, HTTP::ContentType::JSON, JSON_ERR_INTERNAL);
+  }
   return sendResp(req, S200, nullptr, {});
 }
 
