@@ -46,4 +46,13 @@ namespace OpenShock::Serial {
    * @return Number of bytes written, or a negative value if formatting failed.
    */
   int VWritef(const char* format, va_list args) __attribute__((format(printf, 1, 0)));
+
+  /**
+   * @brief Waits until everything written so far has left the transmit buffer, for at most @p timeoutMs. Call it before
+   *        a restart that follows a line someone is waiting for: Write() only queues, and a restart drops the queue.
+   *        Returns right away when no USB host is reading.
+   *
+   * @return Whether the buffer drained in time.
+   */
+  bool Flush(uint32_t timeoutMs = 500);
 }  // namespace OpenShock::Serial
