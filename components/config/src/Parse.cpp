@@ -6,6 +6,7 @@ const char* const TAG = "Config::Parse";
 
 #include <cinttypes>
 #include <cstdint>
+#include <utility>
 
 using namespace OpenShock;
 
@@ -35,6 +36,22 @@ bool Config::Parse::JsonBool(bool& out, JSON::JsonView json, std::string_view na
     return false;
   }
   out = *parsed;
+  return true;
+}
+
+bool Config::Parse::JsonStr(std::string& out, JSON::JsonView json, std::string_view name, std::string_view defaultVal, const char* tag)
+{
+  JSON::JsonView field = json[name];
+  if (!field.valid()) {
+    out = defaultVal;
+    return true;
+  }
+  auto parsed = field.tryGetStr();
+  if (!parsed) {
+    OS_LOGE(tag, "%.*s is not a string", static_cast<int>(name.size()), name.data());
+    return false;
+  }
+  out = std::move(*parsed);
   return true;
 }
 

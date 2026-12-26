@@ -58,7 +58,7 @@ OpenShock::SerialCmds::CommandGroup OpenShock::SerialCmds::CommandHandlers::Doma
 
   group.addCommand("Get the backend domain.", handleDomainCommand);
 
-  auto& setCommand = group.addCommand("Set the backend domain.", handleDomainCommand);
+  auto& setCommand = group.addCommand("Set the backend domain, and restart. A new domain unlinks the hub.", handleDomainCommand);
   setCommand.addArgument("domain", "must be a string", std::string_view(CONFIG_OPENSHOCK_API_DOMAIN));
 
   return group;

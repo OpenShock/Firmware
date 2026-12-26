@@ -26,7 +26,8 @@ namespace OpenShock::Config {
 
     /// @brief Reads this section from `partition`; a missing key is its default, a read error fails.
     bool LoadNvs(const char* partition);
-    /// @brief Writes the keys that differ from `previous` (every key when null) to `partition`.
+    /// @brief Writes the keys that differ from `previous` (every key when null) to `partition`. A save that fails or is
+    ///        cut short while changing the domain leaves no token, never one stored with the wrong domain.
     bool SaveNvs(const char* partition, const BackendConfig* previous) const;
 
     bool FromJSON(JSON::JsonView json);
@@ -36,6 +37,8 @@ namespace OpenShock::Config {
   [[nodiscard]] BackendConfig GetBackendConfig();
   bool SetBackendConfig(const BackendConfig& config);
   [[nodiscard]] std::string GetBackendDomain();
+  /// @brief Changing the domain also clears the auth token, which only the old domain may see: the hub has to be linked
+  ///        again. To set both, use SetBackendConfig.
   bool SetBackendDomain(std::string domain);
   bool HasBackendAuthToken();
   [[nodiscard]] std::string GetBackendAuthToken();

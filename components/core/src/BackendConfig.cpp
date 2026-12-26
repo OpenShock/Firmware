@@ -37,11 +37,7 @@ bool BackendConfig::FromJSON(JSON::JsonView json)
     return *done;
   }
 
-  domain = json["domain"].tryGetStr().value_or(CONFIG_OPENSHOCK_API_DOMAIN);
-
-  authToken = json["authToken"].tryGetStr().value_or(std::string());
-
-  return true;
+  return Parse::JsonStr(domain, json, "domain", CONFIG_OPENSHOCK_API_DOMAIN, TAG) && Parse::JsonStr(authToken, json, "authToken", "", TAG);
 }
 
 void BackendConfig::ToJSON(json_gen_str_t* gen, const char* name, bool withSensitiveData) const
@@ -64,11 +60,28 @@ bool BackendConfig::LoadNvs(const char* partition)
   return Nvs::Load(*handle, kKeyDomain, domain, CONFIG_OPENSHOCK_API_DOMAIN) && Nvs::Load(*handle, kKeyToken, authToken, "");
 }
 
+// Whether the stored domain is known to be `domain`. One that does not read counts as another.
+static bool storedDomainIs(const Nvs::Handle& handle, const std::string& domain)
+{
+  std::string stored;
+  return Nvs::Load(handle, kKeyDomain, stored, CONFIG_OPENSHOCK_API_DOMAIN) && stored == domain;
+}
+
 bool BackendConfig::SaveNvs(const char* partition, const BackendConfig* previous) const
 {
   auto handle = Nvs::Handle::OpenForWrite(partition, kNamespace);
   if (!handle) {
     return false;
+  }
+
+  const bool sameDomain = previous != nullptr ? previous->domain == domain : storedDomainIs(*handle, domain);
+  if (!sameDomain) {
+    // The keys land one by one, and the save can stop after any of them (a failed write, a power cut). A token must
+    // never be stored next to a domain it is not for: the old one goes first, the new one comes last.
+    if (!handle->Erase(kKeyToken) || !handle->Commit() || !handle->SetStr(kKeyDomain, domain) || !handle->Commit()) {
+      return false;
+    }
+    return authToken.empty() || (handle->SetStr(kKeyToken, authToken) && handle->Commit());
   }
   return Nvs::Saver(*handle, *this, previous).Set(kKeyDomain, &BackendConfig::domain).Set(kKeyToken, &BackendConfig::authToken).Commit();
 }
@@ -91,6 +104,9 @@ std::string OpenShock::Config::GetBackendDomain()
 bool OpenShock::Config::SetBackendDomain(std::string domain)
 {
   return s_section.Update([&](BackendConfig& backend) {
+    if (backend.domain != domain) {
+      backend.authToken.clear();  // It belongs to the old domain, and the new one must never be sent it
+    }
     backend.domain = std::move(domain);
     return true;
   });

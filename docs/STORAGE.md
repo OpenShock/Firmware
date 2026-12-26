@@ -52,6 +52,11 @@ default, an open that failed fails the load, and a failed load runs the section 
 section loads it again first and is refused while that fails, so the defaults never replace settings nobody could read;
 only a `jsonconfig` import or a factory reset does. A save goes through `Nvs::Saver`, which writes only the members that differ from the previous value.
 
+A save can stop between two keys, so keys that must agree are ordered by hand: a backend domain change erases the
+stored auth token, writes the domain, then the new token. Interrupted, it leaves a hub that has to be linked again,
+never a token stored with a domain it is not for. Changing the domain alone (`domain` on the serial console)
+drops the token.
+
 Where the store is:
 
 - `cfg`. An empty store reads as the defaults; nothing is written until a value changes, so a value left at its

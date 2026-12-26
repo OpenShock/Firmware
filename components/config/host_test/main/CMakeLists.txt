@@ -59,6 +59,8 @@ target_link_options(${COMPONENT_LIB} INTERFACE
   "-Wl,--wrap=nvs_flash_init_partition"
   "-Wl,--wrap=nvs_flash_erase_partition"
   "-Wl,--wrap=nvs_open_from_partition"
+  "-Wl,--wrap=nvs_set_str"
+  "-Wl,--wrap=nvs_erase_key"
 )
 
 # Same as the config component itself.

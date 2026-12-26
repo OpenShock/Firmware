@@ -78,11 +78,19 @@ bool WiFiCredentials::FromJSON(JSON::JsonView json)
     return *done;
   }
 
-  id = json["id"].tryGetU8().value_or(0);
+  id = 0;  // absent: the section picks one
+  if (JSON::JsonView idJson = json["id"]; idJson.valid()) {
+    auto parsedId = idJson.tryGetU8();
+    if (!parsedId) {
+      OS_LOGE(TAG, "id is not a number from 0 to 255");
+      return false;
+    }
+    id = *parsedId;
+  }
 
-  ssid = json["ssid"].tryGetStr().value_or(std::string());
-
-  password = json["password"].tryGetStr().value_or(std::string());
+  if (!Parse::JsonStr(ssid, json, "ssid", "", TAG) || !Parse::JsonStr(password, json, "password", "", TAG)) {
+    return false;
+  }
 
   authMode = fromBlobAuthMode(json["authMode"].tryGetU8().value_or(kBlobAuthUnknown));
 

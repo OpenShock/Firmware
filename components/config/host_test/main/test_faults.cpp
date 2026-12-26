@@ -27,6 +27,33 @@ namespace {
     TEST_ASSERT_TRUE(root && root->SetU8(Keys::Root::kSchema, 1) && root->Commit());
   }
 
+  // Two backends, each with a token only it may see
+  const Config::BackendConfig kOldBackend("old.example.org", "old-token");
+  const Config::BackendConfig kNewBackend("new.example.org", "new-token");
+
+  void AssertTokenMatchesDomain(const Config::BackendConfig& backend)
+  {
+    if (!backend.authToken.empty()) {
+      TEST_ASSERT_EQUAL_STRING(backend.authToken == kOldBackend.authToken ? "old.example.org" : "new.example.org", backend.domain.c_str());
+    }
+  }
+
+  // Both what the hub runs on now and what it would run on after a power cut
+  void AssertNoTokenExposed()
+  {
+    AssertTokenMatchesDomain(Config::GetBackendConfig());
+    Config::BackendConfig stored;
+    TEST_ASSERT_TRUE(stored.LoadNvs(Keys::kPartitionCfg));
+    AssertTokenMatchesDomain(stored);
+  }
+
+  void InitWithBackend(const Config::BackendConfig& backend)
+  {
+    Full config;
+    config.backend = backend;
+    InitWith(config);
+  }
+
   void AssertEverySaveFails()
   {
     const Full before = Snapshot();
@@ -126,6 +153,89 @@ TEST_CASE("A failed save is reported, not published, and made up for by the next
   TEST_ASSERT_TRUE(Config::SetBackendAuthToken("new-token"));
   Reload();
   TEST_ASSERT_EQUAL_STRING("new-token", Config::GetBackendAuthToken().c_str());
+}
+
+TEST_CASE("Setting another backend domain drops the token, setting the same one keeps it", "[config][faults][backend]")
+{
+  InitWithBackend(kOldBackend);
+  TEST_ASSERT_TRUE(Config::SetBackendDomain(kOldBackend.domain));
+  TEST_ASSERT_EQUAL_STRING("old-token", Config::GetBackendAuthToken().c_str());
+
+  TEST_ASSERT_TRUE(Config::SetBackendDomain(kNewBackend.domain));
+  TEST_ASSERT_FALSE(Config::HasBackendAuthToken());
+  Reload();
+  TEST_ASSERT_EQUAL_STRING("new.example.org", Config::GetBackendDomain().c_str());
+  TEST_ASSERT_FALSE(Config::HasBackendAuthToken());
+
+  // An import that names only a domain does not carry the token over either
+  InitWithBackend(kOldBackend);
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"backend":{"domain":"new.example.org"}})"));
+  Reload();
+  TEST_ASSERT_FALSE(Config::HasBackendAuthToken());
+}
+
+TEST_CASE("A backend change cut short at any write never pairs a token with the other domain", "[config][faults][backend]")
+{
+  using Change           = bool (*)();
+  const Change changes[] = {
+    [] { return Config::SetBackendConfig(kNewBackend); },
+    [] { return Config::SaveFromJSON(R"({"backend":{"domain":"new.example.org","authToken":"new-token"}})"); },
+    [] { return Config::SetBackendDomain(kNewBackend.domain); },
+  };
+  // What may follow a failed change; the save then has no known previous value to go by
+  const Change followUps[] = {
+    [] { return Config::SetBackendConfig(kNewBackend); },
+    [] { return Config::SetBackendDomain(kNewBackend.domain); },
+    [] { return Config::SetBackendAuthToken(kOldBackend.authToken); },  // the running domain is still the old one
+    [] { return Config::ClearBackendAuthToken(); },
+  };
+  constexpr int kMaxWrites = 10;  // more than any of these saves takes
+
+  for (Change change : changes) {
+    int failures = 0;
+    for (int writes = 0; writes < kMaxWrites; ++writes) {
+      for (Change followUp : followUps) {
+        for (int retryWrites = 0; retryWrites < kMaxWrites; ++retryWrites) {
+          InitWithBackend(kOldBackend);
+          NvsFaults faults;
+          faults.keyWritesLeft = writes;
+          const bool changed   = change();
+          AssertNoTokenExposed();
+          if (changed) {
+            break;  // nothing was cut short
+          }
+          ++failures;
+          TEST_ASSERT_EQUAL_STRING("old.example.org", Config::GetBackendDomain().c_str());
+
+          faults.keyWritesLeft = retryWrites;
+          const bool retried   = followUp();
+          AssertNoTokenExposed();
+
+          faults.keyWritesLeft = -1;
+          if (!retried) {
+            TEST_ASSERT_TRUE(followUp());
+            AssertNoTokenExposed();
+          }
+          const Full expected = Snapshot();
+          Reload();
+          AssertConfigEqual(expected, Snapshot());
+        }
+      }
+    }
+    TEST_ASSERT_GREATER_THAN_INT(0, failures);
+  }
+}
+
+TEST_CASE("A failed token change on the same domain keeps the stored token", "[config][faults][backend]")
+{
+  InitWithBackend(kOldBackend);
+  for (int attempt = 0; attempt < 2; ++attempt) {  // the second one without a known previous value
+    NvsFaults faults;
+    faults.keyWritesLeft = attempt;                // the retry writes the domain again first
+    TEST_ASSERT_FALSE(Config::SetBackendAuthToken("replacement"));
+  }
+  Reload();
+  TEST_ASSERT_EQUAL_STRING("old-token", Config::GetBackendAuthToken().c_str());
 }
 
 TEST_CASE("After a failed save, an update that changes nothing still has to reach flash", "[config][faults]")
