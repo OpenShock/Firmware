@@ -222,6 +222,11 @@
       if (commit?.seq === n.seq) {
         commit = null;
         toast.error(`Brightness not saved: ${why}`);
+      } else if (commit && isCurrentDraft(n.seq)) {
+        // The draft being saved was refused, so the save fails with "not held" next; this is the actual reason
+        releaseSeqs.add(commit.seq);
+        commit = null;
+        toast.error(`Brightness not saved: ${why}`);
       } else if (pendingMode?.seq === n.seq) {
         pendingMode = null;
         toast.error(`LED mode not saved: ${why}`);
@@ -362,7 +367,8 @@
   function onBrightnessChange(type: LedType, signal: SignalName, sliderValue: number) {
     const value = fromSlider(sliderValue);
     const key = settingKey(type, signal);
-    if (value === led?.[type][signal]) {
+    // Compared as slider positions: the saved 16 bits are finer than the slider and rarely survive the round trip
+    if (led && sliderValue === toSlider(led[type][signal])) {
       delete edits[key];
     } else {
       edits[key] = value;
@@ -388,6 +394,10 @@
 
   function saveBrightness() {
     if (!dirty || saving) return;
+    // The hub may not hold the edits as a draft: it refuses them during an LED test, for one
+    if (!setLedDraft(draftFromEdits())) return notConnected();
+    draftRequested = true;
+    draftSentAt = Date.now();
     const seq = commitLedDraft();
     if (seq === null) return notConnected();
     commit = { seq, saved: { ...edits } };

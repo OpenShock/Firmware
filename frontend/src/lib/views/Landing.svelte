@@ -6,7 +6,7 @@
     {
       mode: 'wizard',
       label: 'Guided Setup',
-      description: 'Step by step: pins, a test shock, WiFi and your account.',
+      description: 'Step by step: pins, a test vibration, WiFi and your account.',
       icon: WandSparkles,
       primary: true,
     },

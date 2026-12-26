@@ -1,5 +1,6 @@
 <script lang="ts">
   import { WebSocketClient } from '#lib/WebSocketClient.js';
+  import ConnectionBanner from '#lib/components/ConnectionBanner.svelte';
   import Header from '#lib/components/Layout/Header.svelte';
   import Landing from '#lib/views/Landing.svelte';
   import Guided from '#lib/views/Guided.svelte';
@@ -8,25 +9,30 @@
   import { DialogManager } from '@openshock/svelte-core/components/dialog-manager';
   import { Toaster } from '@openshock/svelte-core/components/ui/sonner';
   import { initializeColorScheme } from '@openshock/svelte-core/state/color-scheme-state.svelte.js';
-  import { ViewModeStore } from '#lib/stores/index.js';
-  import { closePortal } from '#lib/portalClose.js';
+  import { hubState, ViewModeStore } from '#lib/stores/index.js';
   import { fetchBoardInfo } from '#lib/api.js';
   import { onMount } from 'svelte';
 
   onMount(() => {
     initializeColorScheme();
-    fetchBoardInfo();
     WebSocketClient.Instance.Connect();
   });
 
   let showSuccess = $state(false);
+
+  // With the first connection, and again with later ones until it worked
+  let boardInfoLoaded = false;
+  $effect(() => {
+    if (!hubState.connected || boardInfoLoaded) return;
+    fetchBoardInfo().then((loaded) => (boardInfoLoaded ||= loaded));
+  });
 </script>
 
 <Toaster position="top-center" />
 <DialogManager />
 
 {#if showSuccess}
-  <Success onClose={closePortal} />
+  <Success />
 {:else}
   <div class="flex min-h-svh flex-col">
     {#if $ViewModeStore === 'landing'}
@@ -39,5 +45,6 @@
         <Guided onComplete={() => (showSuccess = true)} />
       {/if}
     {/if}
+    <ConnectionBanner />
   </div>
 {/if}

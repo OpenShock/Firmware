@@ -120,7 +120,10 @@
         Back
       </Button>
 
-      <div class="flex-1 rounded-lg border p-4 md:flex-none md:p-6">
+      <div
+        class="flex-1 rounded-lg border p-4 inert:opacity-50 md:flex-none md:p-6"
+        inert={!hubState.connected}
+      >
         {#if shownSection === 'wifi'}
           <WiFiStep />
         {:else if shownSection === 'accesspoint'}

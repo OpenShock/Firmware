@@ -1,15 +1,24 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { closePortal, type ClosePortalResult } from '#lib/portalClose.js';
+  import { WebSocketClient } from '#lib/WebSocketClient.js';
   import { CircleCheck } from '@lucide/svelte';
+  import { Button } from '@openshock/svelte-core/components/ui/button';
+  import { onMount } from 'svelte';
 
-  interface Props {
-    onClose: () => void;
+  const CLOSE_DELAY_MS = 3000;
+
+  let result = $state<ClosePortalResult | null>(null);
+
+  async function close() {
+    result = null;
+    result = await closePortal();
+    // The hub is about to drop the connection; that is no outage to report
+    if (result === 'closing') WebSocketClient.Instance.Disconnect();
   }
 
-  let { onClose }: Props = $props();
-
   onMount(() => {
-    setTimeout(onClose, 3000);
+    const timer = setTimeout(close, CLOSE_DELAY_MS);
+    return () => clearTimeout(timer);
   });
 </script>
 
@@ -20,6 +29,20 @@
     <p class="text-muted-foreground text-sm">
       Your OpenShock hub is configured and connected to your account.
     </p>
-    <p class="text-muted-foreground text-sm">This portal will close shortly.</p>
+    <div role="status" class="flex max-w-sm flex-col items-center gap-3 text-sm">
+      {#if result === 'refused'}
+        <p class="text-warning">The hub could not close this portal.</p>
+      {:else if result === 'unreachable'}
+        <p class="text-warning">
+          The hub did not answer. The portal may have closed already; if its WiFi network is still
+          there, join it and try again.
+        </p>
+      {:else}
+        <p class="text-muted-foreground">This portal will close shortly.</p>
+      {/if}
+      {#if result === 'refused' || result === 'unreachable'}
+        <Button variant="outline" onclick={close}>Try again</Button>
+      {/if}
+    </div>
   </div>
 </div>

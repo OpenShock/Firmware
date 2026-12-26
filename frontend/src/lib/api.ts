@@ -1,51 +1,21 @@
 import { OtaChannel } from '#lib/_fbs/open-shock/serialization/local/ota-channel.js';
 import type { AccessPointConfig, OtaUpdateConfig } from '#lib/mappers/ConfigMapper.js';
 import { hubState } from '#lib/stores/index.js';
+import { describeError } from '#lib/utils/errorMessages.js';
 import { getApiBaseUrl } from '#lib/utils/localRedirect.js';
 import { toast } from 'svelte-sonner';
 
-function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  // Changes need the WebSocket too: the hub reports their outcome over it. The views are inert without it, but a
+  // dialog that was already open is not.
+  if (init?.method && !hubState.connected) throw new Error('Not connected to the hub');
   return fetch(getApiBaseUrl() + path, init);
 }
-
-// Error codes returned by the hub's HTTP API, mapped to user-facing text. Unknown codes are shown as-is.
-const _errorMessages: Record<string, string> = {
-  // Account linking
-  CodeRequired: 'Code required',
-  InvalidCodeLength: 'Invalid code length',
-  NoInternetConnection: 'No internet connection',
-  InvalidCode: 'Invalid code',
-  RequestFailed: 'Could not reach the server (check DNS/TLS/connection)',
-  RequestTimedOut: 'Request to the server timed out',
-  ServerError: 'Server returned an unexpected response',
-  InvalidResponse: 'Server sent an invalid response',
-  ConfigSaveFailed: 'Failed to save the auth token to the device',
-  // GPIO
-  InvalidPin: 'Invalid pin',
-  PinInUse: 'Pin is used by the E-Stop',
-  // WiFi
-  MissingSsid: 'Network name is required',
-  InvalidSsid: 'Network name must be 1-32 bytes',
-  PasswordTooShort: 'Password must be at least 8 characters',
-  PasswordTooLong: 'Password must be at most 63 characters',
-  // OTA
-  InvalidChannel: 'Invalid update channel',
-  // Access point
-  InvalidApSsid: "Network name must be 1-32 bytes, without '|' or control characters",
-  InvalidApPassword: 'Password must be printable ASCII characters (no accents or emoji)',
-  // Generic
-  MissingParam: 'Missing parameter',
-  InvalidParam: 'Invalid value',
-  RateLimited: 'Too many requests',
-  InternalError: 'Internal error',
-};
 
 async function getErrorMessage(res: Response): Promise<string> {
   try {
     const data = await res.json();
-    const code: unknown = data?.error;
-    if (typeof code !== 'string') return 'Unknown error';
-    return _errorMessages[code] ?? code;
+    return describeError(data?.error);
   } catch {
     return 'Unknown error';
   }
@@ -53,14 +23,17 @@ async function getErrorMessage(res: Response): Promise<string> {
 
 // Board info
 
-export async function fetchBoardInfo(): Promise<void> {
+/** Whether the hub answered. */
+export async function fetchBoardInfo(): Promise<boolean> {
   try {
     const res = await apiFetch('/api/board');
-    if (!res.ok) return; // Non-fatal, see below
+    if (!res.ok) return false; // Non-fatal, see below
     const data = await res.json();
     hubState.hasPredefinedPins = data.has_predefined_pins ?? false;
+    return true;
   } catch {
     // Non-fatal: hasPredefinedPins stays false (DIY flow shown)
+    return false;
   }
 }
 
@@ -294,12 +267,14 @@ export function setOtaRequireManualApproval(requireManualApproval: boolean): Pro
   );
 }
 
-export function checkOtaUpdates(channel: OtaChannel): Promise<boolean> {
-  return otaRequest(
+export async function checkOtaUpdates(channel: OtaChannel): Promise<boolean> {
+  const ok = await otaRequest(
     'check?' + new URLSearchParams({ channel: _otaChannelNames[channel] }),
     'POST',
     'Failed to check for OTA updates'
   );
+  if (ok) toast.success('Update check started');
+  return ok;
 }
 
 export interface AccessPointChange {
