@@ -6,6 +6,8 @@
 #include "CommandHandler.h"
 #include "frames.h"
 #include "host_fakes.h"
+#include "init_conflicts.h"
+#include "openshock_board.h"
 
 #include <cstdint>
 
@@ -163,6 +165,73 @@ TEST_CASE("CommandHandler refuses the E-Stop pin as TX pin and keeps the current
 
   TEST_ASSERT_TRUE(CommandHandler::Ok());
   TEST_ASSERT_EQUAL(kTxPin, CommandHandler::GetRfTxPin());
+}
+
+TEST_CASE("CommandHandler refuses a status LED pin as TX pin", "[device_control][command]")
+{
+  resetCommandHandler();
+
+  TEST_ASSERT_EQUAL(SetGPIOResultCode::PinInUse, CommandHandler::SetRfTxPin(static_cast<gpio_num_t>(OPENSHOCK_LED_GPIO)));
+  TEST_ASSERT_EQUAL(SetGPIOResultCode::PinInUse, CommandHandler::SetRfTxPin(static_cast<gpio_num_t>(OPENSHOCK_LED_WS2812B)));
+
+  TEST_ASSERT_TRUE(CommandHandler::Ok());
+  TEST_ASSERT_EQUAL(kTxPin, CommandHandler::GetRfTxPin());
+  TEST_ASSERT_EQUAL(kTxPin, HostFake::RfConfig.txPin);
+}
+
+TEST_CASE("CommandHandler boots RF on the board's pin when the E-Stop has the saved one, and keeps the setting", "[device_control][command][estop]")
+{
+  HostFake::Reset();
+  const auto rfConfig = HostFake::RfConfig;
+  const auto pin      = static_cast<gpio_num_t>(13);
+  HostFake::RfConfig  = {.txPin = pin, .keepAliveEnabled = false};
+  HostFake::EStopCfg  = {.enabled = true, .gpioPin = pin};
+  const auto livePin  = InitRfOnEStopPin();
+  const auto savedPin = HostFake::RfConfig.txPin;
+  HostFake::RfConfig  = rfConfig;
+
+  TEST_ASSERT_EQUAL(OPENSHOCK_RF_TX_GPIO, livePin);
+  TEST_ASSERT_EQUAL(pin, savedPin);
+}
+
+TEST_CASE("CommandHandler keeps transmitting on a status LED pin saved by an earlier release", "[device_control][command]")
+{
+  HostFake::Reset();
+  const auto rfConfig = HostFake::RfConfig;
+  const auto pin      = static_cast<gpio_num_t>(OPENSHOCK_LED_GPIO);
+  HostFake::RfConfig  = {.txPin = pin, .keepAliveEnabled = false};
+  const auto livePin  = InitRfOnLedPin();
+  const auto savedPin = HostFake::RfConfig.txPin;
+  HostFake::RfConfig  = rfConfig;
+
+  TEST_ASSERT_EQUAL(pin, livePin);
+  TEST_ASSERT_EQUAL(pin, savedPin);
+}
+
+TEST_CASE("CommandHandler keeps the live and saved TX pin the same when saving fails", "[device_control][command]")
+{
+  resetCommandHandler();
+
+  HostFake::FailConfigSave = true;
+  TEST_ASSERT_EQUAL(SetGPIOResultCode::InternalError, CommandHandler::SetRfTxPin(static_cast<gpio_num_t>(13)));
+  TEST_ASSERT_TRUE(CommandHandler::Ok());
+  TEST_ASSERT_EQUAL(kTxPin, CommandHandler::GetRfTxPin());
+  TEST_ASSERT_EQUAL(kTxPin, HostFake::RfConfig.txPin);
+
+  HostFake::FailConfigSave = false;
+  TEST_ASSERT_EQUAL(SetGPIOResultCode::Success, CommandHandler::SetRfTxPin(static_cast<gpio_num_t>(13)));
+  TEST_ASSERT_EQUAL(13, CommandHandler::GetRfTxPin());
+  TEST_ASSERT_EQUAL(13, HostFake::RfConfig.txPin);
+}
+
+TEST_CASE("PET998DR never registers for zero-level keep-alives", "[device_control][command]")
+{
+  resetCommandHandler();
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(true));
+  auto queue = HostFake::NewestQueue();
+  TEST_ASSERT_TRUE(CommandHandler::HandleCommand(ShockerModelType::Petrainer998DR, kShockerId, ShockerCommandType::Vibrate, 10, 100));
+  TEST_ASSERT_EQUAL(0, HostFake::QueueLength(queue));
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
 }
 
 TEST_CASE("CommandHandler keep-alive enable/disable starts and stops its task", "[device_control][command][keepalive]")

@@ -80,3 +80,21 @@ TEST_CASE("TinyVec constructs from a buffer and converts to span", "[util][tinyv
   TEST_ASSERT_EQUAL_UINT32(3, s.size());
   TEST_ASSERT_EQUAL_UINT8(7, s[2]);
 }
+
+TEST_CASE("TinyVec appends and assigns from its own buffer", "[util][tinyvec]")
+{
+  TinyVec<uint32_t> v;
+  const uint32_t a[] = {1, 2, 3, 4};
+  v.append(a, 4);
+  TEST_ASSERT_EQUAL_UINT32(4, v.capacity());
+
+  // Grows, which frees the buffer the source points into
+  v.append(v.data() + 1, 3);
+  const uint32_t appended[] = {1, 2, 3, 4, 2, 3, 4};
+  TEST_ASSERT_EQUAL_UINT32(7, v.size());
+  TEST_ASSERT_EQUAL_UINT32_ARRAY(appended, v.data(), 7);
+
+  v.assign(v.data() + 1, 5);  // Overlapping
+  TEST_ASSERT_EQUAL_UINT32(5, v.size());
+  TEST_ASSERT_EQUAL_UINT32_ARRAY(appended + 1, v.data(), 5);
+}

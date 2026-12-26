@@ -16,7 +16,9 @@ namespace OpenShock {
     RateLimiter();
     ~RateLimiter();
 
-    void addLimit(uint32_t durationMs, uint16_t count);
+    /// @brief Allows at most `count` requests per `durationMs`. A count of zero is rejected: it would allow nothing, ever.
+    /// @return Whether the limit was added.
+    bool addLimit(uint32_t durationMs, uint16_t count);
     void clearLimits();
 
     bool tryRequest();

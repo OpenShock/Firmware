@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <new>
 #include <span>
@@ -110,7 +111,13 @@ public:
     if (!src || count == 0) return;
     if (count > std::numeric_limits<SizeType>::max() - _len) OS_PANIC_INSTANT("TVEC", "Length overflow!");
     SizeType new_len = _len + count;
-    if (new_len > _cap) reserve(next_cap(new_len));
+    if (new_len > _cap) {
+      // `src` may point into this vector, whose buffer reserve() frees
+      const bool aliased       = _data != nullptr && std::greater_equal<>()(src, _data) && std::less<>()(src, _data + _len);
+      const std::size_t offset = aliased ? static_cast<std::size_t>(src - _data) : 0;
+      reserve(next_cap(new_len));
+      if (aliased) src = _data + offset;
+    }
     memcpy(_data + _len, src, size_t(count) * sizeof(T));
     _len = new_len;
   }
@@ -121,8 +128,8 @@ public:
       _len = 0;
       return;
     }
-    if (count > _cap) reserve(next_cap(count));
-    memcpy(_data, src, size_t(count) * sizeof(T));
+    if (count > _cap) reserve(next_cap(count));  // Never when `src` points into this vector: count is at most _len then
+    memmove(_data, src, size_t(count) * sizeof(T));
     _len = count;
   }
 

@@ -226,6 +226,40 @@ TEST_CASE("RFTransmitter Stop replaces a live command with a short zero-intensit
   TEST_ASSERT_TRUE(HostFake::Transmissions.back().at < start + 1000);
 }
 
+TEST_CASE("RFTransmitter picks up a Stop on the next frame, not after the round", "[device_control][rf]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+
+  // Three live shockers, so a round is three frames. The Stop for the last one arrives right after the first frame of
+  // a round; it must win before that shocker's next frame instead of waiting for the round to finish.
+  const uint16_t kLastShockerId = kShockerId + 2;
+  auto lastShock                = TestFrames::Payload(kModel, kLastShockerId, ShockerCommandType::Shock, 80);
+  auto lastStop                 = TestFrames::Payload(kModel, kLastShockerId, ShockerCommandType::Vibrate, 0);
+
+  for (uint16_t id = kShockerId; id <= kLastShockerId; id++) {
+    TEST_ASSERT_TRUE(tx.SendCommand(kModel, id, ShockerCommandType::Shock, 80, 1000));
+  }
+
+  size_t stoppedAfter  = 0;
+  HostFake::OnTransmit = [&] {
+    if (stoppedAfter == 0 && HostFake::Transmissions.size() == 4) {  // First frame of the second round
+      stoppedAfter = HostFake::Transmissions.size();
+      tx.SendCommand(kModel, kLastShockerId, ShockerCommandType::Stop, 0, 0);
+    }
+  };
+
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+
+  TEST_ASSERT_EQUAL(1, TestFrames::Count(lastShock));  // Only its frame from the first round
+  bool sawStop = false;
+  for (size_t i = stoppedAfter; i < HostFake::Transmissions.size(); i++) {
+    TEST_ASSERT_TRUE(HostFake::Transmissions[i].symbols != lastShock);
+    sawStop = sawStop || HostFake::Transmissions[i].symbols == lastStop;
+  }
+  TEST_ASSERT_TRUE(sawStop);
+}
+
 TEST_CASE("RFTransmitter Stop overtakes a backlog and drops that shocker's older commands", "[device_control][rf]")
 {
   HostFake::Reset();
@@ -321,4 +355,97 @@ TEST_CASE("RFTransmitter is not ok when the RMT channel cannot be created", "[de
   TEST_ASSERT_FALSE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Shock, 10, 100));
 
   HostFake::Reset();
+}
+
+TEST_CASE("PET998DR expires silently alongside a model with a terminator", "[device_control][rf]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+  constexpr auto model = ShockerModelType::Petrainer998DR;
+  TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId, ShockerCommandType::Vibrate, 10, 200));
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 10, 200));
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+  TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Payload(model, kShockerId, ShockerCommandType::Vibrate, 10)) > 0);
+  TEST_ASSERT_EQUAL(0, TestFrames::Count(TestFrames::Terminator(model, kShockerId)));
+  TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Terminator(kModel, kShockerId)) > 0);
+}
+
+TEST_CASE("PET998DR Stop and E-stop go silent after the in-flight frame", "[device_control][rf]")
+{
+  for (bool emergency : {false, true}) {
+    HostFake::Reset();
+    RFTransmitter tx(kPin);
+    constexpr auto model = ShockerModelType::Petrainer998DR;
+    TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId, ShockerCommandType::Vibrate, 10, 1000));
+    HostFake::OnTransmit = [&] {
+      if (HostFake::Transmissions.size() != 1) return;
+      if (emergency)
+        HostFake::EStopped = true;
+      else
+        tx.SendCommand(model, kShockerId, ShockerCommandType::Stop, 0, 1000);
+    };
+    TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+    TEST_ASSERT_EQUAL(1, HostFake::Transmissions.size());
+  }
+}
+
+TEST_CASE("PET998DR zero level cancels queued output and zero duration stays silent", "[device_control][rf]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+  constexpr auto model = ShockerModelType::Petrainer998DR;
+  TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId, ShockerCommandType::Vibrate, 10, 500));
+  TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId, ShockerCommandType::Vibrate, 0, 500));
+  TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId + 1, ShockerCommandType::Shock, 0, 500));
+  TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId + 2, ShockerCommandType::Vibrate, 10, 0));
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+  TEST_ASSERT_EQUAL(0, HostFake::Transmissions.size());
+}
+
+TEST_CASE("RFTransmitter task leaves as soon as a stop is requested, without waiting for the kill command", "[device_control][rf]")
+{
+  HostFake::Reset();
+  bool bodyReturned = false;
+  {
+    RFTransmitter tx(kPin);
+    TaskHandle_t task = transmitTask();
+    TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 40, 10'000));
+
+    // The destructor has requested the stop, but is still draining the queue: the kill command isn't in it yet. Polling
+    // for it here would keep a lower-priority caller on the same core from ever sending it.
+    HostFake::OnDelay = [&] {
+      bodyReturned = true;  // ManagedTask waiting for stop() to let go of the handle
+      throw HostFake::TaskBlocked {};
+    };
+    HostFake::OnDrain = [task] {
+      HostFake::OnDrain = nullptr;
+      HostFake::RunTask(task, kBudget);
+    };
+  }
+  TEST_ASSERT_TRUE(bodyReturned);
+  TEST_ASSERT_TRUE(HostFake::Transmissions.empty());
+  HostFake::Reset();
+}
+
+TEST_CASE("RFTransmitter reports a channel that can't be enabled again, and recovers", "[device_control][rf]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+  TEST_ASSERT_TRUE(tx.ok());
+
+  // The first frame times out, and the channel doesn't come back after aborting it
+  HostFake::FailRmtWait   = true;
+  HostFake::FailRmtEnable = true;
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 40, 60'000));
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+  TEST_ASSERT_FALSE(tx.ok());
+  TEST_ASSERT_EQUAL(1, HostFake::Transmissions.size());
+  TEST_ASSERT_TRUE(HostFake::TaskDelays > 0);
+
+  HostFake::FailRmtWait   = false;
+  HostFake::FailRmtEnable = false;
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 40, 300));
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+  TEST_ASSERT_TRUE(tx.ok());
+  TEST_ASSERT_TRUE(HostFake::Transmissions.size() > 1);
 }

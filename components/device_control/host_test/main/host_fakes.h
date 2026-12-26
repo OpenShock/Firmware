@@ -14,6 +14,7 @@
 // task, a zero-timeout poll by 1 ms), and every RMT frame advances it by RmtFrameMs, so
 // task loops replay deterministically.
 #include "estop/EStopConfig.h"
+#include "estop/EStopState.h"
 #include "events/Events.h"
 #include "radio/RFConfig.h"
 
@@ -34,15 +35,25 @@ namespace HostFake {
     std::vector<uint32_t> symbols;  // rmt_symbol_word_t::val of every symbol in the frame
   };
 
-  extern int64_t Now;                       // OpenShock::millis() (esp_timer_get_time() / 1000)
-  extern bool EStopped;                     // EStopManager::IsEStopped()
-  extern int64_t RmtFrameMs;                // Fake clock advance per transmitted frame
-  extern bool FailRmtChannel;               // Make rmt_new_tx_channel fail (RFTransmitter::ok() == false)
-  extern bool FailRmtTransmit;              // Make rmt_transmit fail immediately (nothing is recorded)
-  extern int TaskDelays;                    // vTaskDelay calls since Reset()
+  extern int64_t Now;                                     // OpenShock::millis() (esp_timer_get_time() / 1000)
+  extern bool EStopped;                                   // EStopManager::IsEStopped()
+  extern int64_t RmtFrameMs;                              // Fake clock advance per transmitted frame
+  extern bool FailRmtChannel;                             // Make rmt_new_tx_channel fail (RFTransmitter::ok() == false)
+  extern bool FailRmtTransmit;                            // Make rmt_transmit fail immediately (nothing is recorded)
+  extern bool FailRmtWait;                                // Make rmt_tx_wait_all_done time out
+  extern bool FailRmtEnable;                              // Make rmt_enable fail
+  extern bool FailConfigSave;                             // Make the pin and E-Stop config setters fail, leaving the value as it was
+  extern bool FailEventPost;                              // Make esp_event_post fail (after its timeout), as with a full event queue
+  extern int GpioLevel;                                   // gpio_get_level() of any pin
+  extern std::vector<OpenShock::EStopState> EStopEvents;  // Payloads of the posted OPENSHOCK_EVENT_ESTOP_STATE_CHANGED
+  extern std::vector<gpio_num_t> InputPins;               // Pins gpio_config() set up and gpio_reset_pin() didn't release
+  extern int TaskDelays;                                  // vTaskDelay calls since Reset()
   extern std::vector<Transmission> Transmissions;
-  extern std::function<void()> OnIdle;      // Called on every empty queue receive inside RunTask()
-  extern std::function<void()> OnTransmit;  // Called after every recorded RMT frame
+  extern std::function<void()> OnIdle;                    // Called on every empty queue receive inside RunTask()
+  extern std::function<void()> OnTransmit;                // Called after every recorded RMT frame
+  extern std::function<void()> OnDelay;                   // Called on every vTaskDelay
+  extern std::function<void()> OnTick;                    // Called on every xTaskDelayUntil, once the clock has moved
+  extern std::function<void()> OnDrain;                   // Called on every queue receive outside RunTask()
   extern OpenShock::Config::RFConfig RfConfig;
   extern OpenShock::Config::EStopConfig EStopCfg;
   extern esp_event_handler_t EStopHandler;  // Handler registered for OPENSHOCK_EVENT_ESTOP_STATE_CHANGED
@@ -57,6 +68,12 @@ namespace HostFake {
   /// @brief Newest task whose name starts with namePrefix and has not been stopped, or nullptr.
   TaskHandle_t FindTask(const char* namePrefix);
   bool TaskStopped(TaskHandle_t task);
+
+  /// @brief Calls the handlers registered for `base`, as the event loop does.
+  void Dispatch(esp_event_base_t base, int32_t id, void* data);
+
+  /// @brief Runs the pending one-shot esp_timer, if any. Returns whether there was one.
+  bool FireTimer();
 
   /// @brief Runs the task body until it returns (true) or would block (false). idleBudget bounds how many empty queue receives it may make.
   bool RunTask(TaskHandle_t task, int idleBudget);

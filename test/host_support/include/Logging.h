@@ -25,8 +25,9 @@
 #define OPENSHOCK_LOG_LEVEL_DEBUG   (4)
 #define OPENSHOCK_LOG_LEVEL_VERBOSE (5)
 
-// Same shape as the firmware's openshock_log_printf (no format attribute), never called.
-inline void openshock_host_log_discard(const char*, const char*, ...)
+// Never called. The format attribute matches the firmware's openshock_log_printf, so a mismatched argument is
+// diagnosed here too.
+__attribute__((format(printf, 2, 3))) inline void openshock_host_log_discard(const char*, const char*, ...)
 {
 }
 

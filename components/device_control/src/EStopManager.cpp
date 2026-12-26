@@ -5,15 +5,18 @@
 const char* const TAG = "EStopManager";
 
 #include "Chipset.h"
+#include "CommandHandler.h"
 #include "estop/EStopConfig.h"
 #include "estop/EStopStateMachine.h"
 #include "events/Events.h"
 #include "Logging.h"
+#include "PinOwnership.h"  // Private, next to this file
 #include "SimpleMutex.h"
 #include "Temporal.h"
 #include "util/ManagedTask.h"
 
 #include <driver/gpio.h>
+#include <esp_timer.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
 #include <freertos/timers.h>
@@ -23,6 +26,7 @@ const char* const TAG = "EStopManager";
 
 using namespace OpenShock;
 
+// Lock order: PinOwnership::g_mutex before s_estopMutex
 static OpenShock::SimpleMutex s_estopMutex = {};
 // Guarded via Mutex
 static ManagedTask s_estopTask(TAG, "EStop task");
@@ -40,35 +44,48 @@ static std::atomic<bool> s_externallyTriggered = false;
 
 static bool s_estopInitialized = false;
 
-static void estopmgr_publishState(EStopState state, EStopState& lastState, TickType_t timeout = pdMS_TO_TICKS(750))
+// The state listeners were last told about. Outlives the task, so a post that failed is made up for by whoever runs next.
+// Written by the manager task, or under s_estopMutex while no task runs.
+static std::atomic<EStopState> s_publishedState = EStopState::Idle;
+static esp_timer_handle_t s_publishRetryTimer   = nullptr;  // Created under the mutex on first use, then never changed
+static constexpr uint64_t kPublishRetryUs       = 50'000;
+
+// Publishes `state` unless listeners already know it. Never waits: the caller samples the E-Stop, and a full event queue
+// must not keep it from seeing the next press. Returns false if it has to be tried again.
+static bool estopmgr_publishState(EStopState state)
 {
-  if (state == lastState) {
-    return;  // No state change -> no event
+  static std::atomic<bool> failing = false;
+
+  if (state == s_publishedState.load()) {
+    return true;  // No state change -> no event
   }
 
   // Post the current state as the event payload
-  esp_err_t err = esp_event_post(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_ESTOP_STATE_CHANGED, &state, sizeof(state), timeout);
-
-  if (err == ESP_OK) {
-    lastState = state;
-  } else {
-    OS_LOGE(TAG, "Failed to publish EStop event: %s", esp_err_to_name(err));
+  esp_err_t err = esp_event_post(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_ESTOP_STATE_CHANGED, &state, sizeof(state), 0);
+  if (err != ESP_OK) {
+    if (!failing.exchange(true)) {  // Once per run of failures: this is retried every few milliseconds
+      OS_LOGE(TAG, "Failed to publish EStop event, retrying: %s", esp_err_to_name(err));
+    }
+    return false;
   }
+
+  failing.store(false);
+  s_publishedState.store(state);
+  return true;
 }
 
 static void estopmgr_latchWithoutTask();
+static void estopmgr_publishWithoutTask();
 
 // Samples the estop at a fixed rate and updates internal state + events
 static void estopmgr_managerTask(gpio_num_t estopPin)
 {
   EStopStateMachine machine;
-  EStopState lastPublishedState = EStopState::Idle;
 
   // Carry over an E-Stop latched while no task was running (software trigger); it must be cleared with the button.
   int64_t latchedAt = s_estopActivatedAt.load(std::memory_order_relaxed);
   if (latchedAt != 0) {
     machine.Trigger(latchedAt);
-    lastPublishedState = EStopState::Active;  // Already published when it was latched
   }
 
   // On the task watchdog for as long as it samples: a wedged sampler means the kill switch silently stops working.
@@ -81,7 +98,11 @@ static void estopmgr_managerTask(gpio_num_t estopPin)
     watchdog.feed();
     // Fixed rate: the debounce and hold timings (EStopStateMachine) assume samples this far apart, whatever the loop
     // body costs
-    xTaskDelayUntil(&lastWake, pdMS_TO_TICKS(CONFIG_OPENSHOCK_ESTOP_POLL_INTERVAL_MS));
+    if (xTaskDelayUntil(&lastWake, pdMS_TO_TICKS(CONFIG_OPENSHOCK_ESTOP_POLL_INTERVAL_MS)) == pdFALSE) {
+      // Overran the interval. Restart the schedule from here: catching up would take the missed samples back to back,
+      // and the debounce would see a few microseconds as its whole 65 ms.
+      lastWake = xTaskGetTickCount();
+    }
 
     // Get current time
     int64_t now = OpenShock::millis();
@@ -103,25 +124,24 @@ static void estopmgr_managerTask(gpio_num_t estopPin)
       s_externallyTriggered.store(false);
     }
 
-    estopmgr_publishState(machine.state(), lastPublishedState);
+    estopmgr_publishState(machine.state());  // If it fails, the next tick tries again with the state of then
   }
 
   // An active E-Stop survives the stop: s_estopActivatedAt stays set, and the next task takes it over (or, with no
   // task, it stays latched until reboot). Clearing it here would release it without the hold-to-clear.
-  if (machine.activatedAt() != 0) {
-    return;
-  }
-
-  estopmgr_publishState(EStopState::Idle, lastPublishedState);
+  // estopmgr_taskStop() publishes what is left.
 }
 
-// Validates and configures `pin` as an EStop input. Does not touch s_estopPin
+// Configures `pin`, saved or already checked by SetEStopPin, as an EStop input. Does not touch s_estopPin
 // or any other pin; caller owns the s_estopPin assignment and old-pin release.
 static bool estopmgr_configurePin(gpio_num_t pin)
 {
-  if (!OpenShock::IsValidInputPin(pin)) {
+  if (!OpenShock::IsValidSavedInputPin(pin)) {
     OS_LOGE(TAG, "Invalid EStop pin: %hhi", static_cast<int8_t>(pin));
     return false;
+  }
+  if (!OpenShock::HasInternalPullUp(pin)) {
+    OS_LOGW(TAG, "EStop pin %hhi has no internal pull-up, the EStop is unreliable without an external one", static_cast<int8_t>(pin));
   }
 
   // Configure the new pin
@@ -185,11 +205,10 @@ static bool estopmgr_taskStart()
   return true;
 }
 
-static bool estopmgr_taskStop()
+static void estopmgr_taskStop()
 {
   if (!s_estopTask.running()) {
-    OS_LOGW(TAG, "Tried to kill EStop manager, but was not running");
-    return true;
+    return;
   }
 
   s_estopTask.stop();
@@ -199,8 +218,7 @@ static bool estopmgr_taskStop()
   if (s_externallyTriggered.load()) {
     estopmgr_latchWithoutTask();
   }
-
-  return true;
+  estopmgr_publishWithoutTask();
 }
 
 bool EStopManager::Init()
@@ -215,7 +233,13 @@ bool EStopManager::Init()
     return true;
   }
 
+  OpenShock::ScopedLock pinLock(&PinOwnership::g_mutex);
   OpenShock::ScopedLock lock__(&s_estopMutex);
+
+  // The E-Stop wins any conflict: CommandHandler::Init keeps RF off its pin, an LED there goes dark
+  if (PinOwnership::IsLedPin(cfg.gpioPin)) {
+    OS_LOGE(TAG, "EStop pin %hhi is also a status LED pin. Set another EStop pin", static_cast<int8_t>(cfg.gpioPin));
+  }
 
   if (!estopmgr_configurePin(cfg.gpioPin)) {
     return false;
@@ -226,84 +250,168 @@ bool EStopManager::Init()
   return estopmgr_taskStart();
 }
 
-bool EStopManager::SetEStopEnabled(bool enabled)
+// Requires both locks. Whether RF or a status LED has this pin.
+static bool estopmgr_pinInUse(gpio_num_t pin)
 {
-  OpenShock::ScopedLock lock__(&s_estopMutex);
+  if (PinOwnership::IsRfPin(pin)) {
+    OS_LOGE(TAG, "Pin %hhi is the RF TX pin, refusing to use it for the EStop", static_cast<int8_t>(pin));
+    return true;
+  }
+  if (PinOwnership::IsLedPin(pin)) {
+    OS_LOGE(TAG, "Pin %hhi is a status LED pin, refusing to use it for the EStop", static_cast<int8_t>(pin));
+    return true;
+  }
+  return false;
+}
 
-  if (enabled) {
-    if (!estopmgr_taskStart()) {
+// Requires s_estopMutex. Starts the task again after a change was called off, on the pin in s_estopPin.
+static void estopmgr_taskRestore()
+{
+  if (!estopmgr_taskStart()) {
+    // Task is gone and we can't bring it back, so no pin is sampled. Fail safe: latch until reboot, which restarts
+    // the task on the pin in config.
+    OS_LOGE(TAG, "Failed to restart EStop task, latching EStop until reboot");
+    estopmgr_latchWithoutTask();
+  }
+}
+
+static bool estopmgr_enable()
+{
+  if (!s_estopTask.running()) {
+    const gpio_num_t pin = s_estopPin != GPIO_NUM_NC ? s_estopPin : Config::GetEStopGpioPin();
+    if (pin == GPIO_NUM_NC) {
+      OS_LOGW(TAG, "No valid pin is defined, refusing to enable EStop");
       return false;
     }
-  } else {
-    // Stopping the task resets the activation, which would release an active EStop without the hold-to-clear.
-    if (EStopManager::IsEStopped()) {
-      OS_LOGW(TAG, "Refusing to disable EStop while it is active");
-      return false;
-    }
-
-    if (!estopmgr_taskStop()) {
+    if (estopmgr_pinInUse(pin)) {
       return false;
     }
   }
 
-  if (!Config::SetEStopEnabled(enabled)) {
+  if (!Config::SetEStopEnabled(true)) {
     OS_LOGE(TAG, "Failed to save EStop enabled state to config");
+    return false;
+  }
+
+  if (!s_estopTask.running() && !estopmgr_taskStart()) {
+    if (!Config::SetEStopEnabled(false)) {
+      OS_LOGE(TAG, "Failed to restore EStop enabled state in config, it will be enabled after a reboot");
+    }
     return false;
   }
 
   return true;
 }
 
-bool EStopManager::SetEStopPin(gpio_num_t pin)
+static bool estopmgr_disable()
 {
-  OpenShock::ScopedLock lock__(&s_estopMutex);
-
-  if (s_estopPin == pin) {
-    return true;
+  // Without its task an active EStop can't be cleared with the button any more.
+  if (EStopManager::IsEStopped()) {
+    OS_LOGW(TAG, "Refusing to disable EStop while it is active");
+    return false;
   }
 
-  // Restarting the task resets the activation, which would release an active EStop without the hold-to-clear.
+  // Saved first: as long as that fails, the kill switch has to keep working
+  if (!Config::SetEStopEnabled(false)) {
+    OS_LOGE(TAG, "Failed to save EStop enabled state to config");
+    return false;
+  }
+
+  if (!s_estopTask.running()) {
+    return true;
+  }
+  estopmgr_taskStop();
+
+  // Pressed or triggered while the task stopped: keep it, so it can be cleared
+  if (EStopManager::IsEStopped()) {
+    OS_LOGW(TAG, "EStop activated while disabling it, keeping it enabled");
+    if (!Config::SetEStopEnabled(true)) {
+      OS_LOGE(TAG, "Failed to restore EStop enabled state in config, it will be disabled after a reboot");
+    }
+    estopmgr_taskRestore();
+    return false;
+  }
+
+  return true;
+}
+
+bool EStopManager::SetEStopEnabled(bool enabled)
+{
+  OpenShock::ScopedLock pinLock(&PinOwnership::g_mutex);
+  OpenShock::ScopedLock lock__(&s_estopMutex);
+
+  return enabled ? estopmgr_enable() : estopmgr_disable();
+}
+
+bool EStopManager::SetEStopPin(gpio_num_t pin)
+{
+  OpenShock::ScopedLock pinLock(&PinOwnership::g_mutex);
+  OpenShock::ScopedLock lock__(&s_estopMutex);
+
+  // Saved even though nothing changes, in case config disagrees with the live pin
+  if (pin != GPIO_NUM_NC && pin == s_estopPin) {
+    return Config::SetEStopGpioPin(pin);
+  }
+
+  if (!OpenShock::IsValidInputPin(pin)) {
+    OS_LOGE(TAG, "Invalid EStop pin: %hhi", static_cast<int8_t>(pin));
+    return false;
+  }
+  if (!OpenShock::HasInternalPullUp(pin)) {
+    OS_LOGE(TAG, "Pin %hhi has no internal pull-up, refusing to use it for the EStop: a floating input can miss a press", static_cast<int8_t>(pin));
+    return false;
+  }
+  if (estopmgr_pinInUse(pin)) {
+    return false;
+  }
+
+  // An active EStop has to be cleared with the button it was raised with.
   if (EStopManager::IsEStopped()) {
     OS_LOGW(TAG, "Refusing to change EStop pin while EStop is active");
     return false;
   }
 
-  // Configure the new pin before touching anything else. If this fails the
+  // Configure and save the new pin before touching anything else. If either fails the
   // running task keeps sampling the old pin and the manager stays healthy.
   if (!estopmgr_configurePin(pin)) {
     return false;
   }
-
-  gpio_num_t oldPin = s_estopPin;
-  bool wasRunning   = s_estopTask.running();
-
-  // Stop the task before swapping s_estopPin so the global can't disagree
-  // with what the task is actually reading.
-  if (wasRunning && !estopmgr_taskStop()) {
-    // Roll back the configuration we just did; old pin and task are untouched.
+  if (!Config::SetEStopGpioPin(pin)) {
+    OS_LOGE(TAG, "Failed to save EStop pin to config");
     estopmgr_releasePin(pin);
     return false;
   }
 
-  s_estopPin = pin;
+  const gpio_num_t oldPin = s_estopPin;
 
-  if (wasRunning && !estopmgr_taskStart()) {
-    // Task is gone and we can't bring it back, so no pin is sampled. Fail safe: latch until reboot, which restarts
-    // the task on the pin still in config.
-    OS_LOGE(TAG, "Failed to restart EStop task, latching EStop until reboot");
-    estopmgr_latchWithoutTask();
+  if (!s_estopTask.running()) {
+    s_estopPin = pin;
     estopmgr_releasePin(oldPin);
-    return false;
+    return true;
   }
 
-  estopmgr_releasePin(oldPin);
+  // Stop the task before swapping s_estopPin so the global can't disagree
+  // with what the task is actually reading.
+  estopmgr_taskStop();
 
-  if (!Config::SetEStopGpioPin(pin)) {
-    OS_LOGE(TAG, "Failed to save EStop pin to config");
-    return false;
+  if (EStopManager::IsEStopped()) {
+    OS_LOGW(TAG, "EStop activated while changing its pin, keeping the old one");
+  } else {
+    s_estopPin = pin;
+    if (estopmgr_taskStart()) {
+      estopmgr_releasePin(oldPin);
+      return true;
+    }
+    s_estopPin = oldPin;
   }
 
-  return true;
+  // Back to the old pin, which is still configured as an input
+  if (!Config::SetEStopGpioPin(oldPin)) {
+    OS_LOGE(TAG, "Failed to restore EStop pin in config, pin %hhi will be used after a reboot", static_cast<int8_t>(pin));
+  }
+  estopmgr_releasePin(pin);
+  estopmgr_taskRestore();
+  return false;
 }
 
 bool EStopManager::IsEStopped()
@@ -321,17 +429,52 @@ int64_t EStopManager::LastEStopped()
 // takes it over and the button is held to clear it.
 static void estopmgr_latchWithoutTask()
 {
+  // Keeps the original activation time if it is already active
   int64_t expected = 0;
-  bool latched     = s_estopActivatedAt.compare_exchange_strong(expected, OpenShock::millis());
-  s_estopActive.store(true);           // Active either way: just latched, or already was
+  s_estopActivatedAt.compare_exchange_strong(expected, OpenShock::millis());
+  s_estopActive.store(true);
   s_externallyTriggered.store(false);  // Taken over by the latch
-  if (!latched) {
-    return;                            // Already active
+
+  estopmgr_publishWithoutTask();
+}
+
+static void estopmgr_publishRetry(void*);
+
+// Requires s_estopMutex and no running task. Publishes the state the E-Stop is left in, from a timer if the event queue
+// is full: with no task there is nothing else to try again, and the LED would never show that RF is blocked.
+static void estopmgr_publishWithoutTask()
+{
+  if (estopmgr_publishState(s_estopActive.load() ? EStopState::Active : EStopState::Idle)) {
+    return;
   }
 
-  // Bounded: the latch itself is already in effect, the event only informs listeners
-  EStopState lastState = EStopState::Idle;
-  estopmgr_publishState(EStopState::Active, lastState);
+  if (s_publishRetryTimer == nullptr) {
+    esp_timer_create_args_t args = {};
+    args.callback                = estopmgr_publishRetry;
+    args.name                    = "estop_publish";
+
+    esp_err_t err = esp_timer_create(&args, &s_publishRetryTimer);
+    if (err != ESP_OK) {
+      OS_LOGE(TAG, "Failed to create EStop publish timer: %s", esp_err_to_name(err));
+      s_publishRetryTimer = nullptr;
+      return;
+    }
+  }
+  esp_timer_start_once(s_publishRetryTimer, kPublishRetryUs);  // ESP_ERR_INVALID_STATE if already pending: fine
+}
+
+static void estopmgr_publishRetry(void*)
+{
+  // Runs on the esp_timer task, which must not wait for a pin change to finish
+  OpenShock::ScopedTryLock lock__(&s_estopMutex, 0);
+  if (!lock__.isLocked()) {
+    esp_timer_start_once(s_publishRetryTimer, kPublishRetryUs);
+    return;
+  }
+
+  if (!s_estopTask.running()) {  // A running task publishes by itself
+    estopmgr_publishWithoutTask();
+  }
 }
 
 void EStopManager::SoftwareTrigger()

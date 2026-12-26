@@ -1,19 +1,26 @@
-# Compile device_control's CommandHandler + RFTransmitter (and what they use from
+# Compile device_control's CommandHandler, RFTransmitter and VisualStateManager (and what they use from
 # protocols, common and events) directly, against the real OpenShock and ESP-IDF
 # headers. The IDF APIs are CMock mocks whose callbacks (host_fakes.cpp) step a fake
 # clock; the rf and estop config sections (stubs/radio/RFConfig.h, stubs/estop/EStopConfig.h),
 # TaskUtils and EStopManager are faked in
 # host_fakes.cpp too, so a test can run the transmit/keep-alive task loops
 # deterministically. EStopManager's debounce/hold-to-clear logic is tested through
-# the pure EStopStateMachine.h.
+# the pure EStopStateMachine.h, and the rest of the real EStopManager through
+# real_estop_manager.cpp, next to the fake one the other tests control.
 idf_component_register(
   SRCS         "test_main.cpp"
                "host_fakes.cpp"
                "test_estop_state_machine.cpp"
                "test_rf_transmitter.cpp"
                "test_command_handler.cpp"
+               "real_estop_manager.cpp"     # ../../src/EStopManager.cpp under another name, next to the fake one
+               "test_estop_manager.cpp"
+               "init_rf_on_estop_pin.cpp"   # ../../src/CommandHandler.cpp again, to test its one-shot Init()
+               "init_rf_on_led_pin.cpp"
+               "test_visual_state.cpp"
                "../../src/CommandHandler.cpp"
                "../../src/radio/RFTransmitter.cpp"
+               "../../src/visual/VisualStateManager.cpp"
                "../../../common/src/SimpleMutex.cpp"
                "../../../events/src/Events.cpp"
                "../../../protocols/src/Sequence.cpp"
@@ -23,7 +30,7 @@ idf_component_register(
                "../../../protocols/src/PetrainerEncoder.cpp"
                "../../../protocols/src/T330Encoder.cpp"
   INCLUDE_DIRS "."
-               "stubs"                      # radio/RFConfig.h, estop/EStopConfig.h (fake settings; shadow the real ones)
+               "stubs"                      # fake settings, LED drivers and WiFi/IP events; shadow the real ones
                "../../src"                  # estop/EStopStateMachine.h
                "../../include"              # CommandHandler.h, estop/*, radio/RFTransmitter.h
                "../../../chipset/include"   # Chipset.h

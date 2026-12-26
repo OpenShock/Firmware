@@ -37,7 +37,7 @@ EStopConfig::EStopConfig(bool enabled, gpio_num_t gpioPin)
 void EStopConfig::Normalize()
 {
   // An E-Stop on a pin that can't be read as an input would never trigger; store it as disabled on every path.
-  if (enabled && !OpenShock::IsValidInputPin(gpioPin)) {
+  if (enabled && !OpenShock::IsValidSavedInputPin(gpioPin)) {
     OS_LOGW(TAG, "E-Stop pin %d is not a valid input pin, disabling E-Stop", gpioPin);
     enabled = false;
   }
@@ -63,7 +63,7 @@ bool EStopConfig::LoadNvs(const char* partition)
     return true;
   }
   gpioPin = *pin;
-  return Nvs::Load(*handle, kKeyEnabled, enabled, OpenShock::IsValidInputPin(gpioPin));
+  return Nvs::Load(*handle, kKeyEnabled, enabled, OpenShock::IsValidSavedInputPin(gpioPin));
 }
 
 bool EStopConfig::SaveNvs(const char* partition, const EStopConfig* previous) const
@@ -85,7 +85,7 @@ bool EStopConfig::FromJSON(JSON::JsonView json)
 
   gpioPin = Parse::JsonGpioNum(json, "gpioPin").value_or(static_cast<gpio_num_t>(Board::Get().estopGpio));
 
-  if (!Parse::JsonBool(enabled, json, "enabled", OpenShock::IsValidInputPin(gpioPin), TAG)) {
+  if (!Parse::JsonBool(enabled, json, "enabled", OpenShock::IsValidSavedInputPin(gpioPin), TAG)) {
     return false;
   }
 
@@ -137,7 +137,8 @@ gpio_num_t OpenShock::Config::GetEStopGpioPin()
 
 bool OpenShock::Config::SetEStopGpioPin(gpio_num_t gpioPin)
 {
-  if (!OpenShock::IsValidInputPin(gpioPin)) {
+  // The saved pin may be written again (EStopManager::SetEStopPin rolling back); that one checks a new pin more strictly
+  if (!OpenShock::IsValidSavedInputPin(gpioPin)) {
     OS_LOGE(TAG, "Invalid EStop GPIO Pin: %d", gpioPin);
     return false;
   }
