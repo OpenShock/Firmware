@@ -28,11 +28,23 @@ fork and local builds don't have it, so they can't upload. `diagnostics-compile.
   never produces the next one. The ring lives in `__NOINIT_ATTR` memory, which a software reset leaves alone, so the
   lines that led up to a panic or watchdog reset are still there on the next boot. A power cycle clears it. An
   abnormal reset adds a `[C][boot] previous boot ended by ...` line. At info level or below, a busy hub fills the
-  ring well within the minute between uploads; the upload then starts with a `[... N bytes lost ...]` line.
+  ring well within the minute between uploads; the upload then starts with a `[... N bytes lost ...]` line. Backend
+  responses are never logged as text, only what is wrong with them by field, type and length: they carry the hub token.
 
-A dump is erased from flash only once every sink that should have it does: the SD card when it is compiled in and
+A dump whose checksum or size is wrong is erased at boot. One that merely can't be read is kept and looked at again at the
+next boot. An intact dump is erased from flash only once every sink that should have it does: the SD card when it is compiled in and
 configured, and the backend when coredump upload is on. With neither, it stays for `idf.py coredump-info` or
 `diag erase`.
+
+**Lowering the log upload level**, `none` included, destroys the lines kept so far, so they can't be uploaded under a
+later, different consent. The ring records the level it was filled at, so this holds across a restart too. Raising the
+level keeps the errors that were already there.
+
+**A factory reset** hands the hub to a new owner. With uploading compiled in, the first boot after it clears the ring,
+erases the crash dump and forgets which dump was uploaded, before anything can be sent. It knows by a marker (`claimed` in
+the `diagnostics` config namespace) that the reset erases along with the settings, so an interrupted clean-up is redone at
+the next boot; until it succeeds, or while the config can't be read, nothing is uploaded. The first boot of firmware with
+uploading compiled in does the same. An SD card is not touched: take it out or format it before giving a hub away.
 
 ## Uploads (opt-in)
 
@@ -48,10 +60,18 @@ pending at the next chance, skipping a retry wait) and `diag erase` (erase the s
 compiled in only `status` and `erase` exist.
 
 Uploads run on a short-lived task, only while the gateway connection is up. Logs go at most once a minute.
-After a failure the retry wait doubles from 1 minute up to 1 hour. A changed setting takes effect within a second.
+After a failure, which includes not having the memory to start the task, the retry wait doubles from 1 minute up to 1
+hour. A changed setting takes effect within a second. Turning an upload off or lowering the log level, or erasing the crash
+dump, also cancels an upload in progress at its next chunk.
+
+**Crash dumps can contain secrets.** A dump is a copy of the stacks of every task. If a task had a WiFi password or the hub
+token on its stack when the hub crashed, it is in the dump, and the dump is sent as it is, also to an upload domain that is
+not the linked backend. The serial console says so when the upload is turned on. Any other way of offering the opt-in must
+say it too.
 
 Endpoints, on `CONFIG_OPENSHOCK_DIAG_UPLOAD_DOMAIN`. The hub's `DeviceToken` goes with them only when that domain is
-the backend the hub is linked to; otherwise the uploads are identified only by the headers below.
+the backend the hub is linked to. Elsewhere they are sent without it, identified by the headers below; that keeps the token
+out of the request headers, not out of a crash dump that happens to contain it.
 
 | | |
 | --- | --- |
@@ -99,7 +119,8 @@ Console: `sd status`, `sd format --confirm`, `sd eject`.
 
 ## Tests
 
-`components/diagnostics/host_test` covers the retained log ring and the whole SD layout (format, classification, head
+`components/diagnostics/host_test` covers capture, consent, factory reset, retry waits and cancelling uploads (with the
+HTTP client and the coredump partition faked, and the real config store), the retained log ring, and the whole SD layout (format, classification, head
 recovery, record packing, dump slots) against an in-memory card. Its "Golden card image" case writes
 `tools/sdlog/testdata/golden` when `OPENSHOCK_SDLOG_GOLDEN_DIR` is set; `scripts/tests/test_sdlog.py` checks the
 reader against that image.

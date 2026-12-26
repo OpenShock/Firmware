@@ -7,6 +7,7 @@
 
 namespace OpenShock::Config {
   static constexpr const char* kNamespaces[] = {"diagnostics"};
+  static constexpr const char* kKeyClaimed   = "claimed";  // u8: see DiagnosticsCaptureOwner. Not part of the section.
   static Section<DiagnosticsConfig> s_section({.name = "diagnostics", .order = 9, .namespaces = kNamespaces});
   bool DiagnosticsConfig::FromJSON(JSON::JsonView json)
   {
@@ -56,5 +57,21 @@ namespace OpenShock::Config {
       cfg.logUploadLevel = level;
       return true;
     });
+  }
+  DiagnosticsCaptureOwner GetDiagnosticsCaptureOwner()
+  {
+    const char* partition = StorageLabel();
+    if (partition == nullptr) return DiagnosticsCaptureOwner::Unknown;
+    auto h        = Nvs::Handle::OpenForLoad(partition, kNamespaces[0]);
+    uint8_t value = 0;
+    if (!h || !Nvs::Load(*h, kKeyClaimed, value, 0)) return DiagnosticsCaptureOwner::Unknown;
+    return value != 0 ? DiagnosticsCaptureOwner::Current : DiagnosticsCaptureOwner::Previous;
+  }
+  bool ClaimDiagnosticsCapture()
+  {
+    const char* partition = StorageLabel();
+    if (partition == nullptr) return false;
+    auto h = Nvs::Handle::OpenForWrite(partition, kNamespaces[0]);
+    return h && h->SetU8(kKeyClaimed, 1) && h->Commit();
   }
 }  // namespace OpenShock::Config

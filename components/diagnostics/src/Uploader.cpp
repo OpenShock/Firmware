@@ -25,6 +25,7 @@ const char* const TAG = "DiagUpload";
 #include <new>
 #include <optional>
 #include <string>
+#include <utility>
 
 using namespace OpenShock;
 using namespace OpenShock::Diagnostics;
@@ -48,8 +49,6 @@ struct Target {
   std::map<std::string, std::string> headers;
 };
 
-// Where an upload goes, with the headers every upload carries: who is sending, and what it runs. The linked backend, or
-// the override domain; the hub token only goes to the linked backend.
 // Where an upload goes, with the headers every upload carries: who is sending, and what it runs. The hub token goes
 // along only when the upload domain is the backend the hub is linked to.
 static std::optional<Target> uploadTarget(std::string_view path, const char* contentType, const char*& result)
@@ -75,21 +74,24 @@ static std::optional<Target> uploadTarget(std::string_view path, const char* con
 
 static bool uploadCoredump(const char*& result)
 {
-  Detail::LockCoredump();
-
-  auto image = Coredump::Find();
-  if (!image) {
-    Detail::UnlockCoredump();
-    return true;  // Erased meanwhile
-  }
-
   auto target = uploadTarget(kCoredumpPath, "application/octet-stream", result);
   if (!target) {
-    Detail::UnlockCoredump();
     return false;
   }
   auto& headers = target->headers;
 
+  Detail::LockCoredump();
+  auto image = Coredump::Find();
+  if (!image) {
+    bool gone = image.error() == Coredump::FindError::NotStored;
+    if (gone) {
+      Detail::ForgetCoredump();  // Or it would stay due, and every attempt "succeed"
+    } else {
+      result = "crash dump unreadable";
+    }
+    Detail::UnlockCoredump();
+    return gone;
+  }
   // The dump names the build that crashed (its ELF SHA-256), which after an OTA update is not the running one.
   if (auto summary = Coredump::GetSummary()) {
     headers["X-OpenShock-Crash-Elf-Sha256"] = summary->elfSha256;
@@ -98,14 +100,28 @@ static bool uploadCoredump(const char*& result)
   if (std::string reason = Coredump::PanicReason(); !reason.empty()) {
     headers["X-OpenShock-Panic-Reason"] = std::move(reason);
   }
-
-  HTTP::Client client;
-  auto response = client.Upload(target->uri, headers, image->size, [&image](std::size_t offset, uint8_t* buffer, std::size_t capacity) -> int {
-    if (!Config::GetDiagnosticsConfig().coredumpUpload) return -1;
-    return Coredump::Read(*image, static_cast<uint32_t>(offset), buffer, capacity) ? static_cast<int>(capacity) : -1;
-  }, kAcceptedCodes, kCoredumpTimeoutMs);
   Detail::UnlockCoredump();
 
+  // Locked per chunk, not for the request, which can take a minute: `diag erase` waits for the lock on the task that also
+  // handles the console's stop commands. It goes ahead between two chunks, and the next one cancels the upload.
+  bool cancelled = false;
+  HTTP::Client client;
+  auto response = client.Upload(target->uri, headers, image->size, [&image, &cancelled](std::size_t offset, uint8_t* buffer, std::size_t capacity) -> int {
+    if (!Config::GetDiagnosticsConfig().coredumpUpload) {
+      cancelled = true;
+      return -1;
+    }
+    Detail::LockCoredump();
+    cancelled = !Detail::CoredumpStored();
+    bool ok   = !cancelled && Coredump::Read(*image, static_cast<uint32_t>(offset), buffer, capacity);
+    Detail::UnlockCoredump();
+    return ok ? static_cast<int>(capacity) : -1;
+  }, kAcceptedCodes, kCoredumpTimeoutMs);
+
+  if (cancelled) {
+    result = "crash dump upload cancelled";
+    return true;  // Erased, or no longer opted in: nothing left to retry
+  }
   if (response.result != HTTP::RequestResult::Success) {
     OS_LOGW(TAG, "Crash dump upload failed: %s (%d)", response.ResultToString(), response.code);
     result = "crash dump upload failed";
@@ -126,18 +142,18 @@ static bool uploadLogs(const char*& result)
     return false;
   }
 
-  // Lines lost to the ring overflowing are owned up to at the top of the upload.
-  uint64_t consumed = Detail::LogConsumed();
-  uint64_t from     = 0;
-  std::size_t len   = Detail::PeekLog(consumed, buffer.get() + 64, capacity, from);
-  if (len == 0) {
+  // The opt-in may have changed since the last Update(): what a lowered level no longer covers goes first.
+  Detail::RefreshUploadSettings();
+  Detail::LogSnapshot log = Detail::PeekLog(buffer.get() + 64, capacity);
+  if (log.len == 0) {
     return true;
   }
 
+  // Lines lost to the ring overflowing are owned up to at the top of the upload.
   char* body       = buffer.get() + 64;
-  std::size_t size = len;
-  if (from > consumed) {
-    int n = snprintf(buffer.get(), 64, "[... %llu bytes lost ...]\r\n", static_cast<unsigned long long>(from - consumed));
+  std::size_t size = log.len;
+  if (log.from > log.consumed) {
+    int n = snprintf(buffer.get(), 64, "[... %llu bytes lost ...]\r\n", static_cast<unsigned long long>(log.from - log.consumed));
     n     = std::clamp(n, 0, 63);
     body -= n;
     std::memmove(body, buffer.get(), static_cast<std::size_t>(n));
@@ -149,21 +165,30 @@ static bool uploadLogs(const char*& result)
     return false;
   }
 
+  bool cancelled = false;
   HTTP::Client client;
-  auto response = client.Upload(target->uri, target->headers, size, [body, size](std::size_t offset, uint8_t* out, std::size_t outCapacity) -> int {
-    if (Config::GetDiagnosticsConfig().logUploadLevel == DiagnosticsLogLevel::None) return -1;
+  auto response = client.Upload(target->uri, target->headers, size, [body, size, &log, &cancelled](std::size_t offset, uint8_t* out, std::size_t outCapacity) -> int {
+    auto level = Config::GetDiagnosticsConfig().logUploadLevel;
+    if (level == DiagnosticsLogLevel::None || std::to_underlying(level) < log.level) {
+      cancelled = true;
+      return -1;
+    }
     std::size_t n = std::min(outCapacity, size - offset);
     std::memcpy(out, body + offset, n);
     return static_cast<int>(n);
   }, kAcceptedCodes, kLogsTimeoutMs);
 
+  if (cancelled) {
+    result = "log upload cancelled";
+    return true;  // The level was lowered below what these lines were captured at; they are purged from the ring too
+  }
   if (response.result != HTTP::RequestResult::Success) {
     OS_LOGW(TAG, "Log upload failed: %s (%d)", response.ResultToString(), response.code);
     result = "log upload failed";
     return false;
   }
 
-  Detail::ConsumeLog(from + len);
+  Detail::ConsumeLog(log.from + log.len);
   return true;
 }
 

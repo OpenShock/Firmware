@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <string>
 
@@ -12,12 +13,21 @@ namespace OpenShock::Diagnostics::Coredump {
     std::size_t size;
   };
 
-  /// @brief The stored dump, if there is one and its checksum is intact. A damaged one is erased.
-  std::optional<Image> Find();
+  enum class FindError : uint8_t {
+    NotStored,   // No dump, or a damaged one, which was erased
+    ReadFailed,  // Flash couldn't be read, so there may be an intact dump: it was left alone, try again later
+  };
+
+  /// @brief The stored dump, if there is one and its checksum is intact. A dump whose checksum or size is wrong is
+  ///        erased; one that merely couldn't be read is not.
+  std::expected<Image, FindError> Find();
 
   bool Read(const Image& image, uint32_t offset, uint8_t* out, std::size_t len);
 
   bool Erase();
+
+  /// @brief Erases whatever the partition holds, intact or not; true also when it holds nothing.
+  bool Clear();
 
   /// @brief The panic reason recorded in the dump, reduced to printable ASCII (empty if none).
   std::string PanicReason();

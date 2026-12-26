@@ -31,6 +31,7 @@ static vprintf_like_t s_idfVprintf = nullptr;
 
 static SimpleMutex s_coredumpMutex;
 static std::atomic<bool> s_coredumpStored {false};
+static std::atomic<bool> s_coredumpUnreadable {false};  // There may be one, but flash couldn't be read at boot
 static std::atomic<uint8_t> s_coredumpDelivered {0};
 static std::size_t s_coredumpSize = 0;
 static uint32_t s_coredumpCrc     = 0;
@@ -122,6 +123,18 @@ void Detail::UnlockCoredump()
   s_coredumpMutex.unlock();
 }
 
+bool Detail::CoredumpStored()
+{
+  return s_coredumpStored.load();
+}
+
+void Detail::ForgetCoredump()
+{
+  s_coredumpStored.store(false);
+  s_coredumpUnreadable.store(false);
+  s_coredumpDelivered.store(0);
+}
+
 static uint8_t requiredSinks()
 {
   uint8_t required = 0;
@@ -149,20 +162,25 @@ static void eraseIfDelivered()
   Detail::LockCoredump();
   if (s_coredumpStored.load() && Coredump::Erase()) {
     OS_LOGI(TAG, "Crash dump delivered, erased it from flash");
-    s_coredumpStored.store(false);
-    s_coredumpDelivered.store(0);
+    Detail::ForgetCoredump();
   }
   Detail::UnlockCoredump();
 }
 
 void Detail::MarkCoredumpDelivered(CoredumpSink sink)
 {
+  LockCoredump();
+  if (!s_coredumpStored.load()) {
+    UnlockCoredump();
+    return;  // Erased since the sink finished reading it
+  }
 #if CONFIG_OPENSHOCK_DIAG_UPLOAD
   if (sink == SinkBackend) {
     RememberCoredumpUploaded(s_coredumpCrc, s_coredumpSize);
   }
 #endif
   s_coredumpDelivered.fetch_or(sink);
+  UnlockCoredump();
   eraseIfDelivered();
 }
 
@@ -174,10 +192,9 @@ bool Detail::CoredumpAwaitingBackend()
 bool Diagnostics::EraseCoredump()
 {
   Detail::LockCoredump();
-  bool ok = !s_coredumpStored.load() || Coredump::Erase();
+  bool ok = (!s_coredumpStored.load() && !s_coredumpUnreadable.load()) || Coredump::Erase();
   if (ok) {
-    s_coredumpStored.store(false);
-    s_coredumpDelivered.store(0);
+    Detail::ForgetCoredump();
   }
   Detail::UnlockCoredump();
   return ok;
@@ -186,7 +203,11 @@ bool Diagnostics::EraseCoredump()
 static void findCoredump()
 {
   auto image = Coredump::Find();
+  for (int retry = 0; !image && image.error() == Coredump::FindError::ReadFailed && retry < 2; retry++) {
+    image = Coredump::Find();
+  }
   if (!image) {
+    s_coredumpUnreadable.store(image.error() == Coredump::FindError::ReadFailed);
     return;
   }
 
@@ -258,7 +279,7 @@ void Diagnostics::Update(Util::FunctionRef<bool()> isBackendOnline)
 bool Diagnostics::Init()
 {
 #if CONFIG_OPENSHOCK_DIAG_UPLOAD
-  Detail::UploadInit();
+  Detail::UploadInit();  // Before findCoredump(): clears what an earlier owner left behind
 #endif
 
   Logging::SetTap(&logTap);

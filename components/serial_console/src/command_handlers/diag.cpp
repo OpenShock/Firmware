@@ -25,6 +25,10 @@ static void handleCoredumpCommand(std::string_view arg, bool isAutomated)
     return;
   }
 
+  if (*enabled && !isAutomated) {
+    OS_SERIAL_PRINTLN("Note: a crash dump is a copy of the hub's working memory. It can contain WiFi passwords and the hub token, and is sent to the diagnostics server as it is.");
+  }
+
   if (!OpenShock::Config::SetDiagnosticsCoredumpUpload(*enabled)) {
     SERPR_ERROR("Failed to save config");
     return;
@@ -97,11 +101,11 @@ OpenShock::SerialCmds::CommandGroup OpenShock::SerialCmds::CommandHandlers::Diag
 
 #if CONFIG_OPENSHOCK_DIAG_UPLOAD
   group.addCommand("coredump", "Get whether crash dumps are uploaded.", handleCoredumpCommand);
-  auto& setCoredump = group.addCommand("coredump", "Enable/disable uploading crash dumps.", handleCoredumpCommand);
+  auto& setCoredump = group.addCommand("coredump", "Enable/disable uploading crash dumps. They are copies of working memory and can contain WiFi passwords and the hub token.", handleCoredumpCommand);
   setCoredump.addArgument("enabled", "must be a boolean", "true");
 
   group.addCommand("logs", "Get the least severe log level that is uploaded.", handleLogsCommand);
-  auto& setLogs = group.addCommand("logs", "Set the least severe log level that is uploaded; none uploads no logs.", handleLogsCommand);
+  auto& setLogs = group.addCommand("logs", "Set the least severe log level that is uploaded; none uploads no logs. Lowering it erases the lines kept so far.", handleLogsCommand);
   setLogs.addArgument("level", "none, error, warn, info, debug or verbose", "error");
 
   group.addCommand("upload", "Upload what is pending now, once the backend is connected.", handleUploadCommand);

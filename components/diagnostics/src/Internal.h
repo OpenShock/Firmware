@@ -18,9 +18,16 @@ namespace OpenShock::Diagnostics::Detail {
   };
   void MarkCoredumpDelivered(CoredumpSink sink);
 
-  /// @brief Serializes coredump reads against the erase that follows the last delivery. Hold it around a copy.
+  /// @brief Serializes coredump reads against the erase that follows the last delivery, and against EraseCoredump(),
+  ///        which the serial console runs inline: never hold it across network I/O.
   void LockCoredump();
   void UnlockCoredump();
+
+  /// @brief Whether the dump found at boot is still there. Once false it stays false until the next boot, so a reader
+  ///        that lets go of the lock between chunks only has to check this again after retaking it.
+  bool CoredumpStored();
+  /// @brief The dump turned out to be gone from flash: stop waiting to deliver it. Call with the lock held.
+  void ForgetCoredump();
 
   /// @brief A coredump is stored and the backend doesn't have it yet.
   bool CoredumpAwaitingBackend();
@@ -39,9 +46,18 @@ namespace OpenShock::Diagnostics::Detail {
   bool CoredumpUploadedBefore(uint32_t crc, std::size_t size);
   void RememberCoredumpUploaded(uint32_t crc, std::size_t size);
 
-  /// @brief Log lines kept for upload. Copies unconsumed bytes from `start` on; see RetainedRing::Peek.
-  std::size_t PeekLog(uint64_t start, char* out, std::size_t outCapacity, uint64_t& from);
-  uint64_t LogConsumed();
+  /// @brief Applies the opt-ins in the config. Lowering the log level destroys the lines kept so far.
+  void RefreshUploadSettings();
+
+  /// @brief Log lines copied out for an upload: `len` bytes from position `from`, which is past `consumed` when lines
+  ///        were lost. `level` is the log upload level they were captured under.
+  struct LogSnapshot {
+    uint64_t consumed;
+    uint64_t from;
+    std::size_t len;
+    uint8_t level;
+  };
+  LogSnapshot PeekLog(char* out, std::size_t outCapacity);
   void ConsumeLog(uint64_t upTo);
 
   /// @brief Runs the upload work (on the upload task).

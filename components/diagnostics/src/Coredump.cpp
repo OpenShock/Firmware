@@ -14,22 +14,29 @@ const char* const TAG = "Coredump";
 
 using namespace OpenShock::Diagnostics;
 
-std::optional<Coredump::Image> Coredump::Find()
+std::expected<Coredump::Image, Coredump::FindError> Coredump::Find()
 {
   Image image {};
   esp_err_t err = esp_core_dump_image_get(&image.address, &image.size);
-  if (err != ESP_OK) {
-    return std::nullopt;  // ESP_ERR_NOT_FOUND / ESP_ERR_INVALID_SIZE: nothing stored
+  if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_SIZE) {
+    return std::unexpected(FindError::NotStored);
+  }
+  if (err == ESP_OK) {
+    err = esp_core_dump_image_check();
   }
 
-  err = esp_core_dump_image_check();
-  if (err != ESP_OK) {
-    OS_LOGW(TAG, "Stored crash dump is damaged (%s), erasing it", esp_err_to_name(err));
-    Erase();
-    return std::nullopt;
+  switch (err) {
+    case ESP_OK:
+      return image;
+    case ESP_ERR_INVALID_CRC:
+    case ESP_ERR_INVALID_SIZE:
+      OS_LOGW(TAG, "Stored crash dump is damaged (%s), erasing it", esp_err_to_name(err));
+      Erase();
+      return std::unexpected(FindError::NotStored);
+    default:
+      OS_LOGW(TAG, "Failed to read the stored crash dump (%s), keeping it", esp_err_to_name(err));
+      return std::unexpected(FindError::ReadFailed);
   }
-
-  return image;
 }
 
 bool Coredump::Read(const Image& image, uint32_t offset, uint8_t* out, std::size_t len)
@@ -48,6 +55,12 @@ bool Coredump::Erase()
     return false;
   }
   return true;
+}
+
+bool Coredump::Clear()
+{
+  Image image {};
+  return esp_core_dump_image_get(&image.address, &image.size) == ESP_ERR_NOT_FOUND || Erase();
 }
 
 std::string Coredump::PanicReason()

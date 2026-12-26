@@ -11,6 +11,7 @@ namespace OpenShock::Diagnostics {
     uint32_t capacity;
     uint64_t written;   // Bytes ever appended
     uint64_t consumed;  // Bytes the consumer has taken; never more than `written`
+    uint32_t level;     // The log upload level the owner had consented to when the unconsumed bytes were captured
     uint32_t check;     // Cross-check of the fields above, so stale memory after a power-up is not trusted
   };
 
@@ -28,15 +29,25 @@ namespace OpenShock::Diagnostics {
 
     void Append(const char* data, std::size_t len);
 
+    /// @brief Destroys everything held. Unlike Reset() positions carry on, so a consumer that is still working on bytes
+    ///        it copied out earlier can't consume newer ones by accident.
+    void Purge();
+
+    /// @brief The level the contents were captured under; retained with them.
+    uint32_t Level() const { return m_state.level; }
+    /// @brief Changes the level. Lowering it purges what the higher level let in: consent to a lower level doesn't
+    ///        cover it, now or when a higher level is chosen again.
+    void SetLevel(uint32_t level);
+
     uint64_t Written() const { return m_state.written; }
     /// @brief Bytes appended but not yet consumed, including any already overwritten.
     uint64_t Pending() const { return m_state.written - m_state.consumed; }
 
     uint64_t Consumed() const { return m_state.consumed; }
 
-    /// @brief Copies bytes from absolute position `start` on (or the oldest still in the ring, if those are gone) into
-    ///        `out`, up to what has been written.
-    /// @param from  Set to the absolute position of out[0]: more than `start` when bytes were overwritten.
+    /// @brief Copies unconsumed bytes from absolute position `start` on (or the oldest still in the ring, if those are
+    ///        gone) into `out`, up to what has been written.
+    /// @param from  Set to the absolute position of out[0]: more than `start` when bytes were overwritten or consumed.
     /// @return The number of bytes copied.
     std::size_t Peek(uint64_t start, char* out, std::size_t outCapacity, uint64_t& from) const;
 

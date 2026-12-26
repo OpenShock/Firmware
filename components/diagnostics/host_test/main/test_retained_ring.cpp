@@ -102,3 +102,43 @@ TEST_CASE("RetainedRing adopts intact state and resets damaged state", "[retaine
   RetainedRing otherSize(r.state, r.data, sizeof(r.data) - 1);
   TEST_ASSERT_FALSE(otherSize.Adopt());
 }
+
+TEST_CASE("RetainedRing purges its contents when the level is lowered, not when it is raised", "[retained_ring]")
+{
+  Ring r;
+  r.ring.SetLevel(1);
+  r.ring.Append("error", 5);
+  r.ring.SetLevel(5);
+  r.ring.Append("secret", 6);
+  TEST_ASSERT_EQUAL_UINT64(11, r.ring.Pending());
+
+  r.ring.SetLevel(1);
+  TEST_ASSERT_EQUAL_UINT64(0, r.ring.Pending());
+  for (char c : r.data) {
+    TEST_ASSERT_EQUAL_CHAR('\0', c);  // Gone from memory, not only marked consumed
+  }
+
+  uint64_t from = 0;
+  TEST_ASSERT_EQUAL_STRING("", r.Peek(0, from).c_str());  // Nor readable from an older position
+  r.ring.Append("new", 3);
+  TEST_ASSERT_EQUAL_STRING("new", r.Peek(0, from).c_str());
+
+  r.ring.Consume(11);  // A consumer that copied the old bytes out before the purge
+  TEST_ASSERT_EQUAL_UINT64(3, r.ring.Pending());
+}
+
+TEST_CASE("RetainedRing keeps its level across a reset of the software", "[retained_ring]")
+{
+  Ring r;
+  r.ring.SetLevel(5);
+  r.ring.Append("abc", 3);
+
+  RetainedRing again(r.state, r.data, sizeof(r.data));
+  TEST_ASSERT_TRUE(again.Adopt());
+  TEST_ASSERT_EQUAL_UINT32(5, again.Level());
+  again.SetLevel(0);
+  TEST_ASSERT_EQUAL_UINT64(0, again.Pending());
+
+  r.state.level = 3;  // Covered by the check
+  TEST_ASSERT_FALSE(again.Adopt());
+}
