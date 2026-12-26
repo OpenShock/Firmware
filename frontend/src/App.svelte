@@ -4,7 +4,7 @@
   import Header from '#lib/components/Layout/Header.svelte';
   import Landing from '#lib/views/Landing.svelte';
   import Guided from '#lib/views/Guided.svelte';
-  import Advanced from '#lib/views/Advanced.svelte';
+  import Advanced, { type AdvancedSection } from '#lib/views/Advanced.svelte';
   import Success from '#lib/views/Success.svelte';
   import { DialogManager } from '@openshock/svelte-core/components/dialog-manager';
   import { Toaster } from '@openshock/svelte-core/components/ui/sonner';
@@ -19,6 +19,13 @@
   });
 
   let showSuccess = $state(false);
+  let advancedSection = $state<AdvancedSection>('menu');
+
+  function openHardwareSettings() {
+    advancedSection = 'hardware';
+    ViewModeStore.set('advanced');
+    showSuccess = false;
+  }
 
   // With the first connection, and again with later ones until it worked
   let boardInfoLoaded = false;
@@ -32,7 +39,7 @@
 <DialogManager />
 
 {#if showSuccess}
-  <Success />
+  <Success onFixHardware={openHardwareSettings} />
 {:else}
   <div class="flex min-h-svh flex-col">
     {#if $ViewModeStore === 'landing'}
@@ -40,7 +47,7 @@
     {:else}
       <Header />
       {#if $ViewModeStore === 'advanced'}
-        <Advanced />
+        <Advanced activeSection={advancedSection} />
       {:else}
         <Guided onComplete={() => (showSuccess = true)} />
       {/if}

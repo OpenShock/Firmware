@@ -58,6 +58,16 @@ it('retries closing the portal and tells why it failed', async () => {
   expect(await run()).toBe('refused');
   expect(fetchMock).toHaveBeenCalledTimes(3);
 
+  fetchMock.mockImplementation(
+    async () => new Response('{"error":"RfUnavailable"}', { status: 503 })
+  );
+  expect(await run()).toBe('rf-unavailable');
+
+  // The transmitter was only being moved to another pin
+  fetchMock.mockResolvedValueOnce(new Response('{"error":"RfUnavailable"}', { status: 503 }));
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 200 }));
+  expect(await run()).toBe('closing');
+
   fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
   expect(await run()).toBe('unreachable');
 

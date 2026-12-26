@@ -5,10 +5,19 @@ const RETRY_DELAY_MS = 1000;
 
 /**
  * - `closing`: the hub accepted; the portal closes once the hub is fully online.
- * - `refused`: the hub answered with an error.
+ * - `rf-unavailable`: the hub has no working RF transmitter, and keeps the portal open until it does.
+ * - `refused`: the hub answered with another error.
  * - `unreachable`: no answer. The portal may already be gone, or this device left the hub's network.
  */
-export type ClosePortalResult = 'closing' | 'refused' | 'unreachable';
+export type ClosePortalResult = 'closing' | 'rf-unavailable' | 'refused' | 'unreachable';
+
+async function errorCode(res: Response): Promise<unknown> {
+  try {
+    return (await res.json())?.error;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Tells the hub that the user has completed setup, retrying a few times. */
 export async function closePortal(): Promise<ClosePortalResult> {
@@ -18,7 +27,8 @@ export async function closePortal(): Promise<ClosePortalResult> {
     try {
       const res = await fetch(getApiBaseUrl() + '/api/portal/close', { method: 'POST' });
       if (res.ok) return 'closing';
-      result = 'refused';
+      // Retried too: the transmitter is briefly gone while its pin is being changed
+      result = (await errorCode(res)) === 'RfUnavailable' ? 'rf-unavailable' : 'refused';
     } catch {
       result = 'unreachable';
     }

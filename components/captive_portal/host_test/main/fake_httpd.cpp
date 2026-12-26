@@ -11,6 +11,7 @@ namespace FakeHttpd {
   std::map<int, Session> Sessions;
   std::map<std::string, std::string> Headers;
   std::string Status;
+  std::string Body;
   std::vector<httpd_uri_t> Routes;
   size_t WorkCapacity = 8;
   bool ForeignHost    = false;
@@ -39,6 +40,7 @@ namespace FakeHttpd {
     Sessions.clear();
     Routes.clear();
     Status.clear();
+    Body.clear();
     Received.clear();
     Released.clear();
     s_work.clear();
@@ -185,8 +187,9 @@ esp_err_t httpd_resp_set_type(httpd_req_t*, const char*)
 {
   return ESP_OK;
 }
-esp_err_t httpd_resp_send(httpd_req_t*, const char*, ssize_t)
+esp_err_t httpd_resp_send(httpd_req_t*, const char* body, ssize_t length)
 {
+  Body = body != nullptr && length > 0 ? std::string(body, static_cast<size_t>(length)) : std::string();
   return ESP_OK;
 }
 esp_err_t httpd_resp_send_err(httpd_req_t*, httpd_err_code_t code, const char*)

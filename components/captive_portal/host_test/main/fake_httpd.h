@@ -24,6 +24,7 @@ namespace FakeHttpd {
   extern std::map<int, Session> Sessions;
   extern std::map<std::string, std::string> Headers;  // Of the next request
   extern std::string Status;                          // Of the last response
+  extern std::string Body;                            // Of the last response
   extern std::vector<httpd_uri_t> Routes;
   extern size_t WorkCapacity;
   extern bool ForeignHost;

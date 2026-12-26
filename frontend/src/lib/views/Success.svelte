@@ -5,6 +5,13 @@
   import { Button } from '@openshock/svelte-core/components/ui/button';
   import { onMount } from 'svelte';
 
+  interface Props {
+    /** Leaves this view for the hardware settings. */
+    onFixHardware: () => void;
+  }
+
+  let { onFixHardware }: Props = $props();
+
   const CLOSE_DELAY_MS = 3000;
 
   let result = $state<ClosePortalResult | null>(null);
@@ -25,12 +32,20 @@
 <div class="bg-background fixed inset-0 z-50 flex flex-col items-center justify-center gap-6 p-8">
   <div class="flex flex-col items-center gap-4 text-center">
     <CircleCheck class="text-success h-20 w-20" />
-    <h1 class="text-2xl font-bold">Setup Complete!</h1>
+    <h1 class="text-2xl font-bold">
+      {result === 'rf-unavailable' ? 'Almost Done' : 'Setup Complete!'}
+    </h1>
     <p class="text-muted-foreground text-sm">
       Your OpenShock hub is configured and connected to your account.
     </p>
     <div role="status" class="flex max-w-sm flex-col items-center gap-3 text-sm">
-      {#if result === 'refused'}
+      {#if result === 'rf-unavailable'}
+        <p class="text-warning">
+          The hub's radio transmitter is not working, so it can't control shockers and this portal
+          stays open. Check the RF transmit pin in the hardware settings, then try again.
+        </p>
+        <Button onclick={onFixHardware}>Hardware settings</Button>
+      {:else if result === 'refused'}
         <p class="text-warning">The hub could not close this portal.</p>
       {:else if result === 'unreachable'}
         <p class="text-warning">
@@ -40,7 +55,7 @@
       {:else}
         <p class="text-muted-foreground">This portal will close shortly.</p>
       {/if}
-      {#if result === 'refused' || result === 'unreachable'}
+      {#if result !== null && result !== 'closing'}
         <Button variant="outline" onclick={close}>Try again</Button>
       {/if}
     </div>

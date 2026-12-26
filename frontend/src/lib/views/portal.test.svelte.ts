@@ -7,6 +7,7 @@ import HardwareStep from '#lib/components/steps/HardwareStep.svelte';
 import type { Config } from '#lib/mappers/ConfigMapper.js';
 import * as portalClose from '#lib/portalClose.js';
 import { hubState, usedPins } from '#lib/stores/index.js';
+import { WebSocketClient } from '#lib/WebSocketClient.js';
 import { cleanup, render, screen } from '@testing-library/svelte';
 import { userEvent } from '@testing-library/user-event';
 import { tick } from 'svelte';
@@ -169,7 +170,7 @@ describe('Success', () => {
   it('shows a failed close and retries it', async () => {
     vi.useFakeTimers();
     const close = vi.mocked(portalClose.closePortal).mockResolvedValue('refused');
-    render(Success);
+    render(Success, { onFixHardware: vi.fn() });
     expect(screen.getByRole('status')).toHaveTextContent('will close shortly');
     await vi.advanceTimersByTimeAsync(3000);
     expect(screen.getByRole('status')).toHaveTextContent('could not close');
@@ -179,6 +180,21 @@ describe('Success', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(close).toHaveBeenCalledTimes(2);
     expect(screen.getByRole('status')).toHaveTextContent('will close shortly');
+  });
+
+  it('leads to the hardware settings and stays connected without a working transmitter', async () => {
+    vi.useFakeTimers();
+    vi.mocked(portalClose.closePortal).mockResolvedValue('rf-unavailable');
+    const disconnect = vi.spyOn(WebSocketClient.Instance, 'Disconnect');
+    const onFixHardware = vi.fn();
+    render(Success, { onFixHardware });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(screen.getByRole('status')).toHaveTextContent('radio transmitter is not working');
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    expect(disconnect).not.toHaveBeenCalled();
+    screen.getByRole('button', { name: 'Hardware settings' }).click();
+    expect(onFixHardware).toHaveBeenCalledOnce();
+    disconnect.mockRestore();
   });
 });
 
