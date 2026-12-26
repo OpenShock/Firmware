@@ -36,7 +36,7 @@ void CaptivePortal::WebSocketEndpoint::registerHandler(httpd_handle_t server)
   ws.user_ctx                 = this;
   ws.is_websocket             = true;
   ws.handle_ws_control_frames = false;
-  ws.supported_subprotocol    = "flatbuffers";
+  ws.supported_subprotocol    = "flatbuffers.v2";
   ws.ws_pre_handshake_cb      = &WebSocketEndpoint::wsPreHandshake;
   ws.ws_post_handshake_cb     = &WebSocketEndpoint::wsPostHandshake;
   if (httpd_register_uri_handler(m_server, &ws) != ESP_OK) {
