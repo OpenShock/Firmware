@@ -107,8 +107,8 @@ std::string OpenShock::Config::GetBackendDomain()
 bool OpenShock::Config::SetBackendDomain(std::string domain)
 {
   return s_section.Update([&](BackendConfig& backend) {
-    if (domain != backend.domain) {
-      backend.authToken.clear();
+    if (backend.domain != domain) {
+      backend.authToken.clear();  // It belongs to the old domain, and the new one must never be sent it
     }
     backend.domain = std::move(domain);
     return true;
@@ -139,4 +139,27 @@ bool OpenShock::Config::ClearBackendAuthToken()
     backend.authToken.clear();
     return true;
   });
+}
+
+bool OpenShock::Config::IsCurrentBackendConfig(const BackendConfig& backend)
+{
+  return s_section.Read([&](const BackendConfig& current) { return current == backend; });
+}
+
+BackendTokenUpdate OpenShock::Config::CompareExchangeBackendAuthToken(const BackendConfig& expected, std::string token)
+{
+  // Writers are serialized by the write lock, so the value can't change between this check and the save
+  bool superseded = false;
+  bool saved      = s_section.Update([&](BackendConfig& backend) {
+    if (backend != expected) {
+      superseded = true;
+      return false;
+    }
+    backend.authToken = std::move(token);
+    return true;
+  });
+  if (superseded) {
+    return BackendTokenUpdate::Superseded;
+  }
+  return saved ? BackendTokenUpdate::Saved : BackendTokenUpdate::SaveFailed;
 }

@@ -58,6 +58,9 @@ static OpenShock::RetiredList<OpenShock::GatewayClient> s_retiredClients;
 // that started under an older generation is stale and must not create a client or mark the hub linked.
 static uint32_t s_clientGeneration = 0;
 
+// The domain and token s_wsClient was created with, and the only ones it may be used with. Main task only.
+static OpenShock::Config::BackendConfig s_clientBackend;
+
 static std::shared_ptr<OpenShock::GatewayClient> GetClient()
 {
   OpenShock::ScopedLock lock__(&s_clientMutex);
@@ -179,7 +182,10 @@ AccountLinkResultCode GatewayConnectionManager::Link(std::string_view linkCode)
     return AccountLinkResultCode::InvalidCode;
   }
 
-  auto response = HTTP::JsonAPI::LinkAccount(linkCode);
+  // The token that comes back is for this domain, and replaces this token
+  const Config::BackendConfig backend = Config::GetBackendConfig();
+
+  auto response = HTTP::JsonAPI::LinkAccount(backend.domain, linkCode);
 
   if (response.code == 404) {
     OS_LOGW(TAG, "Account link failed: backend rejected the link code as invalid (404)");
@@ -216,9 +222,15 @@ AccountLinkResultCode GatewayConnectionManager::Link(std::string_view linkCode)
     return AccountLinkResultCode::InvalidResponse;
   }
 
-  if (!Config::SetBackendAuthToken(std::move(response.data.authToken))) {
-    OS_LOGE(TAG, "Account link failed: could not persist auth token to flash");
-    return AccountLinkResultCode::ConfigSaveFailed;
+  switch (Config::CompareExchangeBackendAuthToken(backend, std::move(response.data.authToken))) {
+    case Config::BackendTokenUpdate::Saved:
+      break;
+    case Config::BackendTokenUpdate::Superseded:
+      OS_LOGW(TAG, "Account link failed: the backend domain or auth token changed meanwhile, discarding the new token");
+      return AccountLinkResultCode::ConfigSaveFailed;
+    case Config::BackendTokenUpdate::SaveFailed:
+      OS_LOGE(TAG, "Account link failed: could not persist auth token to flash");
+      return AccountLinkResultCode::ConfigSaveFailed;
   }
 
   // Only drop the existing connection once the new token is in place; a failed link keeps the current session.
@@ -238,10 +250,11 @@ void GatewayConnectionManager::UnLink()
   DestroyClient();
   s_flags.fetch_and(static_cast<uint8_t>(~FLAG_LINKED), std::memory_order_relaxed);
 }
-bool GatewayConnectionManager::SetAuthToken(std::string authToken)
+Config::BackendTokenUpdate GatewayConnectionManager::SetAuthToken(const Config::BackendConfig& expected, std::string authToken)
 {
-  if (!Config::SetBackendAuthToken(std::move(authToken))) {
-    return false;
+  const Config::BackendTokenUpdate result = Config::CompareExchangeBackendAuthToken(expected, std::move(authToken));
+  if (result != Config::BackendTokenUpdate::Saved) {
+    return result;
   }
 
   // Drop the session using the old token; the main task verifies the new one and reconnects (and broadcasts the link status).
@@ -249,7 +262,7 @@ bool GatewayConnectionManager::SetAuthToken(std::string authToken)
   s_retryResetRequested = true;  // A new token deserves an immediate check
   DestroyClient();
 
-  return true;
+  return result;
 }
 
 bool GatewayConnectionManager::SendMessageTXT(std::string_view data)
@@ -272,7 +285,7 @@ bool GatewayConnectionManager::SendMessageBIN(std::span<const uint8_t> data)
   return client->sendMessageBIN(data);
 }
 
-static bool FetchHubInfo(std::string authToken, uint32_t generation)
+static bool FetchHubInfo(const Config::BackendConfig& backend, uint32_t generation)
 {
   // TODO: this function is very slow, should be optimized!
   if ((s_flags.load(std::memory_order_relaxed) & FLAG_HAS_IP) == 0) {
@@ -283,7 +296,12 @@ static bool FetchHubInfo(std::string authToken, uint32_t generation)
     return false;
   }
 
-  auto response = HTTP::JsonAPI::GetHubInfo(std::move(authToken));
+  auto response = HTTP::JsonAPI::GetHubInfo(backend);
+
+  if (!Config::IsCurrentBackendConfig(backend)) {
+    OS_LOGD(TAG, "Backend config changed while verifying the auth token, discarding result");
+    return false;  // Whatever the answer, a 401 included, it says nothing about the current token
+  }
 
   if (response.code == 401) {
     OS_LOGW(TAG, "The backend rejected the auth token, checking it again in %d s", CONFIG_OPENSHOCK_GATEWAY_AUTH_RETRY_MS / 1000);
@@ -335,12 +353,12 @@ static bool StartConnectingToLCG()
   }
   s_connectBackoff.backOff(msNow);
 
-  if (!Config::HasBackendAuthToken()) {
-    OS_LOGD(TAG, "No auth token, can't connect to LCG");
-    return false;
-  }
+  auto response = HTTP::JsonAPI::AssignLcg(s_clientBackend);
 
-  auto response = HTTP::JsonAPI::AssignLcg(Config::GetBackendAuthToken());
+  if (!Config::IsCurrentBackendConfig(s_clientBackend)) {
+    OS_LOGD(TAG, "Backend config changed while fetching the LCG endpoint, discarding result");
+    return false;  // Update() replaces the client
+  }
 
   if (response.code == 401) {
     OS_LOGW(TAG, "The backend rejected the auth token, checking it again in %d s", CONFIG_OPENSHOCK_GATEWAY_AUTH_RETRY_MS / 1000);
@@ -383,10 +401,16 @@ static void InitializeClient()
     return;  // Checked here so an auth hold-off doesn't also count as a hub info failure and stack the two backoffs
   }
 
-  const std::string authToken = Config::GetBackendAuthToken();
-  if (!FetchHubInfo(authToken, generation)) {
-    // Back off on failure so an unreachable backend isn't polled on every update tick.
-    s_hubInfoBackoff.backOff(OpenShock::millis());
+  const Config::BackendConfig backend = Config::GetBackendConfig();
+  if (backend.authToken.empty()) {
+    return;  // Cleared since the check above
+  }
+  if (!FetchHubInfo(backend, generation)) {
+    // Back off on failure so an unreachable backend isn't polled on every update tick. Not for a config that was
+    // replaced meanwhile: the new one hasn't failed.
+    if (Config::IsCurrentBackendConfig(backend)) {
+      s_hubInfoBackoff.backOff(OpenShock::millis());
+    }
     return;
   }
   s_hubInfoBackoff.reset();
@@ -394,15 +418,17 @@ static void InitializeClient()
   {
     // The token may have been cleared or replaced (UnLink / Link / SetAuthToken) while the request was in flight.
     // Those tear the client down, bumping the generation, so checking it under the same lock as creating the client
-    // leaves no window for them.
+    // leaves no window for them. A domain change or config import only shows in the config; one that comes after this
+    // check is caught by Update().
     ScopedLock lock__(&s_clientMutex);
-    if (s_clientGeneration != generation) {
+    if (s_clientGeneration != generation || !Config::IsCurrentBackendConfig(backend)) {
       OS_LOGD(TAG, "Auth token changed while verifying it, discarding result");
       return;
     }
 
     s_flags.fetch_or(FLAG_LINKED, std::memory_order_relaxed);
-    s_wsClient = std::make_shared<OpenShock::GatewayClient>(authToken);
+    s_wsClient      = std::make_shared<OpenShock::GatewayClient>(backend.authToken);
+    s_clientBackend = backend;
   }
   OS_LOGD(TAG, "Successfully verified auth token");
 
@@ -438,6 +464,12 @@ void GatewayConnectionManager::Update()
   }
 
   auto client = GetClient();
+  if (client != nullptr && !Config::IsCurrentBackendConfig(s_clientBackend)) {
+    OS_LOGI(TAG, "Backend config changed, dropping the gateway connection");
+    client = nullptr;  // InitializeClient() below retires it and starts over with the current config
+    s_authBackoff.reset();
+    s_hubInfoBackoff.reset();
+  }
   if (client != nullptr) {
     // Client exists; run its loop and optionally reconnect
     if (client->loop()) {
