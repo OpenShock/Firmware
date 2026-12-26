@@ -1,0 +1,5 @@
+# http/HTTPRequestManager.h and config/Section.h include osjson's headers, so main needs the same espressif components
+# osjson declares.
+dependencies:
+  espressif/jsmn: "^1.2.0"
+  espressif/json_generator: "^2.0.0"

@@ -1,12 +1,13 @@
 # OpenShock OTA update manager: boot-type tracking and app validation/rollback, plus
 # the update task that fetches release metadata from the firmware repository and
-# flashes the app and the www asset image.
+# flashes the app and the www asset image. Its decisions are in src/UpdatePolicy.h, which the host tests run.
 #
 # Extracted out of `core` and layered above it (and above captive_portal, which it
 # closes before flashing). core reaches back only through the AppHooks callbacks
 # registered in OtaUpdateManager::Init().
 idf_component_register(
   SRCS          "src/OtaUpdateManager.cpp"
+                "src/UpdateHistory.cpp"
   INCLUDE_DIRS  "include"
   REQUIRES      common                                          # enums/FirmwareBootType.h, enums/OtaUpdateChannel.h, SemVer.h in public header
   PRIV_REQUIRES core captive_portal config                      # gateway/wifi/WSGateway/AppHooks; CaptivePortal::ForceClose; Config::

@@ -95,8 +95,18 @@ namespace OpenShock::HTTP {
     Client(Client&&)                 = delete;
     Client& operator=(Client&&)      = delete;
 
-    Response<std::size_t>
-      Download(std::string_view url, const std::map<std::string, std::string>& headers, GotContentLengthCallback contentLengthCallback, DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs = 10'000);
+    /// @param timeoutMs Bounds the whole request.
+    /// @param stallTimeoutMs When not 0, also bounds each wait for the server, so a large download can be given a long
+    ///        `timeoutMs` for a slow link without waiting that long on a dead one.
+    Response<std::size_t> Download(
+      std::string_view url,
+      const std::map<std::string, std::string>& headers,
+      GotContentLengthCallback contentLengthCallback,
+      DownloadCallback downloadCallback,
+      std::span<const uint16_t> acceptedCodes,
+      uint32_t timeoutMs      = 10'000,
+      uint32_t stallTimeoutMs = 0
+    );
     Response<std::string> GetString(std::string_view url, const std::map<std::string, std::string>& headers, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs = 10'000);
 
     template<typename T>
@@ -127,6 +137,7 @@ namespace OpenShock::HTTP {
     void drop();
 
     esp_http_client_handle_t m_handle;
+    std::string m_origin;                   // the URL m_handle was created for; only its origin matters
     std::vector<std::string> m_headerKeys;  // headers set on the last request, cleared before reuse
     std::string m_retryAfter;               // "Retry-After" response header, captured by eventHandler
     bool m_connectionClose;                 // server sent "Connection: close"

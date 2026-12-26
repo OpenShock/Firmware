@@ -10,6 +10,7 @@
 #include <esp_partition.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -38,7 +39,8 @@ namespace OpenShock::Www {
     ~Partition() { unmount(); }
 
     /// @brief Maps and validates the image. Logs why when it fails; the portal then reports "no assets".
-    bool mount(const esp_partition_t* partition);
+    /// @param maxLength Maps at most this much of the partition, for one far larger than any image it can hold.
+    bool mount(const esp_partition_t* partition, std::size_t maxLength = SIZE_MAX);
     void unmount();
     [[nodiscard]] bool isMounted() const { return m_image.has_value(); }
 

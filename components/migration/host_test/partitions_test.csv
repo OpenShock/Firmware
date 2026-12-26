@@ -1,0 +1,12 @@
+# The partition table the migration host test runs on (ESP-IDF's linux esp_partition emulates the flash in a file).
+# The running table cannot change under the emulation, so the retyped partition exists next to the 1.x one: `www` has
+# the size of `static0`, and the tests carry the contents over when they "restart" onto the new table. Both are larger
+# than one erase step (64 KiB), so the copy crosses it.
+# Name,   Type, SubType,  Offset,   Size,     Flags
+nvs,      data, nvs,      0x009000, 0x005000,
+otadata,  data, ota,      0x00E000, 0x002000,
+app0,     app,  ota_0,    0x010000, 0x100000,
+app1,     app,  ota_1,    0x110000, 0x040000,
+cfg,      data, nvs,      0x150000, 0x003000,
+static0,  data, spiffs,   0x153000, 0x012000,
+www,      0x40, 0x00,     0x165000, 0x012000,
