@@ -13,6 +13,10 @@ namespace OpenShock::NetworkManager {
   // Must be initialized before WiFiManager / EthernetManager so no IP event is missed.
   bool Init();
 
+  // Keeps the DNS servers those of the preferred interface when no event says they changed (e.g. a renewed lease).
+  // Called from the main task, on every pass of its loop.
+  void Update();
+
   // The interface currently providing IP connectivity, or Interface::None when none is up.
   // When both interfaces have an IP, Ethernet wins.
   Interface GetActive();

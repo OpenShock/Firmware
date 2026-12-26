@@ -30,10 +30,11 @@ using namespace OpenShock;
 // 50 MHz RMII clock on GPIO17. Make this per-board when more Ethernet variants land.
 static constexpr int kRmiiClockOutGpio = 17;
 
-static esp_netif_t* s_netif       = nullptr;
-static esp_eth_handle_t s_eth     = nullptr;
-static std::atomic<bool> s_linkUp = false;
-static std::atomic<bool> s_hasIp  = false;
+static esp_netif_t* s_netif        = nullptr;
+static esp_eth_handle_t s_eth      = nullptr;
+static std::atomic<bool> s_linkUp  = false;
+static std::atomic<bool> s_hasIp   = false;
+static std::atomic<bool> s_started = false;
 
 static void handleEthEvent(void* arg, esp_event_base_t base, int32_t id, void* data)
 {
@@ -198,8 +199,14 @@ bool EthernetManager::Init()
     return false;
   }
 
+  s_started.store(true, std::memory_order_relaxed);
   OS_LOGI(TAG, "Ethernet started; waiting for link and DHCP");
   return true;
+}
+
+bool EthernetManager::IsStarted()
+{
+  return s_started.load(std::memory_order_relaxed);
 }
 
 bool EthernetManager::IsLinkUp()
@@ -242,6 +249,11 @@ bool OpenShock::EthernetManager::Init()
     return false;
   }
   return true;  // No Ethernet on this board
+}
+
+bool OpenShock::EthernetManager::IsStarted()
+{
+  return false;
 }
 
 bool OpenShock::EthernetManager::IsLinkUp()

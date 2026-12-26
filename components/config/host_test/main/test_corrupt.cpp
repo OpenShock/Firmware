@@ -256,12 +256,47 @@ TEST_CASE("Out-of-range JSON values are not stored", "[config][corrupt][json]")
 {
   InitDefault();
 
-  // txPin outside uint8 / not a real GPIO -> board default; id outside uint8 -> credentials rejected.
-  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":300},"wifi":{"credentials":[{"id":1,"ssid":"ok"},{"id":"x","ssid":""}]},"otaUpdate":{"checkInterval":70000,"updateChannel":"nightly"}})"));
+  // txPin outside uint8 / not a real GPIO -> board default
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":300},"wifi":{"credentials":[{"id":1,"ssid":"ok"}]},"otaUpdate":{"checkInterval":70000,"updateChannel":"nightly"}})"));
 
   const Full loaded = Snapshot();
   TEST_ASSERT_EQUAL_INT(OPENSHOCK_RF_TX_GPIO, loaded.rf.txPin);
   TEST_ASSERT_EQUAL_size_t(1, loaded.wifi.credentialsList.size());
   TEST_ASSERT_EQUAL_STRING("ok", loaded.wifi.credentialsList[0].ssid.c_str());
   TEST_ASSERT_EQUAL_UINT16(30, loaded.otaUpdate.checkInterval);
+}
+
+TEST_CASE("An import with a network that can't be stored is rejected whole", "[config][corrupt][json]")
+{
+  const std::string ssid32(32, 's');
+  const std::string password64(64, 'a');
+  const auto document = [](const std::string& entry) {
+    return R"({"wifi":{"credentials":[{"id":1,"ssid":"ok","password":"password"},)" + entry + "]}}";
+  };
+
+  const Full sample = MakeSampleConfig();
+  InitWith(sample);
+  const std::size_t before = UsedEntries();
+  for (const std::string& entry :
+       {
+         std::string("null"),
+         std::string("5"),
+         std::string(R"({"id":2})"),
+         std::string(R"({"id":2,"ssid":""})"),
+         R"({"id":2,"ssid":")" + ssid32 + R"(s"})",
+         R"({"id":2,"ssid":"net","password":")" + password64 + R"(a"})",
+       })
+  {
+    TEST_ASSERT_FALSE_MESSAGE(Config::SaveFromJSON(document(entry)), entry.c_str());
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(before, UsedEntries(), entry.c_str());
+    AssertConfigEqual(sample, Snapshot());
+  }
+
+  // The longest of both are fine
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(document(R"({"id":2,"ssid":")" + ssid32 + R"(","password":")" + password64 + R"("})")));
+  Reload();
+  const Full loaded = Snapshot();
+  TEST_ASSERT_EQUAL_size_t(2, loaded.wifi.credentialsList.size());
+  TEST_ASSERT_EQUAL_STRING(ssid32.c_str(), loaded.wifi.credentialsList[1].ssid.c_str());
+  TEST_ASSERT_EQUAL_STRING(password64.c_str(), loaded.wifi.credentialsList[1].password.c_str());
 }

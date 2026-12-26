@@ -13,6 +13,9 @@
 
 #include "serialization/_fbs/HubToLocalMessage_generated.h"
 
+#include <algorithm>
+#include <array>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -105,7 +108,11 @@ bool Local::SerializeErrorMessage(std::string_view message, Common::Serializatio
 
 bool Local::SerializeReadyMessage(const WiFiNetwork* connectedNetwork, bool accountLinked, Common::SerializationCallbackFn callback)
 {
-  flatbuffers::FlatBufferBuilder builder(768);
+  // Room for every saved SSID (length, NUL, padding and offset), so the buffer doesn't grow with them
+  std::size_t savedSsidBytes = 0;
+  OpenShock::Config::ForEachWiFiSsid([&](std::string_view ssid) { savedSsidBytes += ssid.size() + 12; });
+
+  flatbuffers::FlatBufferBuilder builder(768 + savedSsidBytes);
 
   flatbuffers::Offset<Serialization::Types::WifiNetwork> fbsNetwork = 0;
 
@@ -158,18 +165,30 @@ bool Local::SerializeWiFiNetworkEvent(Types::WifiNetworkEventType eventType, con
 
 bool Local::SerializeWiFiNetworksEvent(Types::WifiNetworkEventType eventType, const std::vector<WiFiNetwork>& networks, Common::SerializationCallbackFn callback)
 {
-  flatbuffers::FlatBufferBuilder builder(256);
+  // Several bounded messages, each in a buffer that never has to grow (a growing one holds the old and the new copy, and
+  // running out of memory there aborts): a dense scan finds a hundred networks or more.
+  constexpr std::size_t kNetworksPerMessage = 16;
+  constexpr std::size_t kNetworkSize        = 112;  // Upper bound: SSID 40, BSSID 24, table and its offset 32, some slack
 
-  std::vector<flatbuffers::Offset<Serialization::Types::WifiNetwork>> fbsNetworks;
-  fbsNetworks.reserve(networks.size());
+  std::span<const WiFiNetwork> remaining = networks;
+  bool ok                                = true;
+  do {
+    auto chunk = remaining.first(std::min(remaining.size(), kNetworksPerMessage));
+    remaining  = remaining.subspan(chunk.size());
 
-  for (const auto& network : networks) {
-    fbsNetworks.push_back(createWiFiNetwork(builder, network));
-  }
+    flatbuffers::FlatBufferBuilder builder(128 + chunk.size() * kNetworkSize);
 
-  auto wrapperOffset = Local::CreateWifiNetworkEvent(builder, eventType, builder.CreateVector(fbsNetworks));
+    std::array<flatbuffers::Offset<Serialization::Types::WifiNetwork>, kNetworksPerMessage> fbsNetworks;
+    for (std::size_t i = 0; i < chunk.size(); ++i) {
+      fbsNetworks[i] = createWiFiNetwork(builder, chunk[i]);
+    }
 
-  return finishMessage(builder, Local::HubToLocalMessagePayload::WifiNetworkEvent, wrapperOffset, callback);
+    auto wrapperOffset = Local::CreateWifiNetworkEvent(builder, eventType, builder.CreateVector(fbsNetworks.data(), chunk.size()));
+
+    ok = finishMessage(builder, Local::HubToLocalMessagePayload::WifiNetworkEvent, wrapperOffset, callback) && ok;
+  } while (!remaining.empty());
+
+  return ok;
 }
 
 bool Local::SerializeWiFiGotIpEvent(const char* ip, Common::SerializationCallbackFn callback)

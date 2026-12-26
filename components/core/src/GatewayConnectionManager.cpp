@@ -84,6 +84,36 @@ static void DestroyClient()
   }
 }
 
+// The backend no longer accepts the token (401): the hub isn't linked any more. Takes the client down, holds off the next
+// check and tells the portal. The token stays: the next check finds out if the backend changed its mind.
+// `generation` is from before the request: if the client was torn down since, the answer may be for an earlier token.
+static void rejectAuthToken(uint32_t generation)
+{
+  std::shared_ptr<OpenShock::GatewayClient> client;
+  bool wasLinked;
+  {
+    OpenShock::ScopedLock lock__(&s_clientMutex);
+    if (s_clientGeneration != generation) {
+      OS_LOGD(TAG, "Connection was reset while using the auth token, ignoring its rejection");
+      return;
+    }
+    ++s_clientGeneration;
+    client    = std::move(s_wsClient);  // Leaves s_wsClient null
+    wasLinked = (s_flags.fetch_and(static_cast<uint8_t>(~FLAG_LINKED), std::memory_order_relaxed) & FLAG_LINKED) != 0;
+  }
+
+  OS_LOGW(TAG, "Auth token is invalid, checking again in %d s", CONFIG_OPENSHOCK_GATEWAY_AUTH_RETRY_MS / 1000);
+  s_authBackoff.backOff(OpenShock::millis());
+
+  if (client != nullptr) {
+    client->retire();  // Outside s_clientMutex: it posts an event
+    s_retiredClients.retire(std::move(client));
+  }
+  if (wasLinked) {
+    OpenShock::Serialization::Local::SerializeAccountLinkStatusEvent(false, OpenShock::AppHooks::CaptivePortalBroadcastMessageBIN);
+  }
+}
+
 // Network events cover WiFi and Ethernet: DOWN only fires once no interface has an IP left.
 static void handleNetworkEvent(void* arg, esp_event_base_t base, int32_t id, void* data)
 {
@@ -274,7 +304,7 @@ bool GatewayConnectionManager::SendMessageBIN(std::span<const uint8_t> data)
   return client->sendMessageBIN(data);
 }
 
-static bool FetchHubInfo(const char* authToken)
+static bool FetchHubInfo(const char* authToken, uint32_t generation)
 {
   // TODO: this function is very slow, should be optimized!
   if ((s_flags.load(std::memory_order_relaxed) & FLAG_HAS_IP) == 0) {
@@ -288,8 +318,7 @@ static bool FetchHubInfo(const char* authToken)
   auto response = HTTP::JsonAPI::GetHubInfo(authToken);
 
   if (response.code == 401) {
-    OS_LOGD(TAG, "Auth token is invalid, waiting 5 minutes before checking again");
-    s_authBackoff.backOff(OpenShock::millis());
+    rejectAuthToken(generation);
     return false;
   }
 
@@ -318,6 +347,8 @@ static bool FetchHubInfo(const char* authToken)
 
 static bool StartConnectingToLCG()
 {
+  uint32_t generation = GetClientGeneration();
+
   auto client = GetClient();
   if (client == nullptr) {
     OS_LOGD(TAG, "wsClient is null");
@@ -342,8 +373,7 @@ static bool StartConnectingToLCG()
   auto response = HTTP::JsonAPI::AssignLcg(Config::GetBackendAuthToken().c_str());
 
   if (response.code == 401) {
-    OS_LOGD(TAG, "Auth token is invalid, waiting 5 minutes before retrying");
-    s_authBackoff.backOff(OpenShock::millis());
+    rejectAuthToken(generation);
     return false;
   }
 
@@ -382,7 +412,7 @@ static void InitializeClient()
   }
 
   const std::string authToken = Config::GetBackendAuthToken();
-  if (!FetchHubInfo(authToken.c_str())) {
+  if (!FetchHubInfo(authToken.c_str(), generation)) {
     // Back off on failure so an unreachable backend isn't polled on every update tick.
     s_hubInfoBackoff.backOff(OpenShock::millis());
     return;
@@ -451,6 +481,7 @@ void GatewayConnectionManager::Update()
   }
 
   s_retiredClients.reap();
+  NetworkManager::Update();
   reconcileConnectivity();
 
   if (s_retryResetRequested.exchange(false)) {

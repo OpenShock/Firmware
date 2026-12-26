@@ -28,6 +28,7 @@ static std::atomic<ScanState> s_state = ScanState::Idle;
 // Set on the event loop, consumed by ProcessEvents() on the worker task
 static std::atomic<bool> s_scanDonePending           = false;
 static std::atomic<bool> s_scanAbortedPending        = false;
+static std::atomic<bool> s_scanFailedPending         = false;
 static OpenShock::WiFiScanManager::WakeWorker s_wake = nullptr;
 // Only written before Init() (by the task that runs it), read-only afterwards
 static std::vector<OpenShock::WiFiScanManager::StatusChangedHandler> s_statusChangedHandlers;
@@ -108,7 +109,6 @@ static void wifiEventHandler(void* arg, esp_event_base_t base, int32_t id, void*
 {
   (void)arg;
   (void)base;
-  (void)data;
 
   // Default event loop: only flag the work and wake the worker. Fetching records, the handlers' config lookups and
   // portal broadcasts would otherwise delay every WiFi and IP event behind them.
@@ -120,6 +120,15 @@ static void wifiEventHandler(void* arg, esp_event_base_t base, int32_t id, void*
       ScanState expected = ScanState::Stopping;
       if (s_state.compare_exchange_strong(expected, ScanState::Idle) || expected == ScanState::Idle) {
         esp_wifi_clear_ap_list();
+        break;
+      }
+      // A scan the driver gave up on found only part of what is in range, or nothing
+      if (const auto* done = static_cast<const wifi_event_sta_scan_done_t*>(data); done != nullptr && done->status != 0) {
+        esp_wifi_clear_ap_list();
+        if (s_state.exchange(ScanState::Idle) == ScanState::Scanning) {
+          s_scanFailedPending.store(true, std::memory_order_relaxed);
+          s_wake();
+        }
         break;
       }
       s_scanDonePending.store(true, std::memory_order_relaxed);
@@ -142,6 +151,11 @@ void WiFiScanManager::ProcessEvents()
 {
   if (s_scanAbortedPending.exchange(false, std::memory_order_relaxed)) {
     notifyStatusChangedHandlers(WiFiScanStatus::Aborted);
+  }
+
+  if (s_scanFailedPending.exchange(false, std::memory_order_relaxed)) {
+    OS_LOGW(TAG, "Scan failed");
+    notifyStatusChangedHandlers(WiFiScanStatus::Error);
   }
 
   if (s_scanDonePending.exchange(false, std::memory_order_relaxed)) {
