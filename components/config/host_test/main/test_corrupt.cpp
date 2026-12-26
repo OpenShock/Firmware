@@ -404,8 +404,18 @@ TEST_CASE("Out-of-range JSON values are not stored", "[config][corrupt][json]")
 {
   InitDefault();
 
-  // txPin outside uint8 / not a real GPIO -> board default; id not a number -> the lowest free one.
-  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":300},"wifi":{"credentials":[{"id":"x","ssid":"ok"}]},"otaUpdate":{"checkInterval":70000,"updateChannel":"nightly"}})"));
+  for (const char* doc : {
+         R"({"wifi":{"credentials":[{"id":"x","ssid":"ok"}]}})",
+         R"({"wifi":{"credentials":[{"ssid":"123456789012345678901234567890123"}]}})",
+         R"({"wifi":{"credentials":[{"ssid":"ok","password":"12345678901234567890123456789012345678901234567890123456789012345"}]}})",
+         R"({"wifi":{"hostname":false,"credentials":[]}})",
+         R"({"wifi":{"accessPointSSID":null,"credentials":[]}})",
+       }) {
+    TEST_ASSERT_FALSE_MESSAGE(Config::SaveFromJSON(doc), doc);
+  }
+
+  // An omitted id is assigned automatically.
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":300},"wifi":{"credentials":[{"ssid":"ok"}]},"otaUpdate":{"checkInterval":70000,"updateChannel":"nightly"}})"));
 
   const Full loaded = Snapshot();
   TEST_ASSERT_EQUAL_INT(OPENSHOCK_RF_TX_GPIO, loaded.rf.txPin);

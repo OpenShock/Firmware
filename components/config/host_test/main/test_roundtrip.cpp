@@ -365,3 +365,15 @@ TEST_CASE("rawconfig get and set round trip the whole config", "[config][roundtr
   TEST_ASSERT_EQUAL_size_t(before, UsedEntries());
   AssertConfigEqual(MakeSampleConfig(), Snapshot());
 }
+
+TEST_CASE("Changing backend domains unlinks the hub across a restart", "[config][backend]")
+{
+  InitDefault();
+  TEST_ASSERT_TRUE(Config::SetBackendConfig({"api.example.org", "saved-token"}));
+  TEST_ASSERT_TRUE(Config::SetBackendDomain("api.example.org"));
+  TEST_ASSERT_TRUE(Config::HasBackendAuthToken());
+  TEST_ASSERT_TRUE(Config::SetBackendDomain("other.example.org"));
+  TEST_ASSERT_FALSE(Config::HasBackendAuthToken());
+  Reload();
+  TEST_ASSERT_FALSE(Config::HasBackendAuthToken());
+}

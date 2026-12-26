@@ -107,6 +107,9 @@ std::string OpenShock::Config::GetBackendDomain()
 bool OpenShock::Config::SetBackendDomain(std::string domain)
 {
   return s_section.Update([&](BackendConfig& backend) {
+    if (domain != backend.domain) {
+      backend.authToken.clear();
+    }
     backend.domain = std::move(domain);
     return true;
   });

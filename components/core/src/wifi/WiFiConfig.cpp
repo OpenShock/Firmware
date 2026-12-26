@@ -62,9 +62,10 @@ bool WiFiConfig::FromJSON(JSON::JsonView json)
     return *done;
   }
 
-  accessPointSSID = json["accessPointSSID"].tryGetStr().value_or(CONFIG_OPENSHOCK_FW_AP_PREFIX);
-
-  hostname = json["hostname"].tryGetStr().value_or(CONFIG_OPENSHOCK_FW_HOSTNAME);
+  if (!Parse::JsonString(accessPointSSID, json, "accessPointSSID", CONFIG_OPENSHOCK_FW_AP_PREFIX, TAG)
+      || !Parse::JsonString(hostname, json, "hostname", CONFIG_OPENSHOCK_FW_HOSTNAME, TAG)) {
+    return false;
+  }
 
   JSON::JsonView credentialsListJson = json["credentials"];
   if (!credentialsListJson.valid()) {

@@ -69,7 +69,15 @@ bool WiFiCredentials::FromJSON(JSON::JsonView json)
     return *done;
   }
 
-  id = json["id"].tryGetU8().value_or(0);
+  id = 0;  // absent: the section picks one
+  if (JSON::JsonView idJson = json["id"]; idJson.valid()) {
+    auto parsedId = idJson.tryGetU8();
+    if (!parsedId) {
+      OS_LOGE(TAG, "id is not a number from 0 to 255");
+      return false;
+    }
+    id = *parsedId;
+  }
 
   if (!Parse::JsonString(ssid, json, "ssid", "", TAG) || !Parse::JsonString(password, json, "password", "", TAG)) {
     return false;
@@ -88,8 +96,8 @@ bool WiFiCredentials::FromJSON(JSON::JsonView json)
     }
   }
 
-  if (ssid.empty()) {
-    OS_LOGE(TAG, "ssid is empty");
+  if (ssid.empty() || ssid.size() > 32 || password.size() > 64) {
+    OS_LOGE(TAG, "Invalid WiFi credential length");
     return false;
   }
 
