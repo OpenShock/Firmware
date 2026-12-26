@@ -356,6 +356,9 @@ importers:
       eslint-plugin-svelte:
         specifier: ^3.24.1
         version: 3.24.1(eslint@10.16.0(jiti@2.7.0))(svelte@5.59.2(@typescript-eslint/types@8.74.0))
+      jsdom:
+        specifier: ^31.0.1
+        version: 31.0.1
       layerchart:
         specifier: ^2.15.0
         version: 2.15.0(svelte@5.59.2(@typescript-eslint/types@8.74.0))
