@@ -70,7 +70,7 @@ idf_component_register(
 # faults.cpp
 foreach(_function
     esp_partition_find_first esp_partition_erase_range esp_partition_read
-    nvs_flash_init_partition nvs_open_from_partition nvs_set_u8 nvs_set_blob nvs_set_str nvs_get_str
+    nvs_flash_init_partition nvs_open_from_partition nvs_set_u8 nvs_set_blob nvs_set_str nvs_get_str nvs_get_blob
     esp_restart xTaskGetTickCount)
   target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=${_function}")
 endforeach()

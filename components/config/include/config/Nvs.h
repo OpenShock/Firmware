@@ -65,7 +65,7 @@ namespace OpenShock::Config::Nvs {
     [[nodiscard]] Result GetI8(const char* key, int8_t& out) const;
     [[nodiscard]] Result GetU16(const char* key, uint16_t& out) const;
     [[nodiscard]] Result GetI32(const char* key, int32_t& out) const;
-    [[nodiscard]] Result GetStr(const char* key, std::string& out) const;
+    [[nodiscard]] Result GetStr(const char* key, std::string& out, bool missingOnTypeMismatch = false) const;
     [[nodiscard]] Result GetBlob(const char* key, std::vector<uint8_t>& out) const;
 
     [[nodiscard]] bool SetU8(const char* key, uint8_t value);

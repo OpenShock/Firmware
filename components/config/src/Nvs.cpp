@@ -145,11 +145,15 @@ Nvs::Result Nvs::Handle::GetI32(const char* key, int32_t& out) const
   return toResult(nvs_get_i32(m_handle, key, &out), key);
 }
 
-Nvs::Result Nvs::Handle::GetStr(const char* key, std::string& out) const
+Nvs::Result Nvs::Handle::GetStr(const char* key, std::string& out, bool missingOnTypeMismatch) const
 {
   if (!Exists()) return Result::Missing;
   size_t length = 0;
-  Result result = toResult(nvs_get_str(m_handle, key, nullptr, &length), key);
+  const esp_err_t err = nvs_get_str(m_handle, key, nullptr, &length);
+  if (missingOnTypeMismatch && err == ESP_ERR_NVS_TYPE_MISMATCH) {
+    return Result::Missing;
+  }
+  Result result = toResult(err, key);
   if (result != Result::Found) {
     return result;
   }

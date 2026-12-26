@@ -184,15 +184,15 @@ void WiFiConfig::Normalize()
 
 bool WiFiConfig::LoadNvs(const char* partition)
 {
-  // A name that does not read is its default and does not fail the section, which would drop the saved networks
+  // A key of the wrong type can use its default. A flash error must block migration and subsequent writes.
   auto handle = Nvs::Handle::OpenForLoad(partition, kNamespaceCfg);
-  if (!handle || !Nvs::Load(*handle, kKeyApSsid, accessPointSSID, CONFIG_OPENSHOCK_FW_AP_PREFIX)) {
-    OS_LOGW(TAG, "Failed to read the access point SSID, using the default");
-    accessPointSSID = CONFIG_OPENSHOCK_FW_AP_PREFIX;
+  if (!handle) {
+    return false;
   }
-  if (!handle || !Nvs::Load(*handle, kKeyHostname, hostname, CONFIG_OPENSHOCK_FW_HOSTNAME)) {
-    OS_LOGW(TAG, "Failed to read the hostname, using the default");
-    hostname = CONFIG_OPENSHOCK_FW_HOSTNAME;
+  accessPointSSID = CONFIG_OPENSHOCK_FW_AP_PREFIX;
+  hostname        = CONFIG_OPENSHOCK_FW_HOSTNAME;
+  if (handle->GetStr(kKeyApSsid, accessPointSSID, true) == Nvs::Result::Error || handle->GetStr(kKeyHostname, hostname, true) == Nvs::Result::Error) {
+    return false;
   }
 
   credentialsList.clear();
@@ -214,11 +214,13 @@ bool WiFiConfig::LoadNvs(const char* partition)
       OS_LOGW(TAG, "Ignoring credential under key %s", key.c_str());
       continue;
     }
-    // One credential that does not read is dropped, not the section: a failed load runs the section on an empty list,
-    // and its next save then sweeps every stored credential that is not in that list
+    // A transient read failure must not free this ID for a new network.
     std::vector<uint8_t> blob;
+    if (handle->GetBlob(key.c_str(), blob) != Nvs::Result::Found) {
+      return false;
+    }
     WiFiCredentials creds;
-    if (handle->GetBlob(key.c_str(), blob) != Nvs::Result::Found || !creds.FromBlob(blob) || creds.id != *id) {
+    if (!creds.FromBlob(blob) || creds.id != *id) {
       OS_LOGW(TAG, "Dropping unreadable credential %s", key.c_str());
       continue;
     }

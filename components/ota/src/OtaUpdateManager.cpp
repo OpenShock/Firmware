@@ -1032,7 +1032,8 @@ void OtaUpdateManager::UnlockFlashWrites()
 
 bool OtaUpdateManager::RequestUpdateCheck()
 {
-  return otaum_try_notify_task(OTA_TASK_EVENT_CHECK_REQUESTED);
+  const auto config = Config::GetOtaUpdateConfig();
+  return config.isEnabled && !config.requireManualApproval && otaum_try_notify_task(OTA_TASK_EVENT_CHECK_REQUESTED);
 }
 
 FirmwareBootType OtaUpdateManager::GetFirmwareBootType()

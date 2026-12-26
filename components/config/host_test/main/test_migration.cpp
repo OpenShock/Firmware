@@ -152,6 +152,18 @@ namespace {
 // The whole way
 // ---------------------------------------------------------------------------
 
+TEST_CASE("A 1.x config with an impossible credential loses only that one", "[config][wifi][legacy]")
+{
+  Full config         = MakeSampleConfig();
+  const auto expected = config;
+  config.wifi.credentialsList.emplace_back(200, std::string(40, 's'), "password1", WIFI_AUTH_WPA2_PSK);
+  config.wifi.credentialsList.emplace_back(201, "net", std::string(70, 'p'), WIFI_AUTH_WPA2_PSK);
+  LegacyHub(Serialize(config));
+  Reload();
+  TEST_ASSERT_EQUAL_STRING("nvs", Config::StorageLabel());
+  AssertConfigEqual(expected, Snapshot());
+}
+
 TEST_CASE("A 1.x config goes through the shared nvs into cfg", "[config][migration]")
 {
   LegacyHub(kFile);
@@ -559,6 +571,18 @@ TEST_CASE("A factory reset leaves no secret on flash and does not import the 1.x
   // And one that cannot erase says so
   Faults::erase = {.where = "nvs", .count = Faults::kAlways};
   TEST_ASSERT_FALSE(Config::FactoryReset());
+}
+
+TEST_CASE("An unreadable saved WiFi credential cannot be replaced by reusing its ID", "[config][migration]")
+{
+  InitWith(MakeSampleConfig());
+  Faults::nvsGet = {.where = "1", .count = Faults::kAlways};
+  Reload();
+  TEST_ASSERT_FALSE(Config::IsMigrationComplete());
+  TEST_ASSERT_EQUAL_UINT8(0, Config::AddWiFiCredentials("New", "password", WIFI_AUTH_WPA2_PSK));
+  Faults::nvsGet = {};
+  Reload();
+  AssertConfigEqual(MakeSampleConfig(), Snapshot());
 }
 
 TEST_CASE("Saving a section that did not load does not delete what is stored", "[config][migration]")

@@ -47,16 +47,6 @@ TEST_CASE("An import takes credentials at the length limits", "[config][wifi]")
   TEST_ASSERT_TRUE(Config::SaveFromJSON(Document(R"({"ssid":"open"})")));
 }
 
-TEST_CASE("A 1.x config with an impossible credential loses only that one", "[config][wifi][legacy]")
-{
-  Full config         = MakeSampleConfig();
-  const auto expected = config;
-  config.wifi.credentialsList.emplace_back(200, std::string(40, 's'), "password1", WIFI_AUTH_WPA2_PSK);
-  config.wifi.credentialsList.emplace_back(201, "net", std::string(70, 'p'), WIFI_AUTH_WPA2_PSK);
-  TEST_ASSERT_TRUE(InitFromLegacy(Serialize(config)));
-  AssertConfigEqual(expected, Snapshot());
-}
-
 TEST_CASE("An unreadable hostname does not cost the saved networks", "[config][wifi]")
 {
   const Full before = MakeSampleConfig();

@@ -58,6 +58,12 @@ esp_err_t __wrap_nvs_set_str(nvs_handle_t handle, const char* key, const char* v
   return Faults::nvsSet.hit(key) ? Faults::nvsSet.error : __real_nvs_set_str(handle, key, value);
 }
 
+esp_err_t __real_nvs_get_blob(nvs_handle_t handle, const char* key, void* out, size_t* length);
+esp_err_t __wrap_nvs_get_blob(nvs_handle_t handle, const char* key, void* out, size_t* length)
+{
+  return Faults::nvsGet.hit(key) ? Faults::nvsGet.error : __real_nvs_get_blob(handle, key, out, length);
+}
+
 esp_err_t __real_nvs_get_str(nvs_handle_t handle, const char* key, char* out, size_t* length);
 esp_err_t __wrap_nvs_get_str(nvs_handle_t handle, const char* key, char* out, size_t* length)
 {
