@@ -77,6 +77,19 @@ bodies and a SHA-256 over the whole image (header included, its own field zeroed
 The same image serves every board. The OTA update skips flashing it when the hash on flash already matches the
 release's.
 
+There is one copy, so an update writes it only after the new app was downloaded and checked, and only once the image's
+header is one this firmware can read. Before the first erase it sets `www_repair` in the `ota` namespace, which the new
+app clears when it validates itself. Until then, whichever app is running downloads the image of its own version again,
+independent of update checks, unless updates are disabled or paused. An image that doesn't validate at startup is
+restored the same way. A hub that is offline has no portal in the meantime.
+
+## Update state
+
+Besides its settings, the `ota` namespace records an install in flight: `step`, the slot and version it went to
+(`tgt_slot`, `tgt_ver`, valid while `tgt_update` equals `update_id`) and `failed_ver`, a version that rolled back or
+turned out unusable, which automatic checks skip. These describe the flash, so `jsonconfig` neither shows nor imports
+them (`step` and `update_id` excepted). `components/ota/src/BootPlan.h` is what the next boot makes of them.
+
 Releases publish the image as `www.bin` under the repository server's `staticfs` artifact.
 
 ### www image format

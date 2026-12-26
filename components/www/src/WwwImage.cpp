@@ -118,9 +118,35 @@ Www::Image::Image(std::span<const uint8_t> bytes, uint16_t count, uint32_t dirLe
 {
 }
 
-bool Www::StartsLikeImage(std::span<const uint8_t> bytes)
+std::optional<Www::ParseError> Www::CheckHeader(std::span<const uint8_t> bytes, std::size_t capacity)
 {
-  return bytes.size() >= sizeof(kMagic) && readU32(bytes.data()) == kMagic;
+  if (bytes.size() < kHeaderSize) {
+    return ParseError::TooShort;
+  }
+  if (readU32(bytes.data()) != kMagic) {
+    return ParseError::BadMagic;
+  }
+  if (readU16(bytes.data() + 4) != kVersion) {
+    return ParseError::BadVersion;
+  }
+  const uint32_t imageLen = readU32(bytes.data() + kImageLenOffset);
+  if (imageLen % kAlign != 0 || imageLen < kHeaderSize || imageLen > capacity) {
+    return ParseError::BadLength;
+  }
+  for (std::size_t i = kReservedOffset; i < kHeaderSize; ++i) {
+    if (bytes[i] != 0) {
+      return ParseError::BadReserved;
+    }
+  }
+  const uint16_t count  = readU16(bytes.data() + 6);
+  const uint32_t dirLen = readU32(bytes.data() + 8);
+  if (dirLen % kAlign != 0 || dirLen < kNodeSize * count || dirLen > imageLen - kHeaderSize) {
+    return ParseError::BadDirectory;
+  }
+  if (count == 0) {
+    return ParseError::BadTree;  // no root
+  }
+  return std::nullopt;
 }
 
 std::expected<Www::Image, Www::ParseError> Www::Image::Parse(std::span<const uint8_t> bytes)

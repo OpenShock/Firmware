@@ -38,6 +38,9 @@ namespace OpenShock::OtaUpdateManager {
   bool RequestUpdateCheck();
 
   FirmwareBootType GetFirmwareBootType();
+  /// @brief Whether this boot is a trial of newly installed firmware, to be ended with ValidateApp() or
+  ///        InvalidateAndRollback(). Also the case under a bootloader without rollback support, which boots the image
+  ///        like any other: there a failed setup is rolled back too, but not a crash.
   bool IsValidatingApp();
 
   /// @brief On the first boot of a freshly installed image, whether it was meant for this board.
