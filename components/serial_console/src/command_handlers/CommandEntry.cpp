@@ -1,5 +1,6 @@
 #include "serial_console/command_handlers/CommandEntry.h"
 
+#include "serial/Serial.h"
 #include "serial_console/command_handlers/common.h"
 
 #include <esp_system.h>
@@ -58,5 +59,6 @@ void OpenShock::SerialCmds::ReportSavedAndRestart(bool saved)
     return;
   }
   SERPR_SUCCESS("Saved config, restarting...");
+  OpenShock::Serial::Flush();  // Tools wait for the result line, and a restart drops what is still queued
   esp_restart();
 }
