@@ -75,6 +75,7 @@ namespace ConfigTest {
     const char* readNs    = nullptr;  // opening this namespace to read it fails...
     const char* writeNs   = nullptr;  // ...and this one to write it...
     const char* partition = "cfg";    // ...in this partition
+    int keyWritesLeft     = -1;       // string writes and key erases that still work, in any partition; -1: all of them
   };
 
   // Every section's value at once: what a hub's whole config is. Default-constructed, every member holds its defaults.

@@ -119,6 +119,21 @@ TEST_CASE("jsonconfig set rejects malformed JSON without touching the store", "[
     "{\"wifi\":{\"credentials\":[{\"id\":1,\"ssid\":\"x\"}]",
     "{\"estop\":{\"enabled\":\"yes\"}}",
     "{\"captivePortal\":[]}",
+    "{\"backend\":{\"domain\":5}}",
+    "{\"backend\":{\"domain\":null}}",
+    "{\"backend\":{\"domain\":\"api.example.net\",\"authToken\":12345}}",
+    "{\"backend\":{\"domain\":\"api.example.net\",\"authToken\":null}}",
+    "{\"backend\":{\"domain\":\"api.example.net\",\"authToken\":[\"tok\"]}}",
+    "{\"backend\":{\"domain\":\"api.example.net\",\"authToken\":\"\\uZZZZ\"}}",
+    "{\"wifi\":{\"credentials\":[{\"id\":1,\"ssid\":\"ok\"},{\"id\":2,\"ssid\":\"\"}]}}",
+    "{\"wifi\":{\"credentials\":[{\"id\":1,\"ssid\":\"ok\"},{\"id\":2}]}}",
+    "{\"wifi\":{\"credentials\":[{\"id\":1,\"ssid\":\"ok\"},null]}}",
+    "{\"wifi\":{\"credentials\":[{\"id\":1,\"ssid\":5}]}}",
+    "{\"wifi\":{\"credentials\":[{\"id\":1,\"ssid\":\"ok\",\"password\":12345678}]}}",
+    "{\"wifi\":{\"credentials\":[{\"id\":\"1\",\"ssid\":\"ok\"}]}}",
+    "{\"wifi\":{\"credentials\":[{\"id\":256,\"ssid\":\"ok\"}]}}",
+    "{\"wifi\":{\"credentials\":[{\"id\":1,\"ssid\":\"123456789012345678901234567890123\"}]}}",
+    "{\"wifi\":{\"credentials\":[{\"id\":1,\"ssid\":\"ok\",\"password\":\"12345678901234567890123456789012345678901234567890123456789012345\"}]}}",
     "{\"wifi\":{\"accessPointPassword\":\"1234567\",\"credentials\":[]}}",
     "{\"wifi\":{\"accessPointPassword\":\"caf\\u00e9-latte\",\"credentials\":[]}}",
   };
@@ -256,8 +271,12 @@ TEST_CASE("Out-of-range JSON values are not stored", "[config][corrupt][json]")
 {
   InitDefault();
 
-  // txPin outside uint8 / not a real GPIO -> board default; id outside uint8 -> credentials rejected.
-  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":300},"wifi":{"credentials":[{"id":1,"ssid":"ok"},{"id":"x","ssid":""}]},"otaUpdate":{"checkInterval":70000,"updateChannel":"nightly"}})"));
+  // txPin outside uint8 / not a real GPIO -> board default; a credential that does not parse -> the whole document
+  // refused, since storing the others would delete the network it stood for.
+  TEST_ASSERT_FALSE(Config::SaveFromJSON(R"({"rf":{"txPin":300},"wifi":{"credentials":[{"id":1,"ssid":"ok"},{"id":"x","ssid":""}]},"otaUpdate":{"checkInterval":70000,"updateChannel":"nightly"}})"));
+  AssertConfigEqual(Full(), Snapshot());
+
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":300},"wifi":{"credentials":[{"id":1,"ssid":"ok"}]},"otaUpdate":{"checkInterval":70000,"updateChannel":"nightly"}})"));
 
   const Full loaded = Snapshot();
   TEST_ASSERT_EQUAL_INT(OPENSHOCK_RF_TX_GPIO, loaded.rf.txPin);

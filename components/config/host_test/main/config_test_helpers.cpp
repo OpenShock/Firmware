@@ -19,6 +19,8 @@ static ConfigTest::NvsFaults* s_faults = nullptr;
 extern "C" {
 esp_err_t __real_nvs_flash_init_partition(const char* label);
 esp_err_t __real_nvs_flash_erase_partition(const char* label);
+esp_err_t __real_nvs_set_str(nvs_handle_t handle, const char* key, const char* value);
+esp_err_t __real_nvs_erase_key(nvs_handle_t handle, const char* key);
 esp_err_t __real_nvs_open_from_partition(const char* partition, const char* ns, nvs_open_mode_t mode, nvs_handle_t* out);
 
 esp_err_t __wrap_nvs_flash_init_partition(const char* label)
@@ -46,6 +48,28 @@ esp_err_t __wrap_nvs_open_from_partition(const char* partition, const char* ns, 
     }
   }
   return __real_nvs_open_from_partition(partition, ns, mode, out);
+}
+
+static bool takeKeyWrite()
+{
+  if (s_faults == nullptr || s_faults->keyWritesLeft < 0) {
+    return true;
+  }
+  if (s_faults->keyWritesLeft == 0) {
+    return false;
+  }
+  --s_faults->keyWritesLeft;
+  return true;
+}
+
+esp_err_t __wrap_nvs_set_str(nvs_handle_t handle, const char* key, const char* value)
+{
+  return takeKeyWrite() ? __real_nvs_set_str(handle, key, value) : ESP_FAIL;
+}
+
+esp_err_t __wrap_nvs_erase_key(nvs_handle_t handle, const char* key)
+{
+  return takeKeyWrite() ? __real_nvs_erase_key(handle, key) : ESP_FAIL;
 }
 }
 

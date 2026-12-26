@@ -55,6 +55,20 @@ WiFiConfig::WiFiConfig(std::string_view accessPointSSID, std::string_view access
 {
 }
 
+// 802.11 SSIDs are 1-32 bytes; WPA passphrases are up to 63 characters, or 64 for a raw hex PSK.
+static bool isValidWiFiCredentials(std::string_view ssid, std::string_view password)
+{
+  if (ssid.empty() || ssid.size() > OpenShock::WiFiConstants::kSsidMaxLength) {
+    OS_LOGE(TAG, "Invalid SSID length %zu", ssid.size());
+    return false;
+  }
+  if (password.size() > OpenShock::WiFiConstants::kPskHexLength) {
+    OS_LOGE(TAG, "Invalid password length %zu", password.size());
+    return false;
+  }
+  return true;
+}
+
 bool WiFiConfig::FromJSON(JSON::JsonView json)
 {
   if (auto done = Parse::ObjectOrDefault(*this, json, TAG)) {
@@ -83,9 +97,12 @@ bool WiFiConfig::FromJSON(JSON::JsonView json)
     return false;
   }
 
-  Parse::JsonArray(credentialsList, credentialsListJson);
-
-  return true;
+  // One bad entry refuses the document: storing the rest would delete the saved network it stood for
+  if (!Parse::JsonArray(credentialsList, credentialsListJson)) {
+    OS_LOGE(TAG, "credentials has an invalid entry");
+    return false;
+  }
+  return std::ranges::all_of(credentialsList, [](const WiFiCredentials& creds) { return isValidWiFiCredentials(creds.ssid, creds.password); });
 }
 
 void WiFiConfig::ToJSON(json_gen_str_t* gen, const char* name, bool withSensitiveData) const
@@ -279,20 +296,6 @@ bool WiFiConfig::SaveNvs(const char* partition, const WiFiConfig* previous) cons
     }
   }
   return handle->Commit();
-}
-
-// 802.11 SSIDs are 1-32 bytes; WPA passphrases are up to 63 characters, or 64 for a raw hex PSK.
-static bool isValidWiFiCredentials(std::string_view ssid, std::string_view password)
-{
-  if (ssid.empty() || ssid.size() > OpenShock::WiFiConstants::kSsidMaxLength) {
-    OS_LOGE(TAG, "Invalid SSID length %zu", ssid.size());
-    return false;
-  }
-  if (password.size() > OpenShock::WiFiConstants::kPskHexLength) {
-    OS_LOGE(TAG, "Invalid password length %zu", password.size());
-    return false;
-  }
-  return true;
 }
 
 WiFiConfig OpenShock::Config::GetWiFiConfig()
