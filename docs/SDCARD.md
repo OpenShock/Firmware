@@ -19,7 +19,7 @@ Requirements:
 - No filesystem anywhere on the card. No FAT, exFAT or littlefs, and no FatFs or VFS in the firmware.
 - Logging for weeks to years with no network and no attention.
 - Power loss or card removal at any moment loses at most the block being written and the unflushed RAM queue. Nothing already on the card is lost.
-- Finding the head after a mount takes a fraction of a second on any card size, with no full scan.
+- Finding the head after a mount takes a fraction of a second on any card size. Only damage near the head makes it longer, and even then the hub does not read all of a large ring.
 - The hub formats a card only on an explicit request. It never writes to a card it did not format.
 - Coredumps captured in internal flash are copied to the card.
 - Logging never blocks the code that logs. When the card is slow, absent or full of errors, records are dropped and the drops are counted.
@@ -212,13 +212,22 @@ Write rules:
 
 Head recovery at mount uses binary search over lap numbers. Define `lap(p)` as `seq / N` for a valid block at position p, and −1 for an invalid one. The test "`lap(p)` equals the current lap K" is true for positions 0 to head and false after them. Blocks from the previous lap, never-written blocks and a torn block at head + 1 all fail it the same way, so a binary search finds the boundary.
 
-1. Read position 0. If it is valid, K = lap(0). Binary search for the last position p with lap(p) = K; that position is the head.
-2. If position 0 is invalid, read position N − 1. If that is valid, the head is N − 1: position 0 was torn at the start of a new lap.
-3. If both are invalid, the ring is empty. The next write is seq 0, boot 0, at position 0.
-4. Verify the result. The head must be valid. The block after it must not continue its sequence. A sample of 64 evenly spaced positions must all be consistent: lap K at or before the head, lap K − 1 or invalid after it.
-5. If verification fails, which only happens when blocks in the middle of the ring are damaged, fall back to a full linear scan. The head is the valid block with the highest seq. Log a recovery note, and show the recovering state on the LED while the scan runs, since on a 32 GB card it takes minutes.
+Every read takes 8 blocks at once, so that a few damaged ones neither hide the head nor decide the direction of the search.
 
-The normal path costs about 26 binary-search reads plus 64 probe reads, which is milliseconds. After recovery the writer continues at `seq(head) + 1`. The boot counter is `boot(head) + 1` when the mount happens at boot, or the in-RAM value when the same card is reinserted during a boot.
+1. Read the first 8 positions. The newest valid block among them gives K. Binary search for the last position with lap K; that position is the head.
+2. If none of them is valid, read the last 8 positions. If one of those is valid, the head is among them: the start of the ring was torn at the start of a new lap.
+3. If both are invalid, the ring looks empty. The next write is then seq 0, boot 0, at position 0.
+4. Check the result. Damage can only make the search stop too early, so what matters is whether anything newer follows. Read on from the head:
+   - An older block confirms the head, because the writer has not reached that position yet.
+   - A newer block means the search was misled.
+   - Up to 64 invalid blocks in a row can be a torn write. If the ring has wrapped, more than that is damage, since the previous lap wrote every position. On the first lap those positions were simply never written, so sample the rest of the ring, at steps of a quarter of the distance from the head but at most 1/64 of the ring.
+5. If newer blocks may follow, scan. Read evenly spaced samples of the whole ring, and from the newest one read on block by block until an older block follows, or a gap of two sample distances. Rings of up to 65,536 blocks are read completely.
+
+The normal path costs about 26 search reads and 8 to 120 check reads, which is well under a second. A scan of a 32 GB card takes about 10,000 reads of 4 KiB, estimated at 5 to 30 s depending on the bus. It runs on the storage task, so nothing else on the hub waits for it. Removing the card stops the scan. So do `sd format` and `sd eject`, neither of which needs its result.
+
+Bounded recovery has a limit: valid blocks can go unnoticed if they follow a damaged stretch that is several times longer than they are and that the samples fall into. The writer then overwrites them.
+
+After recovery the writer continues at `seq(head) + 1`. The boot counter is `boot(head) + 1` when the mount happens at boot, or the in-RAM value when the same card is reinserted during a boot and its head block still carries that value. If another hub used the card in between, it is `boot(head) + 1` again.
 
 ## Write path
 
@@ -231,9 +240,9 @@ The code that logs never waits on the card. Records go into a RAM queue, and one
   - the buffer is full;
   - 2 s have passed since the oldest unflushed record;
   - a record at error level arrives;
-  - an explicit flush (unmount, or the shutdown handler registered with `esp_register_shutdown_handler`, bounded to 200 ms).
+  - an explicit flush (unmount, or the shutdown handler registered with `esp_register_shutdown_handler`, bounded to 200 ms). It takes the records that are queued at that moment along; at shutdown, as many as 100 ms allow.
 - Each flush finishes the current block and writes all finished blocks in one `sdmmc_write_sectors` call.
-- Errors: on a failed write, reinit the card once and retry. A second failure marks the card failed, stops the writer, and shows the failure on the LED and in the portal. Records keep being dropped and counted until the card is reinserted.
+- Errors: on a failed write, reinit the card once and retry, but only if it is still the same card: the same CID, and still ours with the same epoch and geometry. Any other card is left alone and goes through the insertion path. A second failure marks the card failed, stops the writer, and shows the failure on the LED and in the portal. Records keep being dropped and counted until the card is reinserted. Records already taken from the queue that never reached the card count as dropped too, and so do the counts of a DROPPED record that was lost with them.
 - Timing: the SD card sits on its own peripheral (SDMMC, or SPI2/SPI3 for SPI mode), not on the flash bus. Card writes don't turn off the flash cache, so they don't disturb RMT or other ISRs the way internal flash writes do.
 
 The flush interval decides how much is lost on a crash. The coredump covers the crash itself, and error-level records are flushed immediately. A quiet hub writes nothing, because blocks are only written when there are records to write.
@@ -261,11 +270,11 @@ Format runs only from an explicit action: a portal button whose confirmation sho
 
 That is about 2,060 sector writes, finished well within a second. An interrupted format leaves either no valid MBR or superblock copies that disagree, so the card classifies as foreign and the person formats it again. A half-formatted card is never taken for a valid one.
 
-Safe removal: a portal button, the serial command `sd eject`, or a long press of the button. The hub stops accepting records into the card path, flushes, writes UNMOUNT, waits for the write to finish, shuts down the host, and shows "safe to remove" on the LED.
+Safe removal: a portal button, the serial command `sd eject`, or a long press of the button. The hub writes the records that are queued at that moment, then UNMOUNT, waits for the write to finish, shuts down the host, and shows "safe to remove" on the LED.
 
-Surprise removal: when card detect deasserts, the writer stops immediately and the host is shut down. Queued records stay in RAM; if the queue fills, records are dropped and counted. A dump copy in progress is abandoned. The coredump is still in internal flash and is retried on the next mount.
+Surprise removal: when card detect deasserts, the writer stops immediately and the host is shut down. Queued records stay in RAM; if the queue fills, records are dropped and counted. Records that were packed into blocks but not written yet are lost, and counted. A dump copy in progress is abandoned. The coredump is still in internal flash and is retried on the next mount.
 
-Reinsertion goes through the full insertion path again, because it may be a different card. The hub writes MOUNT with reason 2. The boot counter carries on if the card's epoch matches the card that was removed. Otherwise it is that card's head boot + 1.
+Reinsertion goes through the full insertion path again, because it may be a different card. The hub writes MOUNT with reason 2. The boot counter carries on if the card's epoch matches the card that was removed and no other hub has written to it since. Otherwise it is that card's head boot + 1.
 
 Card detect is required. A board without a card-detect pin is not supported, because removal could not be told apart from a dead card.
 
@@ -297,20 +306,20 @@ Slot header:
 | 0x0A4 | 344 | reserved | 0 |
 | 0x1FC | 4 | crc32 | over 0x000 to 0x1FB |
 
-The object with sequence `s` lives in slot `s mod 255`, so the oldest dump is overwritten once 255 are stored. At mount the firmware reads all 255 headers, which is 255 single-sector reads and takes tens of milliseconds. A slot counts only if its magic, epoch and header CRC match and `seq mod 255` equals its index. The head is the valid slot with the highest seq; if no slot is valid, the next seq is 0. The firmware doesn't check data CRCs at mount; the reader does.
+The object with sequence `s` lives in slot `s mod 255`, so the oldest dump is overwritten once 255 are stored. At mount the firmware reads all 255 headers, which is 255 single-sector reads and takes tens of milliseconds. A slot counts only if its magic, epoch and header CRC match and `seq mod 255` equals its index. The head is the valid slot with the highest seq; if no slot is valid, the next seq is 0. The firmware doesn't check data CRCs at mount, only when it is about to rely on a stored dump (step 2 below); the reader checks them all.
 
-Storing a coredump runs after the mount at boot, before WiFi starts. It also runs at any later mount while a dump is still waiting in internal flash.
+Storing a coredump runs after the mount at boot, on the storage task. It also runs at any later mount while a dump is still waiting in internal flash.
 
 1. `esp_core_dump_image_check()` reports a valid dump, and `esp_core_dump_image_get()` gives its address and size.
-2. Dedupe: if the head slot already has the same `app_elf_sha256`, `size` and data CRC, skip to step 7. This covers a crash between commit and the log record.
+2. Dedupe: if the head slot already has the same `app_elf_sha256`, `size` and data CRC, and its data read back from the card has that CRC, skip to step 7. This covers a crash between commit and the log record.
 3. Target slot `(head_seq + 1) mod 255`. Write a zeroed sector over its header, which invalidates the old object in that slot.
 4. Copy the data from the coredump partition in 4 KiB reads (`esp_partition_read`) to slot sectors 1 onward, using multi-sector writes and computing the CRC as it goes.
-5. Write the header with `data_crc32`. This is the commit.
-6. Read back the header and the data, and check both CRCs.
+5. Read the data back and check its CRC. On a mismatch, stop here: the slot stays invalid.
+6. Write the header with `data_crc32`. This is the commit. Read it back; if it differs, zero it again.
 7. Append DUMP\_STORED to the log and flush it.
 8. Erase the dump from internal flash (`esp_core_dump_image_erase()`), but only after every sink has it. If backend upload is configured, wait until the upload has succeeded too.
 
-Power loss or removal during steps 3 to 6 leaves the slot with an invalid header or a data CRC mismatch. Readers skip it, the dump is still in flash, and the next mount retries into the same slot, because the head hasn't moved.
+Power loss or removal during steps 3 to 6 leaves the slot with an invalid header, or with a valid one in front of data that was already checked. Readers skip an invalid one, the dump is still in flash, and the next mount retries into the same slot, because the head hasn't moved.
 
 ## Timestamps
 
@@ -329,7 +338,7 @@ Current boards have no RTC, so every time on the card is uptime first, with wall
 Commands:
 
 - `sdlog.py list`: removable disks, and whether each one looks like an OpenShock card. Needs admin.
-- `sdlog.py image <device> <dir>`: copies the MBR, both superblocks, the valid dump slots and the used part of the log ring into image files. Before the ring has wrapped, "used" means blocks 0 to head only, so a fresh 128 GB card images in seconds. Needs admin; this is the only privileged step.
+- `sdlog.py image <device> <dir>`: copies the MBR, both superblocks, the valid dump slots and the used part of the log ring into image files. Before the ring has wrapped, "used" means blocks 0 to head only, so a fresh 128 GB card images in seconds. The directory must be new or empty, so that two cards never end up in one image. Needs admin; this is the only privileged step.
 - `sdlog.py dump <device-or-image-dir> <outdir>`: parses and writes the outputs below. Runs unprivileged on an image.
 
 Raw device paths:
@@ -340,7 +349,7 @@ Raw device paths:
 | macOS | `/dev/rdiskN` | run with sudo; click Ignore on the "not readable" dialog, never Initialize |
 | Windows | `\\.\PhysicalDriveN` | run from an administrator terminal; no drive letter is assigned |
 
-Logs: the reader classifies the card and recovers the head with the firmware's algorithm. The oldest block is at head + 1 if that position holds a valid block from the previous lap; otherwise it is position 0. From there it walks to the head, checks every block, and reports seq gaps (torn or damaged blocks) separately from blocks that belong to another epoch.
+Logs: the reader classifies the card and recovers the head with the firmware's algorithm. Once the ring has wrapped, the oldest block is at head + 1, whether or not that very block is intact; before that it is position 0. From there it walks to the head, checks every block, and reports seq gaps (torn or damaged blocks) separately from blocks that belong to another epoch. It goes over the log twice, first for the TIME\_SYNC records and then to write the output, and holds neither the ring nor the records in memory.
 
 Dumps: each valid slot has its data CRC checked and is written out as `coredumps/b<origin_boot>_<seq>.elf`. The reader matches `app_elf_sha256` against the per-variant release ELFs (`OpenShock_<variant>_<version>.elf`). The dump then decodes with `esp-coredump info_corefile --core <dump.elf> --core-format elf <app.elf>`.
 
@@ -397,6 +406,7 @@ the design above:
   uses SPI mode on SPI2. Card detect stays in `SdStorage` (debounced), not in the driver.
 - **Dump copy reads** use `esp_flash_read` on the address `esp_core_dump_image_get()` returns, in 512-byte reads,
   rather than 4 KiB `esp_partition_read`s; data still goes to the card in 8-sector multi-block writes.
+- **Requests** (`sd format`, `sd eject`) time out after 60 s and 5 s. One that has not started by then is withdrawn.
 - **Configuration.** Bus, pins, card-detect polarity, clock limit and queue size are Kconfig options under
   `CONFIG_OPENSHOCK_DIAG_SDCARD` (off by default). Card detect is required at build time.
 - **Not built yet:** the LED states (needs formatting, recovering, safe to remove, failed) and everything in the

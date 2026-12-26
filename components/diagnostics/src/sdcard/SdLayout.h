@@ -157,6 +157,8 @@ namespace OpenShock::Diagnostics::SdCard {
 
     uint32_t RingLba(uint32_t position) const { return kLogPartitionLba + kRingDataStart + position; }
     static uint32_t SlotLba(uint32_t slot) { return kDumpPartitionLba + kDumpDataStart + slot * kSlotSectors; }
+
+    bool operator==(const Geometry&) const = default;
   };
 
   /// @brief The layout of a card of `cardSectors`; nullopt if it is smaller than 1 GiB.
@@ -193,13 +195,26 @@ namespace OpenShock::Diagnostics::SdCard {
     bool empty;     // No valid block: the next write is seq 0, boot 0
     uint64_t seq;   // Of the head block
     uint32_t boot;  // Of the head block
-    bool fullScan;  // Verification failed and the head came from a linear scan
+    bool scanned;   // Newer blocks turned up past the head the search found, and it came from a sampled scan
   };
 
-  /// @brief Finds the newest block: a binary search over lap numbers, verified with 64 probes, falling back to a full
-  ///        linear scan when blocks in the middle of the ring are damaged. nullopt on a read error.
-  /// @param onFullScan Called once before a full scan starts (it can take minutes on a large card).
-  std::optional<RingHead> RecoverHead(BlockDevice& device, const Geometry& geometry, Util::FunctionRef<void()> onFullScan);
+  inline constexpr std::size_t kRecoveryWindow = 8;  // Blocks per read during head recovery
+
+  /// @brief Finds the newest block: a binary search over lap numbers, then a look past the result. If damage misled the
+  ///        search, samples the whole ring and reads on from the newest sample ("Ring" in docs/SDCARD.md).
+  /// @param scratch Read buffer of at least kRecoveryWindow blocks (DMA-capable on the device).
+  /// @param onScan Called before every read of the scan, which can take tens of seconds on a large card. Returning false
+  ///        gives up.
+  /// @return nullopt on a read error, or when `onScan` gave up.
+  std::optional<RingHead> RecoverHead(BlockDevice& device, const Geometry& geometry, std::span<LogBlock> scratch, Util::FunctionRef<bool()> onScan);
+
+  /// @brief Log and time sync records that never reached the card, as a Dropped record counts them.
+  struct UnwrittenRecords {
+    uint32_t records         = 0;
+    uint32_t bytes           = 0;
+    uint32_t reportedRecords = 0;  // Counts carried by Dropped records that were not written either
+    uint32_t reportedBytes   = 0;
+  };
 
   /// @brief Packs records into blocks and appends them to the ring. Holds up to `buffer.size()` blocks; Flush() writes
   ///        them in one multi-sector write (two where the ring wraps) and never touches a block once written.
@@ -210,6 +225,7 @@ namespace OpenShock::Diagnostics::SdCard {
 
     /// @brief Continues after `head` (or at seq 0) with boot counter `boot`.
     void Open(BlockDevice& device, const Geometry& geometry, const RingHead& head, uint32_t boot);
+    /// @brief Forgets what was not flushed; Unwritten() says beforehand what that is.
     void Close();
     bool IsOpen() const { return m_device != nullptr; }
 
@@ -224,6 +240,7 @@ namespace OpenShock::Diagnostics::SdCard {
     bool AddTimeSync(int64_t unixUs, TimeSource source, uint64_t uptimeMs);
 
     bool HasPending() const { return m_sealed != 0 || m_fill != 0; }
+    const UnwrittenRecords& Unwritten() const { return m_unwritten; }
     /// @brief Uptime of the oldest record not yet written.
     uint64_t OldestPendingUptimeMs() const { return m_blocks[0].uptimeMs; }
 
@@ -236,6 +253,8 @@ namespace OpenShock::Diagnostics::SdCard {
     uint32_t Epoch() const { return m_geometry.epoch; }
 
   private:
+    void countUnwritten(std::size_t bytes);
+
     // Room left in the current block, which is started if there is none yet. 0 when the buffer is full.
     std::size_t room(uint64_t uptimeMs, bool newBlock);
     uint8_t* reserve(RecordType type, uint8_t flags, std::size_t len);
@@ -248,7 +267,20 @@ namespace OpenShock::Diagnostics::SdCard {
     uint32_t m_boot    = 0;
     uint32_t m_sealed  = 0;  // Finished blocks at the front of the buffer
     std::size_t m_fill = 0;  // Payload bytes in the current block, m_blocks[m_sealed]; 0 when it is not started
+    UnwrittenRecords m_unwritten {};
   };
+
+  enum class FlushResult : uint8_t {
+    Ok,
+    Failed,         // The card could not be written, even after a reconnect
+    DifferentCard,  // The reconnect found another card, which was not written to
+  };
+
+  /// @brief Flushes the ring. If that fails, reconnects to the card and tries once more, but only on the very card the
+  ///        ring was opened on: the same CID, still ours, and with the same geometry and epoch.
+  /// @param id The card's identity when the ring was opened.
+  /// @param reconnect Re-initialises the card; false if there is none, or it does not respond.
+  FlushResult FlushOrReconnect(LogRing& ring, BlockDevice& device, const Geometry& geometry, const CardId& id, Util::FunctionRef<bool()> reconnect);
 
   /// @brief Produces `len` bytes of the object starting at `offset`.
   using ObjectReader = Util::FunctionRef<bool(uint32_t offset, uint8_t* out, std::size_t len)>;
@@ -263,8 +295,12 @@ namespace OpenShock::Diagnostics::SdCard {
     const std::optional<SlotHeader>& Head() const { return m_head; }
     uint64_t NextSeq() const { return m_head ? m_head->seq + 1 : 0; }
 
+    /// @brief Whether the head slot holds this very object, its data read back from the card and checked. The header alone
+    ///        is no proof of that.
+    bool HeadHolds(uint32_t size, uint32_t dataCrc32, std::span<const uint8_t, 32> appElfSha256, std::span<uint8_t> scratch);
+
     /// @brief Stores an object of `size` bytes in slot NextSeq() % 255: invalidates the slot's header, copies the data,
-    ///        commits the header, then reads both back and checks their CRCs. `header` supplies the descriptive fields;
+    ///        reads it back and checks its CRC, and only then commits the header. `header` supplies the descriptive fields;
     ///        magic, epoch, seq, size and the CRCs are filled in. `scratch` must hold at least 8 sectors.
     /// @return The stored header, nullopt on any failure (the head then stays where it was).
     std::optional<SlotHeader> Store(SlotHeader header, uint32_t size, ObjectReader reader, std::span<uint8_t> scratch);
@@ -273,6 +309,8 @@ namespace OpenShock::Diagnostics::SdCard {
     static std::optional<uint32_t> Checksum(uint32_t size, ObjectReader reader, std::span<uint8_t> scratch);
 
   private:
+    std::optional<uint32_t> storedChecksum(uint32_t slot, uint32_t size, std::span<uint8_t> scratch);
+
     BlockDevice* m_device = nullptr;
     Geometry m_geometry {};
     std::optional<SlotHeader> m_head;

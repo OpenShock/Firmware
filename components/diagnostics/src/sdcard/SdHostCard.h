@@ -27,6 +27,7 @@ namespace OpenShock::Diagnostics::SdCard {
 
     bool Ready() const { return m_sectors != 0; }
 
+    CardId Id() const override;
     uint32_t SectorCount() const override { return m_sectors; }
     bool ReadSector(uint32_t lba, uint8_t* out) override { return ReadSectors(lba, out, 1); }
     bool WriteSector(uint32_t lba, const uint8_t* data) override { return WriteSectors(lba, data, 1); }

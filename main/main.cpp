@@ -133,8 +133,7 @@ extern "C" void app_main()
   OpenShock::Config::Init();
 
 #if CONFIG_OPENSHOCK_DIAG
-  // After the config, which holds the upload opt-ins, and before WiFi: with the SD card this mounts the card and copies a
-  // pending crash dump to it.
+  // Read upload preferences before WiFi starts. The storage task mounts the card and copies any pending dump.
   OpenShock::Diagnostics::Init();
 #endif
 
