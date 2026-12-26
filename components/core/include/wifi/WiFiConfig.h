@@ -77,6 +77,9 @@ namespace OpenShock::Config {
   bool SetWiFiAccessPointPassword(std::string password);
   /// @brief Back to the build's default password (CONFIG_OPENSHOCK_FW_AP_PASSWORD), as a factory reset does.
   bool ResetWiFiAccessPointPassword();
+  /// @brief Sets the SSID and password (those given) in one update: on a refused value or a failed save, neither
+  ///        changes.
+  bool SetWiFiAccessPoint(std::optional<std::string> ssid, std::optional<std::string> password);
   [[nodiscard]] std::string GetWiFiHostname();
   bool SetWiFiHostname(std::string hostname);
 }  // namespace OpenShock::Config

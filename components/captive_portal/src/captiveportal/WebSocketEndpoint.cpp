@@ -4,16 +4,21 @@
 
 const char* const TAG = "CaptivePortalWs";
 
+#include "captiveportal/HttpUtils.h"
 #include "GatewayConnectionManager.h"
 #include "Logging.h"
 #include "message_handlers/WebSocket.h"
 #include "rfc8908/RFC8908Handler.h"
 #include "serialization/WSLocal.h"
-#include "visual/VisualStateManager.h"
 #include "StringHelpers.h"
+#include "visual/VisualStateManager.h"
 #include "wifi/WiFiManager.h"
 #include "wifi/WiFiScanManager.h"
 
+#include <freertos/task.h>
+#include <lwip/sockets.h>
+
+#include <cerrno>
 #include <string_view>
 #include <utility>
 
@@ -24,6 +29,17 @@ const char* const TAG = "CaptivePortalWs";
 #endif
 
 using namespace OpenShock;
+
+// The version of the local protocol, as a WebSocket subprotocol. The local schemas have no compatibility rules, so the
+// page and the hub must agree on it exactly: a page left open across an update must not decode this hub's messages. Bump
+// it here and in the frontend's WebSocketClient whenever a local message changes incompatibly.
+static constexpr const char* kSubprotocol = "flatbuffers.v2";
+
+// How long one write to a WebSocket client may block the httpd task. Well below the HTTP timeout: a client that has not
+// drained its socket for this long is gone or asleep, and everyone else is waiting behind it.
+static constexpr uint32_t kSendTimeoutMs = 2000;
+// How long one drain may keep sending before it lets httpd serve requests, closes and a shutdown.
+static constexpr uint32_t kDrainBudgetMs = 250;
 
 void CaptivePortal::WebSocketEndpoint::registerHandler(httpd_handle_t server)
 {
@@ -36,7 +52,7 @@ void CaptivePortal::WebSocketEndpoint::registerHandler(httpd_handle_t server)
   ws.user_ctx                 = this;
   ws.is_websocket             = true;
   ws.handle_ws_control_frames = false;
-  ws.supported_subprotocol    = "flatbuffers";
+  ws.supported_subprotocol    = kSubprotocol;
   ws.ws_pre_handshake_cb      = &WebSocketEndpoint::wsPreHandshake;
   ws.ws_post_handshake_cb     = &WebSocketEndpoint::wsPostHandshake;
   if (httpd_register_uri_handler(m_server, &ws) != ESP_OK) {
@@ -56,17 +72,39 @@ namespace {
 #error "CONFIG_HTTPD_QUEUE_WORK_BLOCKING must be disabled"
 #endif
 
-  void sendToWsClient(httpd_handle_t hd, int fd, httpd_ws_frame_t& frame)
+  // Replaces httpd's send for WebSocket sessions. lwIP reports a write that timed out half way as a short success, and
+  // httpd's frame code only checks for a negative result: the client would be kept with a cut-off frame and take the
+  // next one's header for the rest of it.
+  int sendAllOrFail(httpd_handle_t, int fd, const char* buf, size_t len, int flags)
   {
-    if (httpd_ws_send_frame_async(hd, fd, &frame) != ESP_OK) {
-      // A client that can't take data (gone, asleep, buffers full) would otherwise stall every later send for the
-      // full send timeout; drop it, the web UI reconnects.
-      httpd_sess_trigger_close(hd, fd);
-      return;
+    if (buf == nullptr) {
+      return HTTPD_SOCK_ERR_INVALID;
     }
+    ssize_t sent = send(fd, buf, len, flags);
+    if (sent < 0) {
+      return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? HTTPD_SOCK_ERR_TIMEOUT : HTTPD_SOCK_ERR_FAIL;
+    }
+    return static_cast<size_t>(sent) == len ? static_cast<int>(sent) : HTTPD_SOCK_ERR_TIMEOUT;
+  }
 
-    // httpd only counts inbound requests as activity, so a push-only WebSocket would look idle to the LRU purge.
-    httpd_sess_update_lru_counter(hd, fd);
+  // Whether the client offers our subprotocol. httpd does not refuse a mismatch, it only leaves the header out of its
+  // answer, and it reads no more than 49 characters of the offer: one that does not fit is refused, as httpd could miss
+  // the match in it.
+  bool offersSubprotocol(httpd_req_t* req)
+  {
+    char offered[49];
+    if (httpd_req_get_hdr_value_str(req, "Sec-WebSocket-Protocol", offered, sizeof(offered)) != ESP_OK) {
+      return false;
+    }
+    std::string_view rest(offered);
+    while (!rest.empty()) {
+      auto [name, tail] = StringSplitByFirst(rest, ',');
+      if (StringTrim(name) == kSubprotocol) {
+        return true;
+      }
+      rest = tail;
+    }
+    return false;
   }
 
 }  // namespace
@@ -82,13 +120,24 @@ int CaptivePortal::WebSocketEndpoint::idForFd(int fd)
   return -1;
 }
 
-int CaptivePortal::WebSocketEndpoint::fdForId(uint8_t socketId)
+uint32_t CaptivePortal::WebSocketEndpoint::sessionForId(uint8_t socketId)
 {
   ScopedLock lock__(&m_clientsMutex);
-  if (socketId < CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS && m_clients[socketId].used) {
-    return m_clients[socketId].fd;
+  if (socketId < CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS && m_clients[socketId].used && !m_clients[socketId].dead) {
+    return m_clients[socketId].session;
   }
-  return -1;
+  return 0;
+}
+
+bool CaptivePortal::WebSocketEndpoint::isFull()
+{
+  ScopedLock lock__(&m_clientsMutex);
+  for (const WsClient& client : m_clients) {
+    if (!client.used) {
+      return false;
+    }
+  }
+  return true;
 }
 
 uint8_t CaptivePortal::WebSocketEndpoint::onWsOpen(int fd)
@@ -104,7 +153,13 @@ uint8_t CaptivePortal::WebSocketEndpoint::onWsOpen(int fd)
 
   for (uint8_t i = 0; i < CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS; ++i) {
     if (!m_clients[i].used) {
+      if (++m_lastSession == kBroadcast) {
+        ++m_lastSession;
+      }
       m_clients[i].used        = true;
+      m_clients[i].dead        = false;
+      m_clients[i].closeQueued = false;
+      m_clients[i].session     = m_lastSession;
       m_clients[i].fd          = fd;
       m_clients[i].reasmActive = false;
       m_clients[i].reasmType   = WebSocketMessageType::Binary;
@@ -147,40 +202,6 @@ void CaptivePortal::WebSocketEndpoint::wsSessCtxFree(void* ctx)
   delete c;
 }
 
-// Browsers let any page open a WebSocket to any host, so the Origin header is the only thing telling the portal's own
-// page apart from another site loaded on the same client. Allowed: no Origin (not a browser), the page's own origin
-// (http:// plus the Host it asked for, which IsForeignHost has already confined to an IP literal), and a loopback origin
-// (the frontend dev server, which talks to the hub from localhost).
-static bool IsAllowedOrigin(httpd_req_t* req)
-{
-  char origin[sizeof("http://255.255.255.255:65535")];
-  esp_err_t err = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
-  if (err == ESP_ERR_NOT_FOUND) {
-    return true;
-  }
-  if (err != ESP_OK) {
-    return false;  // Too long to be one we allow
-  }
-
-  std::string_view originView(origin);
-  if (!StringHasPrefix(originView, "http://")) {
-    return false;
-  }
-  std::string_view originHost = originView.substr(sizeof("http://") - 1);
-
-  std::string_view originName = StringBeforeFirst(originHost, ':');
-  if (originName == "localhost" || originName == "127.0.0.1") {
-    return true;
-  }
-
-  char host[sizeof("255.255.255.255:65535")];
-  if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
-    return false;
-  }
-
-  return originHost == std::string_view(host);
-}
-
 // httpd does not call the URI handler for the handshake (esp_http_server's httpd_uri.c), only this callback, right
 // after it has switched the socket to WebSocket: allocate an id, arm the disconnect hook and greet the client.
 // The /ws route is registered directly (it needs the websocket fields), so it does its own Host check, here before
@@ -192,9 +213,19 @@ esp_err_t CaptivePortal::WebSocketEndpoint::wsPreHandshake(httpd_req_t* req)
     RFC8908::EmitRedirect(req);
     return ESP_FAIL;
   }
-  if (!IsAllowedOrigin(req)) {
+  if (!isAllowedOrigin(req)) {
     OS_LOGW(TAG, "Rejecting WebSocket from another origin on fd %d", httpd_req_to_sockfd(req));
     httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, nullptr);
+    return ESP_FAIL;
+  }
+  if (!offersSubprotocol(req)) {
+    OS_LOGW(TAG, "Rejecting WebSocket without the %s subprotocol on fd %d: the page is from another firmware version", kSubprotocol, httpd_req_to_sockfd(req));
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Unsupported WebSocket subprotocol, reload the page");
+    return ESP_FAIL;
+  }
+  if (static_cast<WebSocketEndpoint*>(req->user_ctx)->isFull()) {
+    OS_LOGW(TAG, "WebSocket client table full, rejecting fd %d", httpd_req_to_sockfd(req));
+    sendResp(req, S503, nullptr, "Too many WebSocket clients");
     return ESP_FAIL;
   }
   return ESP_OK;
@@ -208,14 +239,23 @@ esp_err_t CaptivePortal::WebSocketEndpoint::wsPostHandshake(httpd_req_t* req)
   uint8_t id = self->onWsOpen(fd);
   if (id == 0xFF) {
     OS_LOGW(TAG, "WebSocket client table full, rejecting fd %d", fd);
-    httpd_sess_trigger_close(self->m_server, fd);
-    return ESP_OK;
+    return ESP_FAIL;  // Closes the session
   }
+
+  timeval timeout = {.tv_sec = kSendTimeoutMs / 1000, .tv_usec = (kSendTimeoutMs % 1000) * 1000};
+  if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0) {
+    OS_LOGW(TAG, "Failed to set the send timeout on fd %d (errno %d)", fd, errno);
+  }
+  httpd_sess_set_send_override(self->m_server, fd, &sendAllOrFail);
 
   auto* sessCtx = new WsSessCtx {self, fd};
   httpd_sess_set_ctx(self->m_server, fd, sessCtx, &WebSocketEndpoint::wsSessCtxFree);
 
-  self->handleWebSocketClientConnected(req, id);
+  // From here on closing the session frees its slot (wsSessCtxFree)
+  if (!self->handleWebSocketClientConnected(req, id)) {
+    OS_LOGW(TAG, "Failed to greet WebSocket client #%u, closing it", id);
+    return ESP_FAIL;
+  }
   return ESP_OK;
 }
 
@@ -237,8 +277,7 @@ esp_err_t CaptivePortal::WebSocketEndpoint::wsHandler(httpd_req_t* req)
   }
 
   if (frame.len == 0) {
-    self->onWsFrame(fd, frame.type, frame.final, {});
-    return ESP_OK;
+    return self->onWsFrame(fd, frame.type, frame.final, {});
   }
 
   if (frame.len > CONFIG_OPENSHOCK_LOCAL_MAX_MESSAGE_SIZE) {  // Nothing larger is accepted by the local message handler, so don't buffer it
@@ -257,20 +296,17 @@ esp_err_t CaptivePortal::WebSocketEndpoint::wsHandler(httpd_req_t* req)
     return ret;
   }
 
-  self->onWsFrame(fd, frame.type, frame.final, {buf.data(), frame.len});
-  return ESP_OK;
+  return self->onWsFrame(fd, frame.type, frame.final, {buf.data(), frame.len});
 }
 
-void CaptivePortal::WebSocketEndpoint::onWsFrame(int fd, httpd_ws_type_t opcode, bool final, std::span<const uint8_t> payload)
+esp_err_t CaptivePortal::WebSocketEndpoint::onWsFrame(int fd, httpd_ws_type_t opcode, bool final, std::span<const uint8_t> payload)
 {
   int idx = idForFd(fd);
   if (idx < 0) {
-    // Defensive: wsPostHandshake() registers every client, so a frame from an unknown fd should not happen.
-    uint8_t id = onWsOpen(fd);
-    if (id == 0xFF) {
-      return;
-    }
-    idx = id;
+    // wsPostHandshake() registers every client it keeps. Registering one here would leak its slot: only the session
+    // context set there gives it back.
+    OS_LOGW(TAG, "WebSocket frame from unregistered fd %d, closing it", fd);
+    return ESP_FAIL;
   }
   uint8_t socketId = static_cast<uint8_t>(idx);
 
@@ -313,8 +349,7 @@ void CaptivePortal::WebSocketEndpoint::onWsFrame(int fd, httpd_ws_type_t opcode,
           m_clients[idx].reasmActive = false;
           m_clients[idx].reasm.clear();
           m_clients[idx].reasm.shrink_to_fit();
-          httpd_sess_trigger_close(m_server, fd);
-          break;
+          return ESP_FAIL;
         }
         m_clients[idx].reasm.append_range(payload);
         if (!final) {
@@ -332,6 +367,7 @@ void CaptivePortal::WebSocketEndpoint::onWsFrame(int fd, httpd_ws_type_t opcode,
       // PING/PONG/CLOSE are handled by httpd (handle_ws_control_frames = false).
       break;
   }
+  return ESP_OK;
 }
 
 void CaptivePortal::WebSocketEndpoint::dispatchWsMessage(uint8_t socketId, WebSocketMessageType type, std::span<const uint8_t> payload)
@@ -348,18 +384,24 @@ void CaptivePortal::WebSocketEndpoint::dispatchWsMessage(uint8_t socketId, WebSo
   }
 }
 
-void CaptivePortal::WebSocketEndpoint::handleWebSocketClientConnected(httpd_req_t* req, uint8_t socketId)
+bool CaptivePortal::WebSocketEndpoint::handleWebSocketClientConnected(httpd_req_t* req, uint8_t socketId)
 {
   OS_LOGD(TAG, "WebSocket client #%u connected (fd %d)", socketId, httpd_req_to_sockfd(req));
 
   // We're on the httpd task with a live req; send directly, no copy/queue needed.
-  auto sendBin = [req](std::span<const uint8_t> data) -> bool {
+  // After a failed send the stream may be cut off mid-frame, so nothing may follow it.
+  bool sent    = true;
+  auto sendBin = [req, &sent](std::span<const uint8_t> data) -> bool {
+    if (!sent) {
+      return false;
+    }
     httpd_ws_frame_t frame = {};
     frame.final            = true;
     frame.type             = HTTPD_WS_TYPE_BINARY;
     frame.payload          = const_cast<uint8_t*>(data.data());
     frame.len              = data.size();
-    return httpd_ws_send_frame(req, &frame) == ESP_OK;
+    sent                   = httpd_ws_send_frame(req, &frame) == ESP_OK;
+    return sent;
   };
 
   WiFiNetwork connectedNetwork;
@@ -369,6 +411,9 @@ void CaptivePortal::WebSocketEndpoint::handleWebSocketClientConnected(httpd_req_
   }
 
   Serialization::Local::SerializeReadyMessage(connectedNetworkPtr, GatewayConnectionManager::IsLinked(), socketId, sendBin);
+  if (!sent) {
+    return false;
+  }
 
   // Send all previously scanned wifi networks
   auto networks = OpenShock::WiFiManager::GetDiscoveredWiFiNetworks();
@@ -378,6 +423,7 @@ void CaptivePortal::WebSocketEndpoint::handleWebSocketClientConnected(httpd_req_
   if (networks.empty() && !WiFiScanManager::IsScanning()) {
     WiFiScanManager::StartScan();
   }
+  return sent;
 }
 
 void CaptivePortal::WebSocketEndpoint::handleWebSocketClientDisconnected(uint8_t socketId)
@@ -393,9 +439,9 @@ void CaptivePortal::WebSocketEndpoint::handleWebSocketClientDisconnected(uint8_t
 // Public WS send API (called from arbitrary tasks -> must copy + queue)
 // ---------------------------------------------------------------------------
 
-bool CaptivePortal::WebSocketEndpoint::queueSend(int fd, bool broadcast, bool binary, std::span<const uint8_t> data)
+bool CaptivePortal::WebSocketEndpoint::queueSend(uint32_t session, bool binary, std::span<const uint8_t> data)
 {
-  if (m_server == nullptr) {
+  if (m_server == nullptr || m_stopping.load()) {
     return false;
   }
 
@@ -405,7 +451,7 @@ bool CaptivePortal::WebSocketEndpoint::queueSend(int fd, bool broadcast, bool bi
       OS_LOGW(TAG, "WebSocket send queue full, dropping message");
       return false;
     }
-    m_sendQueue.push_back(WsSend {.fd = broadcast ? -1 : fd, .binary = binary, .data = std::vector<uint8_t>(std::from_range, data)});
+    m_sendQueue.push_back(WsSend {.session = session, .binary = binary, .handled = 0, .data = std::vector<uint8_t>(std::from_range, data)});
   }
 
   scheduleDrain();
@@ -429,13 +475,26 @@ void CaptivePortal::WebSocketEndpoint::retryDrain()
   if (m_server == nullptr || m_drainQueued.load()) {
     return;
   }
+
+  bool pending = false;
   {
     ScopedLock lock__(&m_sendMutex);
-    if (m_sendQueue.empty()) {
-      return;
+    pending = !m_sendQueue.empty();
+  }
+  if (!pending) {
+    ScopedLock lock__(&m_clientsMutex);
+    for (const WsClient& client : m_clients) {
+      pending |= client.used && client.dead && !client.closeQueued;
     }
   }
-  scheduleDrain();
+  if (pending) {
+    scheduleDrain();
+  }
+}
+
+void CaptivePortal::WebSocketEndpoint::beginStop()
+{
+  m_stopping.store(true);
 }
 
 // Runs on the httpd task. httpd_stop (in the destructor) joins that task before any member is destroyed, and a drain
@@ -447,86 +506,139 @@ void CaptivePortal::WebSocketEndpoint::wsDrainWork(void* arg)
 
 void CaptivePortal::WebSocketEndpoint::drainSends()
 {
-  while (true) {
-    std::deque<WsSend> batch;
-    {
-      ScopedLock lock__(&m_sendMutex);
-      batch.swap(m_sendQueue);
-    }
+  const TickType_t start = xTaskGetTickCount();
 
-    for (auto& send : batch) {
-      httpd_ws_frame_t frame = {};
-      frame.final            = true;
-      frame.type             = send.binary ? HTTPD_WS_TYPE_BINARY : HTTPD_WS_TYPE_TEXT;
-      frame.payload          = send.data.data();
-      frame.len              = send.data.size();
+  // Closes httpd's mailbox had no room for last time
+  closeDeadClients();
 
-      if (send.fd >= 0) {
-        // The fd may have closed and been reused by a plain HTTP request since the send was queued
-        if (httpd_ws_get_fd_info(m_server, send.fd) == HTTPD_WS_CLIENT_WEBSOCKET) {
-          sendToWsClient(m_server, send.fd, frame);
-        }
-        continue;
-      }
-
-      size_t count = CONFIG_OPENSHOCK_PORTAL_HTTPD_MAX_SOCKETS;
-      int fds[CONFIG_OPENSHOCK_PORTAL_HTTPD_MAX_SOCKETS];
-      if (httpd_get_client_list(m_server, &count, fds) == ESP_OK) {
-        for (size_t i = 0; i < count; ++i) {
-          if (httpd_ws_get_fd_info(m_server, fds[i]) == HTTPD_WS_CLIENT_WEBSOCKET) {
-            sendToWsClient(m_server, fds[i], frame);
-          }
-        }
-      }
-    }
-
-    // Clear the doorbell, then look again: a producer that saw it set before the clear didn't schedule a drain
-    m_drainQueued.store(false);
+  while (!m_stopping.load()) {
+    WsSend send;
     {
       ScopedLock lock__(&m_sendMutex);
       if (m_sendQueue.empty()) {
-        return;
+        break;
       }
+      send = std::move(m_sendQueue.front());
+      m_sendQueue.pop_front();
     }
-    if (m_drainQueued.exchange(true)) {
-      return;  // A producer scheduled a new drain meanwhile
+
+    if (!deliver(send)) {
+      // That client cost a full send timeout: let httpd close it and see to anything else before the rest get theirs
+      ScopedLock lock__(&m_sendMutex);
+      m_sendQueue.push_front(std::move(send));
+      break;
+    }
+    if (xTaskGetTickCount() - start >= pdMS_TO_TICKS(kDrainBudgetMs)) {
+      break;
+    }
+  }
+
+  // Clear the doorbell, then look again: a producer that saw it set before the clear didn't schedule a drain
+  m_drainQueued.store(false);
+  if (m_stopping.load()) {
+    return;
+  }
+  {
+    ScopedLock lock__(&m_sendMutex);
+    if (m_sendQueue.empty()) {
+      return;
+    }
+  }
+  scheduleDrain();
+}
+
+bool CaptivePortal::WebSocketEndpoint::deliver(WsSend& send)
+{
+  httpd_ws_frame_t frame = {};
+  frame.final            = true;
+  frame.type             = send.binary ? HTTPD_WS_TYPE_BINARY : HTTPD_WS_TYPE_TEXT;
+  frame.payload          = send.data.data();
+  frame.len              = send.data.size();
+
+  for (uint8_t i = 0; i < CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS; ++i) {
+    const uint8_t bit = static_cast<uint8_t>(1u << i);
+    if ((send.handled & bit) != 0) {
+      continue;
+    }
+    send.handled |= bit;
+
+    int fd;
+    {
+      ScopedLock lock__(&m_clientsMutex);
+      const WsClient& client = m_clients[i];
+      if (!client.used || client.dead || (send.session != kBroadcast && client.session != send.session)) {
+        continue;
+      }
+      fd = client.fd;
+    }
+    // Clients come and go on this task only, so the fd is still this client's
+    if (httpd_ws_get_fd_info(m_server, fd) != HTTPD_WS_CLIENT_WEBSOCKET) {
+      continue;
+    }
+
+    if (httpd_ws_send_frame_async(m_server, fd, &frame) != ESP_OK) {
+      // Gone, asleep, or its buffers are full. Every later send would wait for the full timeout too, and the frame may
+      // have been cut short, so this client is done; the web UI reconnects.
+      OS_LOGW(TAG, "Failed to send to WebSocket client #%u, closing it", i);
+      {
+        ScopedLock lock__(&m_clientsMutex);
+        m_clients[i].dead = true;
+      }
+      closeDeadClients();
+      return false;
+    }
+
+    // httpd only counts inbound requests as activity, so a push-only WebSocket would look idle to the LRU purge.
+    httpd_sess_update_lru_counter(m_server, fd);
+  }
+  return true;
+}
+
+// Httpd task only. httpd closes a session from a work item, not here; one its mailbox refuses is tried again by the
+// next drain, which retryDrain() schedules.
+void CaptivePortal::WebSocketEndpoint::closeDeadClients()
+{
+  ScopedLock lock__(&m_clientsMutex);
+  for (WsClient& client : m_clients) {
+    if (client.used && client.dead && !client.closeQueued) {
+      client.closeQueued = httpd_sess_trigger_close(m_server, client.fd) == ESP_OK;
     }
   }
 }
 
 bool CaptivePortal::WebSocketEndpoint::sendMessageTXT(uint8_t socketId, std::string_view data)
 {
-  int fd = fdForId(socketId);
-  if (fd < 0) {
+  uint32_t session = sessionForId(socketId);
+  if (session == 0) {
     return false;
   }
-  return queueSend(fd, false, false, {reinterpret_cast<const uint8_t*>(data.data()), data.size()});
+  return queueSend(session, false, {reinterpret_cast<const uint8_t*>(data.data()), data.size()});
 }
 
 bool CaptivePortal::WebSocketEndpoint::sendMessageBIN(uint8_t socketId, std::span<const uint8_t> data)
 {
-  int fd = fdForId(socketId);
-  if (fd < 0) {
+  uint32_t session = sessionForId(socketId);
+  if (session == 0) {
     return false;
   }
-  return queueSend(fd, false, true, data);
+  return queueSend(session, true, data);
 }
 
 bool CaptivePortal::WebSocketEndpoint::broadcastMessageTXT(std::string_view data)
 {
-  return queueSend(-1, true, false, {reinterpret_cast<const uint8_t*>(data.data()), data.size()});
+  return queueSend(kBroadcast, false, {reinterpret_cast<const uint8_t*>(data.data()), data.size()});
 }
 
 bool CaptivePortal::WebSocketEndpoint::broadcastMessageBIN(std::span<const uint8_t> data)
 {
-  return queueSend(-1, true, true, data);
+  return queueSend(kBroadcast, true, data);
 }
 
 bool CaptivePortal::WebSocketEndpoint::hasClients()
 {
   ScopedLock lock__(&m_clientsMutex);
   for (uint8_t i = 0; i < CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS; ++i) {
-    if (m_clients[i].used) {
+    if (m_clients[i].used && !m_clients[i].dead) {
       return true;
     }
   }
