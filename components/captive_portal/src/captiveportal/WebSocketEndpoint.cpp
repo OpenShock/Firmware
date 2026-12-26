@@ -326,7 +326,7 @@ esp_err_t CaptivePortal::WebSocketEndpoint::onWsFrame(int fd, httpd_ws_type_t op
         if (!final) {
           m_clients[idx].reasmActive = true;
           m_clients[idx].reasmType   = type;
-          m_clients[idx].reasm.assign_range(payload);
+          m_clients[idx].reasm.assign(payload.begin(), payload.end());
           break;
         }
       }
@@ -351,7 +351,7 @@ esp_err_t CaptivePortal::WebSocketEndpoint::onWsFrame(int fd, httpd_ws_type_t op
           m_clients[idx].reasm.shrink_to_fit();
           return ESP_FAIL;
         }
-        m_clients[idx].reasm.append_range(payload);
+        m_clients[idx].reasm.insert(m_clients[idx].reasm.end(), payload.begin(), payload.end());
         if (!final) {
           break;
         }
@@ -451,7 +451,7 @@ bool CaptivePortal::WebSocketEndpoint::queueSend(uint32_t session, bool binary, 
       OS_LOGW(TAG, "WebSocket send queue full, dropping message");
       return false;
     }
-    m_sendQueue.push_back(WsSend {.session = session, .binary = binary, .handled = 0, .data = std::vector<uint8_t>(std::from_range, data)});
+    m_sendQueue.push_back(WsSend {.session = session, .binary = binary, .handled = 0, .data = std::vector<uint8_t>(data.begin(), data.end())});
   }
 
   scheduleDrain();
