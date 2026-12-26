@@ -11,6 +11,8 @@
 // TODO: This is horrible architecture. Fix it.
 
 namespace OpenShock::CommandHandler {
+  /// @brief False only when the transmitter can't be created on a valid pin. Having no usable TX pin, or being unable to
+  ///        save one, leaves RF off (Ok() is false) until SetRfTxPin succeeds.
   [[nodiscard]] bool Init();
   bool Ok();
 

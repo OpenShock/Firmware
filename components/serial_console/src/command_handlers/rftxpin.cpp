@@ -32,7 +32,7 @@ static void handleRfTxPinCommand(std::string_view arg, bool isAutomated)
       return;
 
     case OpenShock::SetGPIOResultCode::PinInUse:
-      SERPR_ERROR("Pin is in use by the E-Stop");
+      SERPR_ERROR("Pin is in use by the E-Stop or an LED");
       return;
 
     case OpenShock::SetGPIOResultCode::Success:

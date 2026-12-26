@@ -245,14 +245,15 @@ static bool internalSetKeepAliveEnabled(bool enabled)
   return true;
 }
 
+static bool s_initialized = false;
+
 bool CommandHandler::Init()
 {
-  static bool initialized = false;
-  if (initialized) {
+  if (s_initialized) {
     OS_LOGW(TAG, "RF Transmitter and EStopManager are already initialized?");
     return true;
   }
-  initialized = true;
+  s_initialized = true;
 
   const Config::RFConfig rfConfig = Config::GetRFConfig();
 
@@ -271,20 +272,26 @@ bool CommandHandler::Init()
     return true;
   }
 
+  // Without a usable pin, or a config that can be saved, RF stays off but setup goes on: failing it would restart the hub
+  // forever, before anyone gets to fix the pin through the portal or the serial console.
   if (!OpenShock::IsValidOutputPin(txPin)) {
     const int8_t boardTxPin = Board::Get().rfTxGpio;
     if (!OpenShock::IsValidOutputPin(boardTxPin) || PinOwnership::IsReservedForRf(static_cast<gpio_num_t>(boardTxPin))) {
-      OS_LOGE(TAG, "Configured RF TX pin (%hhi) is invalid, and default pin (%hhi) is invalid. Unable to initialize RF transmitter", txPin, boardTxPin);
+      OS_LOGE(TAG, "Configured RF TX pin (%hhi) is invalid, and default pin (%hhi) is invalid or in use, RF stays off until a pin is set", txPin, boardTxPin);
 
-      OS_LOGD(TAG, "Setting RF TX pin to GPIO_INVALID");
-      return Config::SetRFConfigTxPin(static_cast<gpio_num_t>(OPENSHOCK_GPIO_INVALID));  // This is not a error yet, unless we are unable to save the RF TX Pin as invalid
+      // So the unusable pin no longer counts as taken by RF (PinOwnership)
+      const auto noPin = static_cast<gpio_num_t>(OPENSHOCK_GPIO_INVALID);
+      if (txPin != noPin && !Config::SetRFConfigTxPin(noPin)) {
+        OS_LOGE(TAG, "Failed to clear RF TX pin in config");
+      }
+      return true;
     }
 
     OS_LOGW(TAG, "Configured RF TX pin (%hhi) is invalid, using default pin (%hhi)", txPin, boardTxPin);
     txPin = static_cast<gpio_num_t>(boardTxPin);
     if (!Config::SetRFConfigTxPin(txPin)) {
-      OS_LOGE(TAG, "Failed to set RF TX pin in config");
-      return false;
+      OS_LOGE(TAG, "Failed to save the default RF TX pin, RF stays off until a pin is set");
+      return true;
     }
   }
 

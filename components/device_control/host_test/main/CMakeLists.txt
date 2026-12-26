@@ -13,6 +13,8 @@ idf_component_register(
                "test_rf_transmitter.cpp"
                "test_command_handler.cpp"
                "test_estop_manager.cpp"
+               "test_command_handler_init.cpp"
+               "fresh_command_handler.cpp"  # CommandHandler.cpp again, renamed, so its Init() can run more than once
                "real_estop_manager.cpp"     # The real EStopManager.cpp, renamed to live next to the fake one
                "../../src/CommandHandler.cpp"
                "../../src/PinOwnership.cpp"
