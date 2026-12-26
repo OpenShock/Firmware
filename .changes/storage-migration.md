@@ -12,5 +12,7 @@ On the first boot after updating, a hub still on the 1.x partition table turns i
 - The OTA manager has one flash-write lock: an install holds it from its start to its restart, a migration step for its whole run, and whichever comes second backs off
 - `migrate` over serial reports whether a migration is pending, `migrate now` retries at once, and `migrate www <url> <sha256>` runs the www step from an image of your own, for builds with no published release
 
+- A partition table write that fails leaves the hub running on the old table; it is retried at most five times, further and further apart
+
 ## Notices
 - warning: **Downgrading to 1.x is no longer possible once the migration has run.** The 1.x config file and portal assets are gone from flash; a downgrade starts from factory defaults.

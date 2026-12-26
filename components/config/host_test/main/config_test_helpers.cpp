@@ -2,6 +2,7 @@
 
 #include "config_test_helpers.h"
 
+#include "faults.h"
 #include "unity.h"
 
 #include "json/Json.h"
@@ -105,6 +106,7 @@ namespace ConfigTest {
 
   void WipeStore()
   {
+    Faults::reset();
     wipePartition(Keys::kPartitionCfg);
     wipePartition(Keys::kPartitionShared);
     // Back up right away, so a test can write straight into either store; Config::Init's own init is then a no-op

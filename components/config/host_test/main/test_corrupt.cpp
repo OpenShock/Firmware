@@ -57,7 +57,9 @@ TEST_CASE("A truncated 1.x file boots with defaults", "[config][corrupt]")
   TEST_ASSERT_FALSE(InitFromLegacy(truncated));  // fell back
   AssertConfigEqual(Full(), Snapshot());
 
-  // The defaults were written to NVS: the next boot loads them and leaves the bad file alone.
+  // In RAM only: the bad file may be the only copy of the config, so nothing is stored in its place.
+  TEST_ASSERT_NULL(Config::StorageLabel());
+  TEST_ASSERT_EQUAL_size_t(0, KeyCount(Keys::kPartitionCfg, Keys::Ns::kRoot));
   Reload();
   AssertConfigEqual(Full(), Snapshot());
   TEST_ASSERT_EQUAL_INT(0, HostLfs::writeCount);
@@ -402,8 +404,8 @@ TEST_CASE("Out-of-range JSON values are not stored", "[config][corrupt][json]")
 {
   InitDefault();
 
-  // txPin outside uint8 / not a real GPIO -> board default; id outside uint8 -> credentials rejected.
-  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":300},"wifi":{"credentials":[{"id":1,"ssid":"ok"},{"id":"x","ssid":""}]},"otaUpdate":{"checkInterval":70000,"updateChannel":"nightly"}})"));
+  // txPin outside uint8 / not a real GPIO -> board default; id not a number -> the lowest free one.
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":300},"wifi":{"credentials":[{"id":"x","ssid":"ok"}]},"otaUpdate":{"checkInterval":70000,"updateChannel":"nightly"}})"));
 
   const Full loaded = Snapshot();
   TEST_ASSERT_EQUAL_INT(OPENSHOCK_RF_TX_GPIO, loaded.rf.txPin);

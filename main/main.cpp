@@ -6,7 +6,6 @@ const char* const TAG = "main";
 #include "captiveportal/Manager.h"
 #include "Chipset.h"
 #include "CommandHandler.h"
-#include "config/Nvs.h"
 #include "config/Store.h"
 #include "estop/EStopManager.h"
 #include "events/Events.h"
@@ -20,7 +19,8 @@ const char* const TAG = "main";
 #include "wifi/WiFiManager.h"
 
 #include <esp_err.h>
-#include <nvs_flash.h>
+#include <esp_ota_ops.h>
+#include <esp_system.h>
 
 // Internal setup function, returns true if setup succeeded, false otherwise.
 static bool trySetup()
@@ -69,6 +69,15 @@ static void otaSetup()
 {
   OS_LOGI(TAG, "Validating OTA app");
 
+  // Nothing was imported or loaded, and nothing can be saved: the previous firmware still has the config where it left
+  // it. Straight to the bootloader, since InvalidateAndRollback records the step in the config first. Should it return,
+  // the restart below rolls back just the same.
+  if (OpenShock::Config::StorageLabel() == nullptr) {
+    OS_LOGE(TAG, "This firmware cannot use the stored config, rolling back");
+    esp_ota_mark_app_invalid_rollback_and_reboot();
+    esp_restart();
+  }
+
   if (!OpenShock::OtaUpdateManager::IsPendingImageForThisBoard()) {
     OS_LOGE(TAG, "This image was not built for this board, rolling back");
     OpenShock::OtaUpdateManager::InvalidateAndRollback();
@@ -109,14 +118,6 @@ extern "C" void app_main()
     OS_LOGE(TAG, "Failed to initialize the serial console driver");
   }
 
-  // WiFi persists calibration/config in the default NVS partition, so NVS must be
-  // initialized before esp_wifi_init() (or any other NVS user) runs. Arduino used
-  // to do this implicitly during startup; under the IDF entry point we do it
-  // explicitly. A damaged or newer-format partition is reformatted: everything in it regenerates.
-  if (!OpenShock::Config::Nvs::InitPartition(NVS_DEFAULT_PART_NAME, true)) {
-    OS_PANIC(TAG, "Failed to initialize NVS");
-  }
-
   // Who we are. The descriptor is stamped into the image per board (BoardDescriptor.h); everything that needs a
   // pin or the board name reads it from there, so it is read and validated once here, before any other task
   // exists and before Config::Init seeds defaults. Every later access is a plain load.
@@ -130,6 +131,9 @@ extern "C" void app_main()
     }
   }
 
+  // Brings up NVS too, before esp_wifi_init() or any other user of it. Not done here on its own: until the storage
+  // migration is through, the default partition may hold the only copy of the config, and only the store can tell
+  // whether one that does not open may be reformatted.
   OpenShock::Config::Init();
 
   if (!OpenShock::Events::Init()) {

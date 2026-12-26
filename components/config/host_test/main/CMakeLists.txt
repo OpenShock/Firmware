@@ -14,7 +14,10 @@ idf_component_register(
                "test_legacy.cpp"      # the 1.x config file (legacy_fixtures.h) imported on first boot
                "test_corrupt.cpp"     # truncated / garbage / tampered input
                "test_storage.cpp"     # store selection, the move from the shared nvs into cfg, the registry
+               "test_migration.cpp"   # the way from the 1.x file into cfg with every step failing
+               "faults.cpp"           # the --wrap'ed ESP-IDF calls those tests fail
                # The framework
+               "${_components}/config/src/Migration.cpp"
                "${_components}/config/src/Nvs.cpp"
                "${_components}/config/src/Parse.cpp"
                "${_components}/config/src/Section.cpp"
@@ -30,6 +33,7 @@ idf_component_register(
                "${_components}/captive_portal/src/captiveportal/CaptivePortalConfig.cpp"
                "${_components}/serial_console/src/SerialInputConfig.cpp"
                # What they use
+               "${_components}/partition_layout/src/PartitionTable.cpp"
                "${_components}/osjson/src/Json.cpp"
                "${_components}/common/src/Convert.cpp"        # Json.cpp strict string->int; credential keys
                "${_components}/common/src/SimpleMutex.cpp"    # the section and store locks
@@ -41,6 +45,8 @@ idf_component_register(
                "${_components}/core/include"                   # wifi/WiFiConfig.h, BackendConfig.h, OtaUpdateConfig.h
                "${_components}/captive_portal/include"         # captiveportal/CaptivePortalConfig.h
                "${_components}/serial_console/include"         # serial_console/SerialInputConfig.h
+               "${_components}/partition_layout/include"       # partition_layout/*.h
+               "${_components}/crypto/include"                 # Hashing.h
                "${_components}/chipset/include"                # Chipset.h
                "${_components}/common/include"                 # OpenShock.h, SimpleMutex.h, TinyVec.h, enums/*, util/HexUtils.h
                "${_components}/osjson/include"                 # json/Json.h
@@ -51,12 +57,25 @@ idf_component_register(
                freertos                                  # SimpleMutex (real POSIX port)
                esp_partition                             # the partition table (linux flash emulation)
                nvs_flash                                 # the store itself
+               esp_system                                # esp_restart
+               mbedtls                                   # Hashing.h -> mbedtls/md.h
                esp_wifi                                  # WiFiCredentials.h -> esp_wifi_types.h (tools/mocks/esp_wifi)
                esp_hal_gpio                              # hal/gpio_types.h (gpio_num_t)
                espressif__jsmn
                espressif__json_generator
   WHOLE_ARCHIVE  # keep the auto-registered TEST_CASEs (and the sections' registry entries) from being stripped
 )
+
+# faults.cpp
+foreach(_function
+    esp_partition_find_first esp_partition_erase_range esp_partition_read
+    nvs_flash_init_partition nvs_open_from_partition nvs_set_u8 nvs_set_blob nvs_set_str nvs_get_str
+    esp_restart xTaskGetTickCount)
+  target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=${_function}")
+endforeach()
+
+# See components/crypto/host_test/main/CMakeLists.txt: esp_mem.o is otherwise not pulled in by the link order.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-u esp_mbedtls_mem_calloc" "-u esp_mbedtls_mem_free")
 
 # Same as the config component itself.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error)

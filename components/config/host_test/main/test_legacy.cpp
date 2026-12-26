@@ -120,17 +120,12 @@ TEST_CASE("The 1.x file is read once: a store that has a config ignores it", "[c
   TEST_ASSERT_EQUAL_INT(0, HostLfs::writeCount);
 }
 
-TEST_CASE("A 1.x partition that does not mount, or has no file, gives the defaults", "[config][legacy]")
+TEST_CASE("A 1.x partition without a config file gives the defaults", "[config][legacy]")
 {
+  // One that does not mount or read is another matter: test_migration.cpp
   TEST_ASSERT_FALSE(InitFromLegacy(nullptr, 0));
   AssertConfigEqual(Full(), Snapshot());
-
-  WipeStore();
-  HostLfs::mountable = false;
-  HostLfs::files()[kLegacyPath].assign(Legacy::kDevelopConfig, Legacy::kDevelopConfig + sizeof(Legacy::kDevelopConfig));
-  Config::Init();
-  AssertConfigEqual(Full(), Snapshot());
-  HostLfs::mountable = true;
+  TEST_ASSERT_NOT_NULL(Config::StorageLabel());
 }
 
 TEST_CASE("1.5.2 booleans stored as false keep their value", "[config][legacy]")
@@ -185,7 +180,7 @@ TEST_CASE("Omitted flipped-default booleans follow the convention the file shows
   AssertFlippedDefaults(FlippedDefaultsConfig(std::nullopt, std::nullopt, true), false, false, true);
   AssertFlippedDefaults(FlippedDefaultsConfig(true, true, std::nullopt), true, true, false);
 
-  // 1.6+ convention (default true): only false is stored, so an omitted field is true.
+  // 1.6.0-rc.1 convention (default true): only false is stored, so an omitted field is true.
   AssertFlippedDefaults(FlippedDefaultsConfig(false, std::nullopt, std::nullopt), false, true, true);
   AssertFlippedDefaults(FlippedDefaultsConfig(std::nullopt, false, false), true, false, false);
 
@@ -193,7 +188,7 @@ TEST_CASE("Omitted flipped-default booleans follow the convention the file shows
   AssertFlippedDefaults(FlippedDefaultsConfig(true, false, true), true, false, true);
   AssertFlippedDefaults(FlippedDefaultsConfig(false, true, false), false, true, false);
 
-  // All omitted: ambiguous, require explicit opt-in.
+  // All omitted: ambiguous (1.5.x with all off, 1.6.0-rc.1 with all on), require explicit opt-in.
   AssertFlippedDefaults(FlippedDefaultsConfig(std::nullopt, std::nullopt, std::nullopt), false, false, false);
 }
 

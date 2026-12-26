@@ -106,11 +106,20 @@ bool LfsPartition::mount(const esp_partition_t* partition, bool writable, bool f
   cfg.cache_size     = LFS_CACHE_SIZE;
   cfg.lookahead_size = LFS_LOOKAHEAD_SIZE;
 
-  int err = lfs_mount(&m_state->lfs, &cfg);
+  // lfs_init frees every buffer of the object when one of its allocations fails, so none may be left over from an
+  // earlier mount: start each mount and format from a zeroed lfs_t
+  m_state->lfs = {};
+  int err      = lfs_mount(&m_state->lfs, &cfg);
   if (err < 0) {
     if (writable && formatOnFail) {
       OS_LOGW(TAG, "Mount failed (lfs error %d), formatting partition", err);
-      if (lfs_format(&m_state->lfs, &cfg) < 0 || lfs_mount(&m_state->lfs, &cfg) < 0) {
+      m_state->lfs = {};
+      bool ok      = lfs_format(&m_state->lfs, &cfg) >= 0;
+      if (ok) {
+        m_state->lfs = {};
+        ok           = lfs_mount(&m_state->lfs, &cfg) >= 0;
+      }
+      if (!ok) {
         OS_LOGE(TAG, "Failed to format and mount partition");
         m_state->partition = nullptr;
         return false;
@@ -201,16 +210,21 @@ bool LfsPartition::readStream(const char* path, Util::FunctionRef<bool(std::span
   return ok;
 }
 
-bool LfsPartition::readAll(const char* path, std::vector<uint8_t>& out)
+LfsPartition::ReadResult LfsPartition::readFile(const char* path, std::vector<uint8_t>& out)
 {
   out.clear();
   if (!m_mounted) {
-    return false;
+    return ReadResult::Error;
   }
 
   lfs_file_t file;
-  if (lfs_file_open(&m_state->lfs, &file, path, LFS_O_RDONLY) < 0) {
-    return false;
+  int err = lfs_file_open(&m_state->lfs, &file, path, LFS_O_RDONLY);
+  if (err == LFS_ERR_NOENT) {
+    return ReadResult::NotFound;
+  }
+  if (err < 0) {
+    OS_LOGE(TAG, "Failed to open %s (lfs error %d)", path, err);
+    return ReadResult::Error;
   }
 
   bool ok         = true;
@@ -227,9 +241,11 @@ bool LfsPartition::readAll(const char* path, std::vector<uint8_t>& out)
 
   lfs_file_close(&m_state->lfs, &file);
   if (!ok) {
+    OS_LOGE(TAG, "Failed to read %s", path);
     out.clear();
+    return ReadResult::Error;
   }
-  return ok;
+  return ReadResult::Ok;
 }
 
 bool LfsPartition::writeAll(const char* path, std::span<const uint8_t> data)

@@ -36,6 +36,10 @@ namespace OpenShock::Config::Parse {
   ///        the document is refused, since taking the default for it would store that over what the hub has.
   bool JsonBool(bool& out, JSON::JsonView json, std::string_view name, bool defaultVal, const char* tag);
 
+  /// @brief A string field, like JsonBool: absent (or null) is `defaultVal`, anything else that is not a string refuses
+  ///        the document.
+  bool JsonString(std::string& out, JSON::JsonView json, std::string_view name, std::string_view defaultVal, const char* tag);
+
   // Accepts GPIO_NUM_NC (-1, "no pin") or any GPIO number valid on this chip; used for every stored/imported pin.
   [[nodiscard]] std::optional<gpio_num_t> GpioNum(int32_t intVal);
 
@@ -68,7 +72,8 @@ namespace OpenShock::Config::Parse {
     return true;
   }
 
-  /// @brief Fills `vec` with every element of `jsonArray` whose T::FromJSON accepts it; the others are dropped.
+  /// @brief Fills `vec` with the elements of `jsonArray`. False when T::FromJSON refuses one: the document is refused,
+  ///        since importing the rest would silently drop it.
   template<typename T>
   bool JsonArray(std::vector<T>& vec, JSON::JsonView jsonArray)
   {
@@ -80,9 +85,10 @@ namespace OpenShock::Config::Parse {
     const int count = jsonArray.count();
     for (int i = 0; i < count; ++i) {
       T item;
-      if (item.FromJSON(jsonArray.at(i))) {
-        vec.push_back(std::move(item));
+      if (!item.FromJSON(jsonArray.at(i))) {
+        return false;
       }
+      vec.push_back(std::move(item));
     }
 
     return true;

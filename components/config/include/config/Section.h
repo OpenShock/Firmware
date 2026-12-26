@@ -23,7 +23,11 @@
 // The section caches its value in RAM: readers copy it out under a short lock and never wait on flash. Writers are
 // serialized across every section (one write lock), save what changed, and only then publish the new value. NVS writes
 // land key by key, so a failed save can leave some of them on flash; the section then no longer trusts its cache as a
-// picture of flash, and its next save rewrites every key. A section that failed to load is treated the same way.
+// picture of flash, and its next save rewrites every key. A section that failed to load runs on its defaults, and
+// saving those would delete what flash holds and this boot could not read (every stored WiFi network): an update first
+// loads the section again and fails while that fails. Only a whole-document import or a reset replaces it unread.
+//
+// Without a store (Config::StorageLabel() null) nothing can be saved, so every update fails and changes nothing.
 //
 // Every section links itself into one registry when it is constructed (static initialization), which is how the
 // framework loads all of them at boot, renders the whole config as JSON (jsonconfig), imports one, and resets them
@@ -78,6 +82,7 @@ namespace OpenShock::Config {
     virtual bool Stage(const JSON::JsonView& json)                                                        = 0;  // parse into a staging copy
     virtual bool CommitStaged(const char* partition, bool full)                                           = 0;  // save it (every key when full) and publish
     virtual void DiscardStaged()                                                                          = 0;
+    virtual bool IsPersisted() const                                                                      = 0;  // whether flash is known to hold the cache
     virtual uint32_t ToFlatbuffers(flatbuffers::FlatBufferBuilder& builder, bool withSensitiveData) const = 0;  // the sub-table offset
 
   protected:
@@ -105,6 +110,10 @@ namespace OpenShock::Config {
   namespace Internal {
     /// @brief Serializes every writer of every section, the store's own operations included.
     SimpleMutex& WriteLock();
+    /// @brief Whether the 1.x config partition can be given up: the shared nvs is the store, filled and marked, every
+    ///        section of it is on flash, and on this boot the 1.x file was read and found to be the one it was filled
+    ///        from (or not to exist, or to have been given up by a factory reset). Requires the write lock.
+    [[nodiscard]] bool IsLegacyPartitionDisposable();
     bool EraseNamespaces(const char* partition, std::span<const char* const> namespaces);
     /// @brief Whether two values render the same JSON, secrets included: the complete, canonical comparison.
     bool SameJson(Util::FunctionRef<void(json_gen_str_t*)> renderA, Util::FunctionRef<void(json_gen_str_t*)> renderB);
@@ -148,10 +157,14 @@ namespace OpenShock::Config {
     /// @brief Read-modify-write that no other writer can interleave with. `mutate` edits a copy of the current value
     ///        and returns whether it changed anything; a changed copy is saved (the keys that differ) and only then
     ///        published. It runs under the write lock: keep it to plain field updates.
-    /// @return False only when saving failed, in which case the running value is unchanged.
+    /// @return False when the new value could not be saved (a failed write, no store, a section that does not load), in
+    ///         which case the running value is unchanged.
     bool Update(Util::FunctionRef<bool(T&)> mutate)
     {
       ScopedLock lock__(&Internal::WriteLock());
+      if (m_loadFailed && !Load(StorageLabel())) {
+        return false;
+      }
       T updated = m_value;  // Writers are serialized, so the value can't change under this read
       if (!mutate(updated)) {
         return true;
@@ -167,11 +180,12 @@ namespace OpenShock::Config {
     bool Load(const char* partition) override
     {
       T loaded;
-      bool ok = loadNvs(loaded, partition);
+      bool ok = partition != nullptr && loadNvs(loaded, partition);
       if (!ok) {
         loaded = defaults();
       }
-      m_unsynced = !ok;
+      m_unsynced   = !ok;
+      m_loadFailed = !ok;
       publish(std::move(loaded));
       return ok;
     }
@@ -183,7 +197,8 @@ namespace OpenShock::Config {
       if (partition != nullptr) {
         ok = Internal::EraseNamespaces(partition, Info().namespaces) && value.SaveNvs(partition, nullptr);
       }
-      m_unsynced = !ok;
+      m_unsynced   = !ok || partition == nullptr;
+      m_loadFailed = false;
       publish(std::move(value));  // What the hub runs with either way; a failed save only means it isn't kept
       return ok;
     }
@@ -216,9 +231,10 @@ namespace OpenShock::Config {
       if (!m_staged) {
         return true;
       }
-      bool ok    = partition == nullptr || m_staged->SaveNvs(partition, full || m_unsynced ? nullptr : &m_value);
+      bool ok    = partition != nullptr && m_staged->SaveNvs(partition, full || m_unsynced ? nullptr : &m_value);
       m_unsynced = !ok;
       if (ok) {
+        m_loadFailed = false;
         publish(std::move(*m_staged));
       }
       m_staged.reset();
@@ -226,6 +242,8 @@ namespace OpenShock::Config {
     }
 
     void DiscardStaged() override { m_staged.reset(); }
+
+    bool IsPersisted() const override { return !m_unsynced; }
 
     uint32_t ToFlatbuffers(flatbuffers::FlatBufferBuilder& builder, bool withSensitiveData) const override
     {
@@ -256,7 +274,7 @@ namespace OpenShock::Config {
     {
       const char* partition = StorageLabel();
       if (partition == nullptr) {
-        return true;
+        return false;
       }
       m_unsynced = !value.SaveNvs(partition, m_unsynced ? nullptr : &m_value);
       return !m_unsynced;
@@ -276,7 +294,8 @@ namespace OpenShock::Config {
     mutable SimpleMutex m_dataMutex;
     T m_value;
     std::optional<T> m_staged;  // Only touched under the write lock
-    bool m_unsynced = false;    // Flash may differ from m_value, so the next save writes every key. Write lock only.
+    bool m_unsynced   = false;  // Flash may differ from m_value, so the next save writes every key. Write lock only.
+    bool m_loadFailed = false;  // m_value is the defaults because flash did not read: loaded again before any update. Write lock only.
   };
 
 }  // namespace OpenShock::Config

@@ -13,14 +13,14 @@ const char* const TAG = "Config::Nvs";
 
 using namespace OpenShock::Config;
 
-bool Nvs::InitPartition(const char* label, bool eraseNewer)
+bool Nvs::InitPartition(const char* label, bool eraseUnusable)
 {
   esp_err_t err = nvs_flash_init_partition(label);
-  if (err == ESP_ERR_NVS_NEW_VERSION_FOUND && !eraseNewer) {
-    OS_LOGE(TAG, "NVS partition %s was written by a newer firmware; leaving it untouched", label);
-    return false;
-  }
   if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    if (!eraseUnusable) {
+      OS_LOGE(TAG, "NVS partition %s cannot be opened by this firmware (%s); leaving it untouched", label, esp_err_to_name(err));
+      return false;
+    }
     OS_LOGW(TAG, "NVS partition %s unusable (%s), erasing and reformatting", label, esp_err_to_name(err));
     if (nvs_flash_erase_partition(label) != ESP_OK) {
       OS_LOGE(TAG, "Failed to erase NVS partition %s", label);
@@ -33,6 +33,21 @@ bool Nvs::InitPartition(const char* label, bool eraseNewer)
     return false;
   }
   return true;
+}
+
+bool Nvs::WipePartition(const char* label)
+{
+  esp_err_t err = nvs_flash_deinit_partition(label);
+  if (err != ESP_OK && err != ESP_ERR_NVS_NOT_INITIALIZED) {
+    OS_LOGE(TAG, "Failed to close NVS partition %s: %s", label, esp_err_to_name(err));
+    return false;
+  }
+  err = nvs_flash_erase_partition(label);
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "Failed to erase NVS partition %s: %s", label, esp_err_to_name(err));
+    return false;
+  }
+  return InitPartition(label, false);
 }
 
 std::optional<Nvs::Handle> Nvs::Handle::Open(const char* partition, const char* ns, bool write)
