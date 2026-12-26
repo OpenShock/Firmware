@@ -31,9 +31,9 @@ namespace OpenShock {
     void SetBrightness(uint8_t brightness) { m_brightness.store(brightness); }
 
   protected:
-    void apply(const State& state) override;
+    bool apply(const State& state) override;
     bool enterSleep() override;
-    void exitSleep() override;
+    bool exitSleep() override;
 
   private:
     gpio_num_t m_gpioPin;

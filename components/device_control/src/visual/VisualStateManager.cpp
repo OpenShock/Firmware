@@ -23,6 +23,7 @@ const char* const TAG = "VisualStateManager";
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -307,6 +308,25 @@ static VisualStateManager::LedOverrideState s_overrides;
 static std::optional<VisualStateManager::LedStatus> s_postedStatus;  // The status the last notice reported
 static esp_timer_handle_t s_overrideTimer = nullptr;                 // Fires at the next override deadline
 
+// What applyPattern() last put on the LEDs, unset once anything else wrote to them. Applying the same thing again would
+// restart the pattern: a portal streaming drafts every 40 ms then holds it at its first step, which for the E-Stop
+// clearing pattern is black. Guarded by s_applyMutex.
+struct AppliedPattern {
+  bool asleep;  // The LED mode hides the pattern; the rest is unused
+  VisualStateManager::LedPattern pattern;
+  bool monoSolid;
+  uint16_t monoBrightness;
+  uint16_t rgbBrightness;
+
+  bool operator==(const AppliedPattern&) const = default;
+};
+static std::optional<AppliedPattern> s_applied;
+
+// The LED test's current step, kept so it can be shown again when a critical state that took the LEDs over clears.
+// Guarded by s_applyMutex; empty when no test is running.
+static std::function<void()> s_testStep;
+static bool s_testPreempted = false;  // A critical state is showing in place of the step
+
 // The brightness `type` shows `signal` patterns at: the draft's while one is held, else the saved one
 static uint16_t effectiveBrightness(LedType type, LedSignal signal)
 {
@@ -330,6 +350,11 @@ static void applyPattern(VisualStateManager::LedPattern pattern, bool monoSolid,
   bool critical = isCriticalPattern(pattern);
   LedMode mode  = showAll ? LedMode::All : s_ledMode.load();
   if (mode == LedMode::Off || (mode == LedMode::CriticalOnly && !critical)) {
+    constexpr AppliedPattern asleep {.asleep = true, .pattern = {}, .monoSolid = false, .monoBrightness = 0, .rgbBrightness = 0};
+    if (s_applied == asleep) {
+      return;
+    }
+    s_applied = asleep;
     // Off for real: the drivers rest their hardware rather than keep writing black
     if (gpioActive) {
       s_monoLedDriver->Sleep();
@@ -340,14 +365,26 @@ static void applyPattern(VisualStateManager::LedPattern pattern, bool monoSolid,
     return;
   }
 
+  LedSignal signal = critical ? LedSignal::Critical : LedSignal::Normal;
+  const AppliedPattern applied {
+    .asleep         = false,
+    .pattern        = pattern,
+    .monoSolid      = monoSolid,
+    .monoBrightness = effectiveBrightness(LedType::Mono, signal),
+    .rgbBrightness  = effectiveBrightness(LedType::Rgb, signal),
+  };
+  if (s_applied == applied) {
+    return;
+  }
+  s_applied = applied;
+
   // Before SetPattern: the pattern task applies the brightness with each step, and SetPattern restarts the pattern,
   // so even a long solid step picks up a new brightness at once
-  LedSignal signal = critical ? LedSignal::Critical : LedSignal::Normal;
   if (gpioActive) {
-    s_monoLedDriver->SetBrightness(toDriverBrightness(effectiveBrightness(LedType::Mono, signal)));
+    s_monoLedDriver->SetBrightness(toDriverBrightness(applied.monoBrightness));
   }
   if (rgbActive) {
-    s_rgbLedDriver->SetBrightness16(effectiveBrightness(LedType::Rgb, signal));
+    s_rgbLedDriver->SetBrightness16(applied.rgbBrightness);
   }
 
   withPatternTables(pattern, [&](const auto& monoPattern, const auto& rgbPattern) {
@@ -379,6 +416,7 @@ static void applyColorPreview(const VisualStateManager::LedDisplayContent& previ
 {
   bool monoLit = !preview.only.has_value() || *preview.only == LedType::Mono;
   bool rgbLit  = !preview.only.has_value() || *preview.only == LedType::Rgb;
+  s_applied.reset();
 
   if (s_monoLedDriver != nullptr) {
     s_monoLedDriver->SetBrightness(toDriverBrightness(effectiveBrightness(LedType::Mono, preview.signal)));
@@ -404,15 +442,31 @@ static void applyColorPreview(const VisualStateManager::LedDisplayContent& previ
 }
 
 // Caller holds s_applyMutex
+static void writeTestStepLocked()
+{
+  s_applied.reset();  // The step writes to the drivers itself, or restarts its pattern
+  s_testStep();
+}
+
+// Caller holds s_applyMutex
 static void applyCurrentLocked()
 {
   const auto flags = s_stateFlags.load();
   if (isCriticalPattern(patternForFlags(flags))) {
     applyVisualState(flags);
+    s_testPreempted = s_ledTestActive.load();
     return;
   }
   if (s_ledTestActive.load()) {
-    return;  // Re-applied from the live flags when the test finishes
+    // The test owns the LEDs; the live state is applied when it finishes. Until its next step, up to 4 s away, a
+    // critical state that just cleared would otherwise stay on them.
+    if (s_testPreempted && s_testStep) {
+      s_testPreempted = false;
+      if (s_monoLedDriver != nullptr) s_monoLedDriver->Sleep();
+      if (s_rgbLedDriver != nullptr) s_rgbLedDriver->Sleep();  // The step may only write to one of them
+      writeTestStepLocked();
+    }
+    return;
   }
 
   const auto& display = s_overrides.Display();
@@ -459,7 +513,8 @@ static VisualStateManager::LedStatus statusLocked()
 }
 
 // Caller holds s_applyMutex. Points the timer at the next override deadline.
-static bool s_retryNotices = false;
+static bool s_retryNotices     = false;
+static bool s_configNoticeOwed = false;  // The LED settings changed and OPENSHOCK_EVENT_LED_CONFIG_CHANGED is not posted yet
 static void rearmOverrideTimerLocked()
 {
   if (s_overrideTimer == nullptr) {
@@ -521,7 +576,10 @@ static void postNoticesLocked(const PendingNotices& notices)
     for (size_t i = sent; i < count; ++i) backlog[i - sent] = backlog[i];
     count -= sent;
   }
-  s_retryNotices = count != 0 || !s_postedStatus.has_value();
+  if (s_configNoticeOwed && esp_event_post(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_LED_CONFIG_CHANGED, nullptr, 0, 0) == ESP_OK) {
+    s_configNoticeOwed = false;
+  }
+  s_retryNotices = count != 0 || s_configNoticeOwed || !s_postedStatus.has_value();
   rearmOverrideTimerLocked();
 }
 
@@ -811,6 +869,8 @@ bool VisualStateManager::UpdateLedConfig(Util::FunctionRef<bool(Config::LedConfi
   updateLeds([](PendingNotices&) {
     uint16_t rgbBefore[] = {s_rgbCriticalBrightness.load(), s_rgbNormalBrightness.load()};
     loadLedConfig();
+    // Tells open portals, which otherwise only get the settings on connect
+    s_configNoticeOwed  = true;
     uint16_t rgbAfter[] = {s_rgbCriticalBrightness.load(), s_rgbNormalBrightness.load()};
     for (std::size_t i = 0; i < std::size(rgbAfter); ++i) {
       if (s_rgbLedDriver != nullptr && rgbAfter[i] > VisualStateManager::kRgbBrightnessWarn && rgbAfter[i] != rgbBefore[i]) {
@@ -819,12 +879,6 @@ bool VisualStateManager::UpdateLedConfig(Util::FunctionRef<bool(Config::LedConfi
     }
   });
 
-  // Tells open portals, which otherwise only get the settings on connect. Posted after s_applyMutex is released: a
-  // handler reads the settings back.
-  esp_err_t err = esp_event_post(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_LED_CONFIG_CHANGED, nullptr, 0, pdMS_TO_TICKS(10));
-  if (err != ESP_OK) {
-    OS_LOGW(TAG, "Failed to post the LED settings change: %s", esp_err_to_name(err));
-  }
   return true;
 }
 
@@ -860,6 +914,9 @@ void VisualStateManager::PreviewLedPattern(uint8_t owner, uint16_t seq, LedPatte
     if (!canOverrideLocked(notices, owner, seq)) return;
     LedDisplayContent content {.isColor = false, .pattern = pattern, .red = 0, .green = 0, .blue = 0, .only = std::nullopt, .signal = LedSignal::Normal};
     notices.ended(s_overrides.SetDisplay(owner, seq, content, patternPreviewMs(pattern), esp_timer_get_time()));
+    if (!isCriticalPattern(patternForFlags(s_stateFlags.load()))) {
+      s_applied.reset();  // Asked for again: play it from the start, for the two cycles it now lasts
+    }
   });
 }
 
@@ -1017,21 +1074,28 @@ void VisualStateManager::RunLedTest()
 
   // Never hold the apply mutex while sleeping. A real critical state owns the
   // drivers even if it arrives halfway through a diagnostic sweep.
+  // It is replayed when that state clears, from another task, so a step captures by value only.
   auto testStep = [](auto write) {
     OpenShock::ScopedLock lock__(&s_applyMutex);
-    if (!isCriticalPattern(patternForFlags(s_stateFlags.load()))) write();
+    s_testStep = write;
+    if (isCriticalPattern(patternForFlags(s_stateFlags.load()))) {
+      s_testPreempted = true;
+      return;
+    }
+    s_testPreempted = false;
+    writeTestStepLocked();
   };
 
   // --- Phase 1: Mono LED brightness sweep (tests LEDC PWM) ---
   if (s_monoLedDriver != nullptr) {
     OS_LOGI(TAG, "  [Mono] Brightness sweep up");
-    testStep([&] { s_monoLedDriver->ClearPattern(); });
+    testStep([] { s_monoLedDriver->Sleep(); });
 
     static const MonoLedDriver::State solidOn[] = {
       {true, 100'000}
     };
     for (uint16_t b = 0; b <= 255; b += 5) {
-      testStep([&] {
+      testStep([b] {
         s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b));
         s_monoLedDriver->SetPattern(solidOn);
       });
@@ -1040,14 +1104,14 @@ void VisualStateManager::RunLedTest()
 
     OS_LOGI(TAG, "  [Mono] Brightness sweep down");
     for (int16_t b = 255; b >= 0; b -= 5) {
-      testStep([&] {
+      testStep([b] {
         s_monoLedDriver->SetBrightness(static_cast<uint8_t>(b));
         s_monoLedDriver->SetPattern(solidOn);
       });
       vTaskDelay(pdMS_TO_TICKS(20));
     }
 
-    testStep([&] { s_monoLedDriver->ClearPattern(); });
+    testStep([] { s_monoLedDriver->Sleep(); });
     vTaskDelay(pdMS_TO_TICKS(500));
   }
 
@@ -1057,7 +1121,7 @@ void VisualStateManager::RunLedTest()
     static const RgbLedDriver::RGBState red[] = {
       {255, 0, 0, 100'000}
     };
-    testStep([&] {
+    testStep([] {
       s_rgbLedDriver->SetBrightness(255);
       s_rgbLedDriver->SetPattern(red);
     });
@@ -1067,7 +1131,7 @@ void VisualStateManager::RunLedTest()
     static const RgbLedDriver::RGBState green[] = {
       {0, 255, 0, 100'000}
     };
-    testStep([&] {
+    testStep([] {
       s_rgbLedDriver->SetBrightness(255);
       s_rgbLedDriver->SetPattern(green);
     });
@@ -1077,7 +1141,7 @@ void VisualStateManager::RunLedTest()
     static const RgbLedDriver::RGBState blue[] = {
       {0, 0, 255, 100'000}
     };
-    testStep([&] {
+    testStep([] {
       s_rgbLedDriver->SetBrightness(255);
       s_rgbLedDriver->SetPattern(blue);
     });
@@ -1087,7 +1151,7 @@ void VisualStateManager::RunLedTest()
     static const RgbLedDriver::RGBState white[] = {
       {255, 255, 255, 100'000}
     };
-    testStep([&] {
+    testStep([] {
       s_rgbLedDriver->SetBrightness(255);
       s_rgbLedDriver->SetPattern(white);
     });
@@ -1104,7 +1168,7 @@ void VisualStateManager::RunLedTest()
       {128,   0, 255, 500},
       {255,   0, 255, 500},
     };
-    testStep([&] {
+    testStep([] {
       s_rgbLedDriver->SetBrightness(255);
       s_rgbLedDriver->SetPattern(cycle);
     });
@@ -1115,21 +1179,21 @@ void VisualStateManager::RunLedTest()
       {255, 255, 255, 100'000}
     };
     for (uint16_t b = 0; b <= 255; b += 5) {
-      testStep([&] {
+      testStep([b] {
         s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b));
         s_rgbLedDriver->SetPattern(solidWhite);
       });
       vTaskDelay(pdMS_TO_TICKS(20));
     }
     for (int16_t b = 255; b >= 0; b -= 5) {
-      testStep([&] {
+      testStep([b] {
         s_rgbLedDriver->SetBrightness(static_cast<uint8_t>(b));
         s_rgbLedDriver->SetPattern(solidWhite);
       });
       vTaskDelay(pdMS_TO_TICKS(20));
     }
 
-    testStep([&] { s_rgbLedDriver->ClearPattern(); });
+    testStep([] { s_rgbLedDriver->Sleep(); });
     vTaskDelay(pdMS_TO_TICKS(500));
   }
 
@@ -1153,11 +1217,16 @@ void VisualStateManager::RunLedTest()
   OS_LOGI(TAG, "  State patterns:");
   for (const auto& step : steps) {
     OS_LOGI(TAG, "    %s", step.name);
-    testStep([&] { applyVisualState(step.flags, true); });
+    testStep([flags = step.flags] { applyVisualState(flags, true); });
     vTaskDelay(pdMS_TO_TICKS(step.durationMs));
   }
 
   // Show the live state again (including anything that changed during the test, e.g. an E-Stop)
   OS_LOGI(TAG, "=== LED Test Complete, restoring state ===");
-  updateLeds([](PendingNotices&) { s_ledTestActive.store(false); });
+  updateLeds([](PendingNotices&) {
+    s_ledTestActive.store(false);
+    s_testStep      = nullptr;
+    s_testPreempted = false;
+    s_applied.reset();
+  });
 }

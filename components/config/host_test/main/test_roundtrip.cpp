@@ -1,12 +1,14 @@
 // Round trips: a config written by this firmware must read back unchanged after a reboot, through the NVS store
 // and through the jsonconfig (GetAsJSON / SaveFromJSON) path.
 #include <freertos/FreeRTOS.h>
+#include <nvs_flash.h>
 #include <utility>
 
 #include "unity.h"
 
 #include "config_test_helpers.h"
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -377,6 +379,34 @@ TEST_CASE("Access point setters refuse what WPA2 can't use", "[config][roundtrip
   TEST_ASSERT_EQUAL_STRING("12345678", Config::GetWiFiAccessPointPassword().c_str());
   TEST_ASSERT_TRUE(Config::SetWiFiAccessPointPassword(""));  // back to an open access point
   Reload();
+  TEST_ASSERT_TRUE(Config::GetWiFiAccessPointPassword().empty());
+}
+
+TEST_CASE("The access point's name and password are saved together or not at all", "[config][roundtrip]")
+{
+  InitDefault();
+  TEST_ASSERT_TRUE(Config::SetWiFiAccessPoint("MyHubAP", "ap-s3cret!"));
+  Reload();
+  TEST_ASSERT_EQUAL_STRING("MyHubAP", Config::GetWiFiAccessPointSSID().c_str());
+  TEST_ASSERT_EQUAL_STRING("ap-s3cret!", Config::GetWiFiAccessPointPassword().c_str());
+
+  // One refused value refuses both
+  TEST_ASSERT_FALSE(Config::SetWiFiAccessPoint("Other", "short"));
+  TEST_ASSERT_FALSE(Config::SetWiFiAccessPoint("", "ap-s3cret2"));
+
+  // A store that can't be written
+  TEST_ASSERT_EQUAL(ESP_OK, nvs_flash_deinit_partition("cfg"));
+  TEST_ASSERT_FALSE(Config::SetWiFiAccessPoint("Other", "ap-s3cret2"));
+  TEST_ASSERT_EQUAL(ESP_OK, nvs_flash_init_partition("cfg"));
+  TEST_ASSERT_EQUAL_STRING("MyHubAP", Config::GetWiFiAccessPointSSID().c_str());
+  TEST_ASSERT_EQUAL_STRING("ap-s3cret!", Config::GetWiFiAccessPointPassword().c_str());
+  Reload();
+  TEST_ASSERT_EQUAL_STRING("MyHubAP", Config::GetWiFiAccessPointSSID().c_str());
+  TEST_ASSERT_EQUAL_STRING("ap-s3cret!", Config::GetWiFiAccessPointPassword().c_str());
+
+  // Either alone
+  TEST_ASSERT_TRUE(Config::SetWiFiAccessPoint(std::nullopt, ""));
+  TEST_ASSERT_EQUAL_STRING("MyHubAP", Config::GetWiFiAccessPointSSID().c_str());
   TEST_ASSERT_TRUE(Config::GetWiFiAccessPointPassword().empty());
 }
 

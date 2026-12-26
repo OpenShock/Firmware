@@ -21,6 +21,42 @@ esp_err_t CaptivePortal::sendResp(httpd_req_t* req, const char* status, const ch
   return httpd_resp_send(req, body.data(), body.size());
 }
 
+bool CaptivePortal::isAllowedOrigin(httpd_req_t* req)
+{
+  char origin[sizeof("http://255.255.255.255:65535")];
+  esp_err_t err = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
+  if (err == ESP_ERR_NOT_FOUND) {
+    return true;
+  }
+  if (err != ESP_OK) {
+    return false;  // Too long to be one we allow
+  }
+
+  std::string_view originView(origin);
+  if (!StringHasPrefix(originView, "http://")) {
+    return false;
+  }
+  std::string_view originHost = originView.substr(sizeof("http://") - 1);
+
+  std::string_view originName = StringBeforeFirst(originHost, ':');
+  if (originName == "localhost" || originName == "127.0.0.1") {
+    return true;
+  }
+
+  char host[sizeof("255.255.255.255:65535")];
+  if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
+    return false;
+  }
+
+  return originHost == std::string_view(host);
+}
+
+esp_err_t CaptivePortal::detail::rejectOrigin(httpd_req_t* req)
+{
+  OS_LOGW(TAG, "Rejecting %s from another origin", req->uri);
+  return sendResp(req, S403, "application/json", "{\"error\":\"ForbiddenOrigin\"}");
+}
+
 void CaptivePortal::detail::registerHandler(httpd_handle_t server, const char* uri, httpd_method_t method, esp_err_t (*handler)(httpd_req_t*), void* userCtx)
 {
   httpd_uri_t def = {};

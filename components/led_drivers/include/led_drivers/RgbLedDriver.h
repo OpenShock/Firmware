@@ -62,9 +62,9 @@ namespace OpenShock {
     void SetBrightness16(uint16_t brightness) { m_brightness.store(brightness); }
 
   protected:
-    void apply(const RGBState16& state) override;
+    bool apply(const RGBState16& state) override;
     bool enterSleep() override;
-    void exitSleep() override;
+    bool exitSleep() override;
 
   private:
     static constexpr std::size_t kSymbolsPerFrame = 24;  // 24 bits per LED (8 bits per color * 3 colors)
@@ -72,13 +72,15 @@ namespace OpenShock {
 
     void encodeFrame(std::size_t index, uint8_t red, uint8_t green, uint8_t blue, bool latchGap);
     bool transmit(std::size_t frames, bool loop);  // False when the frames may not have gone out
-    void abortAndLatch();                          // Stops the channel mid-transmission, then lets the LED latch
+    bool enableChannel();                          // False when the channel is still disabled
+    bool abortAndLatch();                          // Stops the channel mid-transmission, then lets the LED latch
 
     gpio_num_t m_gpioPin;
     bool m_swapRg;  // Board wants RGB rather than GRB wire order; decided once, apply() runs on the pattern task
     std::atomic<uint16_t> m_brightness;
     rmt_channel_handle_t m_rmtChannel;
     rmt_encoder_handle_t m_rmtEncoder;
+    bool m_enabled;  // The channel is enabled; pattern task only, or after stopTask()
     bool m_canLoop;  // The channel holds all dither frames in RMT memory, so the hardware can repeat them
     bool m_looping;  // Pattern task only; a looped transmission is running and must be stopped before the next one
     // The frames RMT reads from. A member, not a local: after a timed-out wait the transmission may still be reading it.

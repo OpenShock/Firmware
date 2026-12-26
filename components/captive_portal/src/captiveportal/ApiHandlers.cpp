@@ -393,7 +393,7 @@ static esp_err_t apiOtaCheck(httpd_req_t* req)
 // PUT /api/ap, form body: any of
 //   ssid=<name>                      the access point's name; empty for the default (the prefix with the hub's MAC)
 //   protection=default|open|custom   the build's default password, none, or `password`
-//   password=<8-63 printable ASCII>  with protection=custom
+//   password=<8-63 printable ASCII>  with protection=custom, and only then
 // Applied the next time the captive portal starts: applying it now would drop the client that asked, which is most
 // likely on this access point.
 //
@@ -480,26 +480,26 @@ static esp_err_t apiAccessPoint(httpd_req_t* req)
     }
   }
 
+  // Never drop a password silently: the caller would believe the access point is protected with it
+  if (!protection || *protection != "custom") {
+    auto passwordParam = getFormParam(*body, "password");
+    if (passwordParam || passwordParam.error() != ParamError::Missing) {
+      return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_INVALID_PARAM);
+    }
+  }
+
   if (!resetSsid && !ssid && !resetPassword && !password) {
     return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_MISSING_PARAM);
   }
 
   // Both passed the checks above, so a refusal here is the config store failing to save
-  bool saved = true;
   if (resetSsid) {
-    saved = Config::ResetWiFiAccessPointSSID();
-  } else if (ssid) {
-    saved = Config::SetWiFiAccessPointSSID(std::move(*ssid));
-  }
-  if (!saved) {
-    return sendResp(req, S500, HTTP::ContentType::JSON, JSON_ERR_INTERNAL);
+    ssid = CONFIG_OPENSHOCK_FW_AP_PREFIX;
   }
   if (resetPassword) {
-    saved = Config::ResetWiFiAccessPointPassword();
-  } else if (password) {
-    saved = Config::SetWiFiAccessPointPassword(std::move(*password));
+    password = CONFIG_OPENSHOCK_FW_AP_PASSWORD;
   }
-  if (!saved) {
+  if (!Config::SetWiFiAccessPoint(std::move(ssid), std::move(password))) {
     return sendResp(req, S500, HTTP::ContentType::JSON, JSON_ERR_INTERNAL);
   }
   return sendAccessPointSettings(req);

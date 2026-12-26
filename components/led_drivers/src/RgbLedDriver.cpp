@@ -26,6 +26,13 @@ using namespace OpenShock;
 // Low time after each frame so the LED latches it: over 280 us for the WS2812B-V5 (older parts need 50 us)
 static constexpr uint16_t kLatchTicks = 3000;  // 300 us at 10 MHz
 
+// Kconfig leaves a bool that is off undefined rather than 0
+#ifdef CONFIG_OPENSHOCK_RGB_LED_DITHERING
+static constexpr bool kDithering = true;
+#else
+static constexpr bool kDithering = false;
+#endif
+
 // Currently this assumes a single WS2812B LED
 // TODO: Support multiple LEDs ?
 // TODO: Support other LED types ?
@@ -36,6 +43,7 @@ RgbLedDriver::RgbLedDriver(gpio_num_t gpioPin, uint16_t brightness)
   , m_brightness(brightness)
   , m_rmtChannel(nullptr)
   , m_rmtEncoder(nullptr)
+  , m_enabled(false)
   , m_canLoop(false)
   , m_looping(false)
   , m_frames()
@@ -73,7 +81,7 @@ RgbLedDriver::RgbLedDriver(gpio_num_t gpioPin, uint16_t brightness)
   // with more transmit channels than those blocks. On the others (ESP32-C3) the LED rounds to 8 bits.
   constexpr std::size_t kLoopSymbols   = kSymbolsPerFrame * kDitherFrames + 1;  // The frames and the end marker
   constexpr std::size_t kLoopMemBlocks = (kLoopSymbols + SOC_RMT_MEM_WORDS_PER_CHANNEL - 1) / SOC_RMT_MEM_WORDS_PER_CHANNEL;
-  constexpr bool kLoopDitherFits       = CONFIG_OPENSHOCK_RGB_LED_DITHERING && kLoopMemBlocks < RMT_LL_TX_CANDIDATES_PER_INST;
+  constexpr bool kLoopDitherFits       = kDithering && kLoopMemBlocks < RMT_LL_TX_CANDIDATES_PER_INST;
 
   esp_err_t err = ESP_FAIL;
   if constexpr (kLoopDitherFits) {
@@ -115,6 +123,8 @@ RgbLedDriver::RgbLedDriver(gpio_num_t gpioPin, uint16_t brightness)
     return;
   }
 
+  m_enabled = true;
+
   if (!startTask(TAG, 4096)) {  // PROFILED (old per-pattern task): 1.7KB stack usage
     OS_LOGE(TAG, "[pin-%hhi] Failed to create task", gpioPin);
     rmt_disable(m_rmtChannel);
@@ -133,7 +143,7 @@ RgbLedDriver::~RgbLedDriver()
   stopTask();  // before the RMT channel goes away
 
   if (m_rmtChannel != nullptr) {
-    if (!isAsleep()) {  // Asleep, the channel is already disabled
+    if (m_enabled) {  // Not when asleep
       rmt_disable(m_rmtChannel);
     }
     rmt_del_channel(m_rmtChannel);
@@ -157,7 +167,7 @@ void RgbLedDriver::SetPattern(const RgbLedState* pattern, std::size_t patternLen
   PatternPlayer<RgbLedState16>::SetPattern(wide.data(), wide.size());
 }
 
-void RgbLedDriver::apply(const RGBState16& state)
+bool RgbLedDriver::apply(const RGBState16& state)
 {
   const uint32_t brightness = m_brightness.load();
   const uint16_t channels[] = {state.red, state.green, state.blue};
@@ -178,8 +188,7 @@ void RgbLedDriver::apply(const RGBState16& state)
       return static_cast<uint8_t>(std::min<uint32_t>((step + kSteps / 2) / kSteps, 255));
     };
     encodeFrame(0, level(steps[0]), level(steps[1]), level(steps[2]), false);
-    transmit(1, false);
-    return;
+    return transmit(1, false);
   }
 
   // Spread each channel's fraction over the frames: with 4, 1/4 is one frame a level up, 2/4 every other frame, 3/4 three
@@ -194,7 +203,7 @@ void RgbLedDriver::apply(const RGBState16& state)
     }
     encodeFrame(frame, out[0], out[1], out[2], true);
   }
-  transmit(kDitherFrames, true);
+  return transmit(kDitherFrames, true);
 }
 
 bool RgbLedDriver::enterSleep()
@@ -212,15 +221,27 @@ bool RgbLedDriver::enterSleep()
     OS_LOGW(TAG, "Failed to disable the RMT channel for sleep: %s", esp_err_to_name(err));
     return false;
   }
+  m_enabled = false;
   return true;
 }
 
-void RgbLedDriver::exitSleep()
+bool RgbLedDriver::exitSleep()
 {
+  return enableChannel();
+}
+
+bool RgbLedDriver::enableChannel()
+{
+  if (m_enabled) {
+    return true;
+  }
   esp_err_t err = rmt_enable(m_rmtChannel);
   if (err != ESP_OK) {
-    OS_LOGE(TAG, "Failed to enable the RMT channel after sleep: %s", esp_err_to_name(err));
+    OS_LOGE(TAG, "Failed to enable the RMT channel: %s", esp_err_to_name(err));
+    return false;
   }
+  m_enabled = true;
+  return true;
 }
 
 void RgbLedDriver::encodeFrame(std::size_t index, uint8_t r, uint8_t g, uint8_t b, bool latchGap)
@@ -264,11 +285,18 @@ void RgbLedDriver::encodeFrame(std::size_t index, uint8_t r, uint8_t g, uint8_t 
 // stale frame and passes the new color on to an LED that isn't there. With a looped dither, at low brightness, that
 // stale frame is a whole 8-bit level off the color (often black, or several times too bright), and it stays until the
 // next change.
-void RgbLedDriver::abortAndLatch()
+bool RgbLedDriver::abortAndLatch()
 {
-  rmt_disable(m_rmtChannel);
-  rmt_enable(m_rmtChannel);
+  esp_err_t disableErr = rmt_disable(m_rmtChannel);
+  if (disableErr != ESP_OK) {
+    OS_LOGW(TAG, "Failed to abort the RGB LED transmission: %s", esp_err_to_name(disableErr));
+    return false;
+  }
+  m_enabled = false;
   m_looping = false;
+  if (!enableChannel()) {
+    return false;
+  }
 
   rmt_transmit_config_t txConfig = {};
   txConfig.flags.eot_level       = 0;
@@ -278,14 +306,19 @@ void RgbLedDriver::abortAndLatch()
   }
   if (err != ESP_OK) {
     OS_LOGW(TAG, "Failed to latch the RGB LED after an abort: %s", esp_err_to_name(err));
+    return false;
   }
+  return true;
 }
 
 bool RgbLedDriver::transmit(std::size_t frames, bool loop)
 {
   // A looped transmission never finishes on its own; stopping the channel ends it, at any point in a frame
-  if (m_looping) {
-    abortAndLatch();
+  if (m_looping && !abortAndLatch()) {
+    return false;
+  }
+  if (!enableChannel()) {  // Still disabled if it could not be enabled after an earlier abort
+    return false;
   }
 
   rmt_transmit_config_t txConfig = {};

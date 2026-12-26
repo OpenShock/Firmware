@@ -10,6 +10,7 @@ const char* const TAG = "CaptivePortal";
 #include "BackendConfig.h"
 #include "captiveportal/CaptivePortalConfig.h"
 #include "captiveportal/CaptivePortalInstance.h"
+#include "captiveportal/ManagerPolicy.h"
 #include "CommandHandler.h"
 #include "events/Events.h"
 #include "FormatHelpers.h"
@@ -44,21 +45,16 @@ using CaptivePortalInstance = CaptivePortal::CaptivePortalInstance;
 // The manager task owns the portal's lifecycle and all of its state. Other tasks never touch that state: they send
 // commands as task-notification bits, which also wake the task, and the 500 ms timer sends kCmdTick.
 enum : uint32_t {
-  kCmdTick              = 1 << 0,
-  kCmdAlwaysEnabledSet  = 1 << 1,  // s_alwaysEnabled was changed; take over its value
-  kCmdCloseWhenOnline   = 1 << 2,
-  kCmdForceClose        = 1 << 3,
-  kCmdReleaseForceClose = 1 << 4,
+  kCmdTick             = 1 << 0,  // Also sent with a change to s_forceClose, which every tick reads
+  kCmdAlwaysEnabledSet = 1 << 1,  // s_alwaysEnabled was changed; take over its value
+  kCmdCloseWhenOnline  = 1 << 2,
 };
 
 // Only ever touched by the manager task.
 struct ManagerState {
-  bool alwaysEnabled      = false;
-  bool closeWhenOnline    = false;  // Setup finished or the backend disabled the portal: close it once online
-  bool forceClosed        = false;  // OTA is flashing the www image; cleared by ReleaseForceClose()
-  bool forceCloseAckOwed  = false;  // ForceClose() is waiting for s_forceCloseDone
-  int64_t startupGraceEnd = 0;      // esp_timer time until which the portal must not open; 0 = no grace period
-  int64_t autoCloseAt     = 0;      // esp_timer time at which an idle portal closes; 0 = not armed
+  CaptivePortal::PortalPolicy policy;
+  CaptivePortal::SaveRetry alwaysEnabledSave;
+  uint32_t forceCloseAcked = 0;  // The last ticket of s_forceClose answered
 };
 
 static constexpr int64_t kStartupGracePeriodUs = CONFIG_OPENSHOCK_PORTAL_STARTUP_GRACE_MS * 1000LL;
@@ -69,7 +65,11 @@ static std::atomic<bool> s_alwaysEnabled = false;
 
 static TaskHandle_t s_managerTask                        = nullptr;
 static esp_timer_handle_t s_captivePortalUpdateLoopTimer = nullptr;
-static SemaphoreHandle_t s_forceCloseDone                = nullptr;  // Given by the manager task once force-closed
+// OTA keeps the portal closed while it flashes the www image
+static CaptivePortal::ForceCloseGate s_forceClose;
+static SemaphoreHandle_t s_forceCloseDone = nullptr;  // Given by the manager task on each acknowledgement
+// Whether any part of a portal exists: true from before one starts until its servers, AP and retired instances are gone
+static std::atomic<bool> s_portalActive = false;
 
 // The running instance, read by any task that sends through it; only the manager task creates or retires it.
 static SimpleMutex s_instanceMutex;
@@ -325,8 +325,8 @@ static bool captiveportal_start()
 }
 static void captiveportal_stop(ManagerState& state)
 {
-  state.closeWhenOnline = false;
-  state.autoCloseAt     = 0;
+  state.policy.closeWhenOnline = false;
+  state.policy.autoCloseAt     = 0;
 
   if (GetInstance() == nullptr) {
     OS_LOGD(TAG, "Already stopped");
@@ -344,29 +344,29 @@ static void captiveportal_stop(ManagerState& state)
 static void applyCommands(ManagerState& state, uint32_t commands)
 {
   if ((commands & kCmdAlwaysEnabledSet) != 0) {
-    state.alwaysEnabled = s_alwaysEnabled.load(std::memory_order_relaxed);
-    // Persisted here rather than by the caller, which may be the websocket task; back-to-back changes coalesce into
-    // one write of the latest value.
-    if (!Config::SetCaptivePortalConfig(Config::CaptivePortalConfig(state.alwaysEnabled))) {
-      OS_LOGE(TAG, "Failed to save captive portal config");
-    }
+    state.policy.alwaysEnabled = s_alwaysEnabled.load(std::memory_order_relaxed);
+    // Persisted by the tick rather than by the caller, which may be the websocket task; back-to-back changes coalesce
+    // into one write of the latest value.
+    state.alwaysEnabledSave.request(esp_timer_get_time());
     // Disabled from the backend: close once online rather than after the idle timeout
-    state.closeWhenOnline = !state.alwaysEnabled;
+    state.policy.closeWhenOnline = !state.policy.alwaysEnabled;
   }
 
   if ((commands & kCmdCloseWhenOnline) != 0) {
-    state.closeWhenOnline = true;
+    state.policy.closeWhenOnline = true;
   }
+}
 
-  if ((commands & kCmdForceClose) != 0) {
-    state.forceClosed       = true;
-    state.forceCloseAckOwed = true;
+static void saveAlwaysEnabled(ManagerState& state)
+{
+  if (!state.alwaysEnabledSave.due(esp_timer_get_time())) {
+    return;
   }
-
-  // Handled after kCmdForceClose: a release always comes after the force-close it ends.
-  if ((commands & kCmdReleaseForceClose) != 0) {
-    state.forceClosed = false;
+  bool saved = Config::SetCaptivePortalConfig(Config::CaptivePortalConfig(state.policy.alwaysEnabled));
+  if (!saved) {
+    OS_LOGE(TAG, "Failed to save captive portal config, will try again");
   }
+  state.alwaysEnabledSave.finished(saved, esp_timer_get_time());
 }
 
 // Runs the captive-portal state machine once. This does heavy work (starting the portal constructs
@@ -378,31 +378,18 @@ static void captiveportal_tick(ManagerState& state)
   bool allDestroyed = s_retiredInstances.reap();
 
   // ForceClose() returns only once the portal is fully torn down, so answer it before anything else.
-  if (state.forceClosed) {
+  if (const auto request = s_forceClose.current(); request.closed) {
     if (GetInstance() != nullptr) {
       OS_LOGD(TAG, "Force-closing captive portal");
       captiveportal_stop(state);
       allDestroyed = s_retiredInstances.reap();
     }
-    if (state.forceCloseAckOwed && allDestroyed) {
-      state.forceCloseAckOwed = false;
+    if (state.forceCloseAcked != request.ticket && allDestroyed) {
+      state.forceCloseAcked = request.ticket;
+      s_forceClose.acknowledge(request.ticket);
       xSemaphoreGive(s_forceCloseDone);
     }
     return;
-  }
-
-  int64_t now    = esp_timer_get_time();
-  bool connected = GatewayConnectionManager::IsConnected();
-
-  // Startup grace period: device is fully configured, wait for the gateway connection before opening the portal.
-  if (state.startupGraceEnd != 0) {
-    if (!connected && now < state.startupGraceEnd) {
-      return;
-    }
-    state.startupGraceEnd = 0;  // Connected (the portal stays closed) or grace expired (it opens normally)
-    if (connected) {
-      return;
-    }
   }
 
   bool running    = false;
@@ -414,32 +401,32 @@ static void captiveportal_tick(ManagerState& state)
     instance->retryDrain();
   }
 
-  // Always-enabled wins over setup completion: closing here would only drop the clients and reopen the AP next tick
-  if (state.closeWhenOnline && connected && !state.alwaysEnabled) {
-    if (running) {
+  const CaptivePortal::PortalInputs inputs = {
+    .now        = esp_timer_get_time(),
+    .connected  = GatewayConnectionManager::IsConnected(),
+    .rfReady    = CommandHandler::Ok(),
+    .configured = isDeviceFullyConfigured(),
+    .running    = running,
+    .hasClients = hasClients,
+    // Not while a retired instance still holds the www image and ports 80/53: the new one would fail to start and flap
+    // the AP on every tick.
+    .canStart = allDestroyed,
+  };
+  switch (state.policy.Tick(inputs, kAutoCloseDelayUs)) {
+    case CaptivePortal::PortalAction::None:
+      break;
+    case CaptivePortal::PortalAction::Open:
+      s_portalActive.store(true);
+      captiveportal_start();
+      break;
+    case CaptivePortal::PortalAction::CloseSetupDone:
       OS_LOGI(TAG, "Setup completed or portal disabled, closing captive portal");
-    }
-    captiveportal_stop(state);
-    return;
-  }
-
-  // Auto-close: no clients connected, WiFi + gateway are up, kAutoCloseDelayUs elapsed
-  if (running && !state.alwaysEnabled && connected && !hasClients) {
-    if (state.autoCloseAt == 0) {
-      state.autoCloseAt = now + kAutoCloseDelayUs;
-    } else if (now >= state.autoCloseAt) {
+      captiveportal_stop(state);
+      break;
+    case CaptivePortal::PortalAction::CloseIdle:
       OS_LOGI(TAG, "Auto-closing captive portal AP (no clients for %d ms)", CONFIG_OPENSHOCK_PORTAL_AUTO_CLOSE_MS);
       captiveportal_stop(state);
-      return;
-    }
-  } else {
-    state.autoCloseAt = 0;
-  }
-
-  // Open portal if not running and device needs setup. Not while a retired instance still holds the www
-  // image and ports 80/53: the new one would fail to start and flap the AP on every tick.
-  if (!running && allDestroyed && (state.alwaysEnabled || !CommandHandler::Ok() || !isDeviceFullyConfigured())) {
-    captiveportal_start();
+      break;
   }
 }
 
@@ -453,7 +440,12 @@ static void captiveportal_managertask(void* arg)
     xTaskNotifyWaitIndexed(TaskUtils::kNotifyIndex, 0, UINT32_MAX, &commands, portMAX_DELAY);
 
     applyCommands(state, commands);
+    saveAlwaysEnabled(state);
     captiveportal_tick(state);
+
+    // Only this task starts and stops the portal, and a stop puts the AP down before it returns
+    bool allDestroyed = s_retiredInstances.reap();
+    s_portalActive.store(GetInstance() != nullptr || !allDestroyed);
   }
 }
 
@@ -482,13 +474,13 @@ bool CaptivePortal::Init()
   auto* initialState = new ManagerState();
 
   // Restore the persisted always-enabled setting before the hook can change it, so it survives a reboot.
-  const bool alwaysEnabled    = Config::GetCaptivePortalConfig().alwaysEnabled;
-  initialState->alwaysEnabled = alwaysEnabled;
-  s_alwaysEnabled             = alwaysEnabled;
+  const bool alwaysEnabled           = Config::GetCaptivePortalConfig().alwaysEnabled;
+  initialState->policy.alwaysEnabled = alwaysEnabled;
+  s_alwaysEnabled                    = alwaysEnabled;
 
   // If device is already fully configured, set a startup grace period before opening portal
   if (isDeviceFullyConfigured()) {
-    initialState->startupGraceEnd = esp_timer_get_time() + kStartupGracePeriodUs;
+    initialState->policy.startupGraceEnd = esp_timer_get_time() + kStartupGracePeriodUs;
     OS_LOGI(TAG, "Device fully configured, startup grace period of %d ms before opening portal", CONFIG_OPENSHOCK_PORTAL_STARTUP_GRACE_MS);
   }
 
@@ -507,7 +499,8 @@ bool CaptivePortal::Init()
     return false;
   }
 
-  AppHooks::RegisterCaptivePortal(CaptivePortal::BroadcastMessageBIN, CaptivePortal::SetAlwaysEnabled, CaptivePortal::IsRunning);
+  // IsActive, not IsRunning: WiFiManager must not stop the driver under a portal that is still starting or stopping
+  AppHooks::RegisterCaptivePortal(CaptivePortal::BroadcastMessageBIN, CaptivePortal::SetAlwaysEnabled, CaptivePortal::IsActive);
 
   esp_err_t err = esp_event_handler_register(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_LED_CONFIG_CHANGED, handleLedConfigChanged, nullptr);
   if (err != ESP_OK) {
@@ -570,21 +563,36 @@ bool CaptivePortal::ForceClose(uint32_t timeoutMs)
   }
 
   xSemaphoreTake(s_forceCloseDone, 0);  // Drop an acknowledgement left over from an earlier, timed-out call
-  sendCommand(kCmdForceClose);
+  const uint32_t ticket = s_forceClose.requestClose();
+  sendCommand(kCmdTick);
 
   // The manager task stops the portal and answers once it is fully torn down (www image unmounted). It stays
-  // force-closed even if this times out.
-  return xSemaphoreTake(s_forceCloseDone, pdMS_TO_TICKS(timeoutMs)) == pdTRUE;
+  // force-closed even if this times out. An answer to an earlier call can still arrive, so check whose it is.
+  const TickType_t start   = xTaskGetTickCount();
+  const TickType_t timeout = pdMS_TO_TICKS(timeoutMs);
+  while (!s_forceClose.acknowledged(ticket)) {
+    TickType_t elapsed = xTaskGetTickCount() - start;
+    if (elapsed >= timeout || xSemaphoreTake(s_forceCloseDone, timeout - elapsed) != pdTRUE) {
+      return s_forceClose.acknowledged(ticket);
+    }
+  }
+  return true;
 }
 
 void CaptivePortal::ReleaseForceClose()
 {
-  sendCommand(kCmdReleaseForceClose);
+  s_forceClose.release();
+  sendCommand(kCmdTick);
 }
 
 bool CaptivePortal::IsRunning()
 {
   return s_instanceLive.load(std::memory_order_relaxed);
+}
+
+bool CaptivePortal::IsActive()
+{
+  return s_portalActive.load();
 }
 
 const char* CaptivePortal::ApIPv4String()
