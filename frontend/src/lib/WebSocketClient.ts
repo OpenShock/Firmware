@@ -1,3 +1,4 @@
+import { hubState } from '#lib/stores/index.js';
 import { getDeviceHostname } from '#lib/utils/localRedirect.js';
 import { isArrayBuffer, isString } from '@openshock/svelte-core/typeguards';
 import { toast } from 'svelte-sonner';
@@ -14,6 +15,12 @@ export type ConnectionStateChangeHandler = (state: ConnectionState) => void;
 
 const RECONNECT_DELAY_MIN_MS = 200;
 const RECONNECT_DELAY_MAX_MS = 5000;
+const READY_TIMEOUT_MS = 10_000;
+
+// The message layout this page speaks.
+const SUBPROTOCOL = 'flatbuffers';
+// Firmware 2.0's layout, which this page cannot read. Only ever offered to find out that the hub was updated under us.
+const NEWER_SUBPROTOCOL = 'flatbuffers.v2';
 
 export class WebSocketClient {
   public static readonly Instance = new WebSocketClient();
@@ -45,7 +52,13 @@ export class WebSocketClient {
   #reconnectDelayMs = RECONNECT_DELAY_MIN_MS;
   #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   #abortTimer: ReturnType<typeof setTimeout> | null = null;
+  #readyTimer: ReturnType<typeof setTimeout> | null = null;
   #outageReported = false;
+  // Whether the current socket completed its handshake
+  #opened = false;
+  // A refused subprotocol looks like any other failed handshake, so after one of those the next attempt offers the
+  // newer subprotocol instead. If the hub accepts that, reconnecting is pointless and the page has to be reloaded.
+  #probeNewer = false;
 
   public Connect() {
     const connectionState = this.ConnectionState;
@@ -69,8 +82,12 @@ export class WebSocketClient {
       return;
     }
 
+    this.#opened = false;
     // The firmware serves /ws from the same HTTP server as the page (port 80).
-    this.#socket = new WebSocket(`ws://${hostname}/ws`, 'flatbuffers');
+    this.#socket = new WebSocket(
+      `ws://${hostname}/ws`,
+      this.#probeNewer ? NEWER_SUBPROTOCOL : SUBPROTOCOL
+    );
     this.#socket.binaryType = 'arraybuffer';
     this.#socket.onopen = this.handleOpen.bind(this);
     this.#socket.onclose = this.handleClose.bind(this);
@@ -103,6 +120,27 @@ export class WebSocketClient {
       }
     }
   }
+  /** The hub's Ready message was handled: only now is the connection usable, as a full hub opens and then drops us. */
+  public MarkReady() {
+    this.clearReadyTimer();
+    this.#reconnectDelayMs = RECONNECT_DELAY_MIN_MS;
+    this.#outageReported = false;
+    hubState.connection = 'ready';
+  }
+  /** The hub speaks a message layout this page doesn't. Retrying can't help, only loading the hub's own page can. */
+  public MarkIncompatible() {
+    console.error('[WS] ERROR: The hub runs a different firmware version than this page');
+    this.#autoReconnect = false;
+    this.clearTimers();
+    this.AbortWebSocket();
+    hubState.connection = 'incompatible';
+  }
+  private clearReadyTimer() {
+    if (this.#readyTimer !== null) {
+      clearTimeout(this.#readyTimer);
+      this.#readyTimer = null;
+    }
+  }
   private clearTimers() {
     if (this.#reconnectTimer !== null) {
       clearTimeout(this.#reconnectTimer);
@@ -115,9 +153,12 @@ export class WebSocketClient {
   }
   private ReconnectIfWanted() {
     this.AbortWebSocket();
+    hubState.connection = 'lost';
     if (!this.#autoReconnect || this.#reconnectTimer !== null) {
       return;
     }
+
+    this.#probeNewer = !this.#opened && !this.#probeNewer;
 
     const delay = this.#reconnectDelayMs;
     this.#reconnectDelayMs = Math.min(this.#reconnectDelayMs * 2, RECONNECT_DELAY_MAX_MS);
@@ -143,9 +184,23 @@ export class WebSocketClient {
       return;
     }
 
-    this.#reconnectDelayMs = RECONNECT_DELAY_MIN_MS;
-    this.#outageReported = false;
+    if (this.#socket.protocol === NEWER_SUBPROTOCOL) {
+      this.MarkIncompatible();
+      return;
+    }
+    if (this.#probeNewer) {
+      // Accepted without agreeing on a subprotocol, which says nothing. Go back to the regular one.
+      this.ReconnectIfWanted();
+      return;
+    }
+
+    this.#opened = true;
     this.ConnectionState = ConnectionState.CONNECTED;
+    this.#readyTimer = setTimeout(() => {
+      this.#readyTimer = null;
+      console.error('[WS] ERROR: The hub never sent its Ready message');
+      this.ReconnectIfWanted();
+    }, READY_TIMEOUT_MS);
   }
   private handleClose(ev: CloseEvent) {
     if (!ev.wasClean) {
@@ -183,6 +238,7 @@ export class WebSocketClient {
     console.warn('[WS] Received unknown message type: ', msg.data);
   }
   private AbortWebSocket() {
+    this.clearReadyTimer();
     if (this.#socket) {
       try {
         this.#socket.onclose = null;

@@ -39,7 +39,18 @@ function ssidMapReducer(
   return groups;
 }
 
+/**
+ * - `connecting`: first attempt since the page loaded
+ * - `ready`: the hub sent its Ready message, so the state below is live
+ * - `lost`: disconnected and retrying; the state below is the last known one
+ * - `incompatible`: the hub runs firmware this page can't talk to
+ */
+export type HubConnection = 'connecting' | 'ready' | 'lost' | 'incompatible';
+
 export class HubStateStore {
+  connection = $state<HubConnection>('connecting');
+  isReady = $derived(this.connection === 'ready');
+
   wifiConnectedBSSID = $state<string | null>(null);
   wifiScanStatus = $state<WifiScanStatus | null>(null);
   wifiNetworks = new SvelteMap<string, WiFiNetwork>();
@@ -110,6 +121,12 @@ export class HubStateStore {
   }
 
   removeWifiNetwork(bssid: string) {
+    // A scan can miss the network the hub is connected to; keep listing it until the hub disconnects
+    if (bssid === this.wifiConnectedBSSID && this.wifiNetworks.has(bssid)) {
+      this.#connectionOnlyBSSIDs.add(bssid);
+      return;
+    }
+
     this.#connectionOnlyBSSIDs.delete(bssid);
     this.wifiNetworks.delete(bssid);
   }

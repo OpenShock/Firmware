@@ -88,6 +88,19 @@ describe('HubStateStore WiFi grouping', () => {
     expect(store.wifiNetworks.has('09:00:00:00:00:00')).toBe(false);
   });
 
+  it('keeps the connected network listed when a scan loses it, until it disconnects', () => {
+    const store = new HubStateStore();
+    const connected = makeNetwork();
+    store.setWifiNetwork(connected);
+    store.setConnectedWifiNetwork(connected);
+
+    store.removeWifiNetwork(connected.bssid);
+    expect(store.wifiNetworks.has(connected.bssid)).toBe(true);
+
+    store.setConnectedWifiNetwork(null);
+    expect(store.wifiNetworks.has(connected.bssid)).toBe(false);
+  });
+
   it('clearWifiNetworks removes everything', () => {
     const store = new HubStateStore();
     store.setWifiNetwork(makeNetwork());

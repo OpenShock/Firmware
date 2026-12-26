@@ -2,7 +2,7 @@
   import SectionHeader from '#lib/components/SectionHeader.svelte';
   import WiFiManager from '#lib/components/WiFiManager.svelte';
   import { hubState } from '#lib/stores/index.js';
-  import { CircleCheck } from '@lucide/svelte';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
 
   let isConnected = $derived(hubState.wifiConnectedBSSID !== null);
 </script>

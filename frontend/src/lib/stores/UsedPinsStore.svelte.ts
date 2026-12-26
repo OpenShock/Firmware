@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 
 export class UsedPinsStore {
@@ -9,12 +10,17 @@ export class UsedPinsStore {
   }
 
   markPinUsed(pin: number, name: string) {
-    for (const [key, value] of this.#pins) {
-      if (key === pin || value === name) {
-        this.#pins.delete(key);
+    // Called from effects, which must not subscribe to the map they are changing
+    untrack(() => {
+      if (this.#pins.get(pin) === name) return;
+
+      for (const [key, value] of this.#pins) {
+        if (key === pin || value === name) {
+          this.#pins.delete(key);
+        }
       }
-    }
-    this.#pins.set(pin, name);
+      this.#pins.set(pin, name);
+    });
   }
 }
 

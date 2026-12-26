@@ -17,3 +17,10 @@ onlyBuiltDependencies:
 
 overrides:
   cookie@<0.7.0: ^0.7.0
+  # Security backport; also lifts svelte-core's own dev dependency.
+  vite@<8.3.3: ~8.3.3
+
+peerDependencyRules:
+  allowedVersions:
+    # Optional peer, used only by runed's useSearchParams, which bits-ui does not call.
+    runed>@sveltejs/kit: '3.0.0-next.32'

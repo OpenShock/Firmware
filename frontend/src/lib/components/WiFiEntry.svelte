@@ -23,18 +23,16 @@
   import { dialog } from '@openshock/svelte-core/components/dialog-manager';
   import { Input } from '@openshock/svelte-core/components/ui/input';
   import { Label } from '@openshock/svelte-core/components/ui/label';
-  import {
-    ArrowRight,
-    Link,
-    Wifi,
-    WifiOff,
-    Trash2,
-    KeyRound,
-    Signal,
-    SignalLow,
-    SignalMedium,
-    SignalHigh,
-  } from '@lucide/svelte';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
+  import KeyRound from '@lucide/svelte/icons/key-round';
+  import Link from '@lucide/svelte/icons/link';
+  import Signal from '@lucide/svelte/icons/signal';
+  import SignalHigh from '@lucide/svelte/icons/signal-high';
+  import SignalLow from '@lucide/svelte/icons/signal-low';
+  import SignalMedium from '@lucide/svelte/icons/signal-medium';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Wifi from '@lucide/svelte/icons/wifi';
+  import WifiOff from '@lucide/svelte/icons/wifi-off';
 
   interface Props {
     ssid: string;
@@ -188,6 +186,7 @@
                 id="wifi-password"
                 type="password"
                 class="flex-1"
+                placeholder="Minimum 8 characters"
                 bind:value={pendingPassword}
               />
             </div>
@@ -197,7 +196,9 @@
               >
               <Button
                 type="submit"
-                disabled={!pendingPassword || pendingPassword.length > 63 || saving}
+                disabled={!hubState.isReady ||
+                  !isValidWifiPassword(pendingPassword ?? '') ||
+                  saving}
               >
                 Connect
               </Button>
@@ -224,13 +225,22 @@
           <form class="contents" onsubmit={wifiEditPassword}>
             <div class="flex flex-row items-center gap-4 py-4">
               <Label for="edit-password" class="text-right">Password</Label>
-              <Input id="edit-password" type="password" class="flex-1" bind:value={editPassword} />
+              <Input
+                id="edit-password"
+                type="password"
+                class="flex-1"
+                placeholder="Minimum 8 characters"
+                bind:value={editPassword}
+              />
             </div>
             <DialogFooter>
               <Button variant="outline" onclick={() => handleEditPasswordDialogOpenChange(false)}
                 >Cancel</Button
               >
-              <Button type="submit" disabled={!editPassword || editPassword.length > 63 || saving}>
+              <Button
+                type="submit"
+                disabled={!hubState.isReady || !isValidWifiPassword(editPassword ?? '') || saving}
+              >
                 Save
               </Button>
             </DialogFooter>

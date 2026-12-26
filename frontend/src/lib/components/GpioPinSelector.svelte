@@ -23,7 +23,7 @@
   let pendingPinValid = $derived(isPinValid(pendingPin) && validPins.includes(pendingPin));
 
   let statusText = $derived.by<string>(() => {
-    if (pendingPin !== null) {
+    if (pendingPin !== null && pendingPin !== currentPin) {
       if (!pendingPinValid) return 'Invalid pin';
       if (usedPins.has(pendingPin)) return 'Pin already in use';
     }

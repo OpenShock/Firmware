@@ -10,7 +10,7 @@
     DialogTrigger,
   } from '@openshock/svelte-core/components/ui/dialog';
 
-  import { Info } from '@lucide/svelte';
+  import Info from '@lucide/svelte/icons/info';
 
   type Props = {
     group: WiFiNetworkGroup;
