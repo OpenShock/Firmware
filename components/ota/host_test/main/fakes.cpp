@@ -7,6 +7,7 @@
 #include "captiveportal/Manager.h"
 #include "config/Store.h"
 #include "GatewayConnectionManager.h"
+#include "GzipInflater.h"
 #include "Hashing.h"
 #include "http/HTTPRequestManager.h"
 #include "OpenShock.h"
@@ -19,10 +20,12 @@
 
 #include "unity.h"
 
+#include <esp_image_format.h>
 #include <esp_netif.h>
 #include <esp_partition.h>
 #include <esp_wifi.h>
 #include <nvs_flash.h>
+#include <zlib.h>
 
 #include <algorithm>
 #include <cstring>
@@ -62,6 +65,9 @@ namespace {
     }
   }
 
+  // An app image of one segment: its data starts here, and the length of that is the word before
+  constexpr std::size_t kSegmentData = 32;
+
   std::string sha256Hex(const Fake::Bytes& bytes)
   {
     SHA256::Digest digest;
@@ -87,6 +93,10 @@ namespace {
 std::string Fake::AppUrl(const char* version)
 {
   return std::string("https://cdn.test/") + version + "/app.bin";
+}
+std::string Fake::GzipAppUrl(const char* version)
+{
+  return AppUrl(version) + ".gz";
 }
 std::string Fake::WwwUrl(const char* version)
 {
@@ -178,7 +188,27 @@ Fake::Bytes Fake::MakeApp(const char* board)
   std::strncpy(desc.board, board, sizeof(desc.board) - 1);
   desc = Board::Seal(desc);
   std::memcpy(app.data() + OPENSHOCK_BOARD_DESCRIPTOR_IMAGE_OFFSET, &desc, sizeof(desc));
+
+  put32(app, kSegmentData - 4, static_cast<uint32_t>(app.size() - kSegmentData));
+  SHA256::Digest digest;
+  TEST_ASSERT_TRUE(SHA256::compute(app.data(), app.size(), digest));
+  app.insert(app.end(), digest.begin(), digest.end());
   return app;
+}
+
+Fake::Bytes Fake::Gzip(const Bytes& data)
+{
+  z_stream stream = {};
+  TEST_ASSERT_EQUAL(Z_OK, deflateInit2(&stream, 9, Z_DEFLATED, 16 + GzipInflater::kWindowBits, 8, Z_DEFAULT_STRATEGY));
+  Bytes out(deflateBound(&stream, data.size()) + 64);
+  stream.next_in   = const_cast<Bytef*>(data.data());
+  stream.avail_in  = data.size();
+  stream.next_out  = out.data();
+  stream.avail_out = out.size();
+  TEST_ASSERT_EQUAL(Z_STREAM_END, deflate(&stream, Z_FINISH));
+  out.resize(stream.total_out);
+  deflateEnd(&stream);
+  return out;
 }
 
 Fake::Bytes Fake::MakeWww(uint8_t seed)
@@ -263,12 +293,37 @@ extern "C" esp_err_t esp_ota_get_state_partition(const esp_partition_t* partitio
   *ota_state = it->second;
   return ESP_OK;
 }
+extern "C" esp_err_t esp_image_verify(esp_image_load_mode_t, const esp_partition_pos_t* part, esp_image_metadata_t* data)
+{
+  if (Fake::state.imageReadError != ESP_OK) {
+    return Fake::state.imageReadError;
+  }
+  const esp_partition_t* partition = slotPartition(kSlot0)->address == part->offset ? slotPartition(kSlot0) : slotPartition(kSlot1);
+  TEST_ASSERT_EQUAL(part->offset, partition->address);
+
+  Fake::Bytes image(part->size);
+  TEST_ASSERT_EQUAL(ESP_OK, esp_partition_read(partition, 0, image.data(), image.size()));
+  uint32_t length = 0;
+  std::memcpy(&length, image.data() + kSegmentData - 4, sizeof(length));
+  SHA256::Digest digest;
+  if (image[0] != 0xE9 || length > image.size() - kSegmentData - digest.size() || !SHA256::compute(image.data(), kSegmentData + length, digest) || !std::equal(digest.begin(), digest.end(), image.begin() + kSegmentData + length)) {
+    return ESP_ERR_IMAGE_INVALID;
+  }
+  data->image_len = kSegmentData + length + digest.size();
+  return ESP_OK;
+}
 extern "C" esp_err_t esp_ota_set_boot_partition(const esp_partition_t* partition)
 {
   if (Fake::state.onSetBoot) {
     if (esp_err_t err = Fake::state.onSetBoot(); err != ESP_OK) {
       return err;
     }
+  }
+  // As the real one: an image the bootloader would refuse is never selected
+  const esp_partition_pos_t position = {.offset = partition->address, .size = partition->size};
+  esp_image_metadata_t metadata;
+  if (esp_image_verify(ESP_IMAGE_VERIFY, &position, &metadata) != ESP_OK) {
+    return ESP_ERR_OTA_VALIDATE_FAILED;
   }
   const auto slot           = static_cast<uint8_t>(partition->subtype);
   Fake::state.otadata[slot] = ESP_OTA_IMG_NEW;
@@ -381,6 +436,9 @@ HTTP::Response<std::size_t> HTTP::Client::Download(const char* url, std::initial
       return {RequestResult::Cancelled, reply.code, offset};
     }
     offset += length;
+  }
+  if (reply.cutAfter && reply.powerCut) {
+    throw Fake::PowerCut();
   }
   if (reply.cutAfter) {
     return {RequestResult::RequestFailed, reply.code, end};

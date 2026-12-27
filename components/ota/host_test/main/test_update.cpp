@@ -7,7 +7,9 @@
 #include "OtaUpdateConfig.h"
 #include "OtaUpdateManager.h"
 #include "OtaUpdateTask.h"
+#include "UpdateSchedule.h"
 
+#include <esp_image_format.h>
 #include <nvs_flash.h>
 
 #include <string>
@@ -215,6 +217,190 @@ TEST_CASE("A failed app download leaves the portal alone", "[ota][update]")
   // Tried again, and it works once the server does
   state.replies[Fake::AppUrl("2.1.0")].cutAfter.reset();
   TEST_ASSERT_TRUE(RunForAnHour());
+}
+
+TEST_CASE("Power lost anywhere in a download leaves the hub on its firmware, and the update installs later", "[ota][update]")
+{
+  struct Cut {
+    std::string url;
+    std::size_t at;
+    bool portalLost;
+  };
+  const Cut cuts[] = {
+    {Fake::AppUrl("2.1.0"),      0, false},
+    {Fake::AppUrl("2.1.0"),    100, false}, // the board descriptor of the previous image is gone
+    {Fake::AppUrl("2.1.0"), 40'000, false}, // all but the end of it
+    {Fake::WwwUrl("2.1.0"),     10, false}, // no whole header yet, so nothing was erased
+    {Fake::WwwUrl("2.1.0"),  3'000,  true},
+  };
+  for (const Cut& cut : cuts) {
+    Fake::Reset();
+    PublishNew();
+    Fake::Reply& reply = state.replies[cut.url];
+    reply.cutAfter     = cut.at;
+    reply.powerCut     = true;
+    try {
+      Run(true);
+      TEST_FAIL_MESSAGE("expected the power to go");
+    }
+    catch (const Fake::PowerCut&) {
+    }
+    reply.cutAfter.reset();
+
+    Fake::BootAndSetUp();
+    ExpectBoot(kSlot0, FirmwareBootType::Normal);
+    TEST_ASSERT_EQUAL_STRING("", Config::GetOtaUpdateConfig().failedVersion.c_str());
+    TEST_ASSERT_EQUAL(cut.portalLost, !Fake::WwwIs(OldWww()));
+    TEST_ASSERT_EQUAL(cut.portalLost, Config::GetOtaUpdateConfig().wwwRepair);
+    TEST_ASSERT_FALSE(Run());
+    TEST_ASSERT_TRUE(Fake::WwwIs(OldWww()));
+
+    TEST_ASSERT_TRUE(Run(true));
+    Fake::BootAndSetUp();
+    ExpectBoot(kSlot1, FirmwareBootType::NewFirmware);
+    TEST_ASSERT_TRUE(Fake::WwwIs(NewWww()));
+  }
+}
+
+TEST_CASE("An app the bootloader would refuse is given up on before the portal is replaced", "[ota][update]")
+{
+  Fake::Bytes noMagic    = Fake::MakeApp();
+  noMagic[0]             = 0xFF;
+  Fake::Bytes badSegment = Fake::MakeApp();
+  badSegment[20'000] ^= 1;
+  Fake::Bytes truncated = Fake::MakeApp();
+  truncated.resize(30'000);
+
+  // Published like this, hash and all: the download itself is fine, and so is the board descriptor
+  for (const Fake::Bytes& app : {noMagic, badSegment, truncated}) {
+    Fake::Reset();
+    CheckOnStartup();
+    Fake::Publish("2.1.0", app, NewWww());
+
+    TEST_ASSERT_FALSE(RunForAnHour());
+    TEST_ASSERT_EQUAL_UINT8(kSlot0, state.selected);
+    TEST_ASSERT_TRUE(Fake::WwwIs(OldWww()));
+    TEST_ASSERT_EQUAL(0, Fake::CountRequests(Fake::WwwUrl("2.1.0")));
+    TEST_ASSERT_FALSE(Config::GetOtaUpdateConfig().wwwRepair);
+    TEST_ASSERT_FALSE(state.portalClosed);
+
+    // The release is at fault, so downloading it again won't help, also not after a restart
+    TEST_ASSERT_EQUAL(1, Fake::CountRequests(Fake::AppUrl("2.1.0")));
+    TEST_ASSERT_EQUAL_STRING("2.1.0", Config::GetOtaUpdateConfig().failedVersion.c_str());
+    Fake::BootAndSetUp();
+    ExpectBoot(kSlot0, FirmwareBootType::Normal);
+    TEST_ASSERT_FALSE(RunForAnHour());
+    TEST_ASSERT_EQUAL(1, Fake::CountRequests(Fake::AppUrl("2.1.0")));
+
+    Fake::Publish("2.2.0", Fake::MakeApp(), NewWww());
+    TEST_ASSERT_TRUE(Run(true));
+  }
+}
+
+TEST_CASE("Failing to read the app back is not held against the release", "[ota][update]")
+{
+  Fake::Reset();
+  CheckOnStartup();
+  PublishNew();
+  state.imageReadError = ESP_ERR_IMAGE_FLASH_FAIL;
+  TEST_ASSERT_FALSE(Run());
+  TEST_ASSERT_TRUE(Fake::WwwIs(OldWww()));
+  TEST_ASSERT_EQUAL_STRING("", Config::GetOtaUpdateConfig().failedVersion.c_str());
+
+  state.imageReadError = ESP_OK;
+  TEST_ASSERT_TRUE(RunForAnHour());
+}
+
+TEST_CASE("An app that arrives damaged is never selected, and only downloaded so many times", "[ota][update]")
+{
+  Fake::Reset();
+  CheckOnStartup();
+  PublishNew();
+  state.replies[Fake::AppUrl("2.1.0")].body[20'000] ^= 1;  // no longer what the release says
+
+  TEST_ASSERT_FALSE(RunForAnHour());
+  TEST_ASSERT_EQUAL(OtaUpdateManager::UpdateSchedule::kMaxAttempts, Fake::CountRequests(Fake::AppUrl("2.1.0")));
+  TEST_ASSERT_EQUAL_UINT8(kSlot0, state.selected);
+  TEST_ASSERT_TRUE(Fake::WwwIs(OldWww()));
+  TEST_ASSERT_EQUAL_STRING("", Config::GetOtaUpdateConfig().failedVersion.c_str());  // the release may be fine
+}
+
+TEST_CASE("A gzip app installs, and a broken one falls back to the plain image", "[ota][update]")
+{
+  const std::string gzipUrl = Fake::GzipAppUrl("2.1.0");
+  const Fake::Bytes app     = Fake::MakeApp();
+  const Fake::Bytes packed  = Fake::Gzip(app);
+
+  Fake::Reset();
+  PublishNew();
+  state.replies[gzipUrl].body = packed;
+  TEST_ASSERT_TRUE(Run(true));
+  TEST_ASSERT_EQUAL(0, Fake::CountRequests(Fake::AppUrl("2.1.0")));
+  TEST_ASSERT_TRUE(Fake::ReadPartition("app1", app.size()) == app);
+
+  Fake::Reply cut {.body = packed, .cutAfter = packed.size() / 2};
+  Fake::Reply shorter {.body = Fake::Bytes(packed.begin(), packed.end() - 1)};  // a complete response, not a complete stream
+  Fake::Reply damaged {.body = packed};
+  damaged.body[packed.size() / 2] ^= 0x10;
+  Fake::Reply other {.body = Fake::Gzip(Fake::MakeApp("OtherBoard"))};  // decodes fine
+  Fake::Reply tooLarge {.body = Fake::Gzip(Fake::Bytes(200'000, 0xE9))};
+  for (const Fake::Reply& reply : {cut, shorter, damaged, other, tooLarge}) {
+    Fake::Reset();
+    PublishNew();
+    state.replies[gzipUrl] = reply;
+    TEST_ASSERT_TRUE(Run(true));
+    TEST_ASSERT_EQUAL(1, Fake::CountRequests(Fake::AppUrl("2.1.0")));
+    TEST_ASSERT_TRUE(Fake::ReadPartition("app1", app.size()) == app);
+    Fake::BootAndSetUp();
+    ExpectBoot(kSlot1, FirmwareBootType::NewFirmware);
+  }
+}
+
+TEST_CASE("A release that can't be read installs nothing", "[ota][update]")
+{
+  const std::string hash(64, 'a');
+  const std::string app = R"({"type":"app","url":"https://cdn.test/2.1.0/app.bin","sha256Hash":")" + hash + "\"}";
+  const std::string www = R"({"type":"staticfs","url":"https://cdn.test/2.1.0/www.bin","sha256Hash":")" + hash + "\"}";
+  const std::string bad = R"({"type":"staticfs","url":"https://cdn.test/2.1.0/www.bin","sha256Hash":")" + hash.substr(1) + "\"}";
+  for (const std::string& body :
+       {
+         std::string(),
+         std::string("<html>"),
+         std::string("{}"),
+         R"({"artifacts":[)" + app + "]}",
+         R"({"artifacts":[)" + www + "]}",
+         R"({"artifacts":[)" + app + "," + bad + "]}",
+         R"({"artifacts":[)" + app + "," + www + "," + app + "]}",
+         R"({"artifacts":[)" + app + "," + www,  // cut off
+       })
+  {
+    Fake::Reset();
+    PublishNew();
+    state.replies[Fake::ReleaseUrl("2.1.0")].body.assign(body.begin(), body.end());
+    TEST_ASSERT_FALSE(Run(true));
+    TEST_ASSERT_EQUAL(0, Fake::CountRequests(Fake::AppUrl("2.1.0")));
+    TEST_ASSERT_EQUAL(0, Fake::CountRequests(Fake::WwwUrl("2.1.0")));
+    TEST_ASSERT_TRUE(Config::GetOtaUpdateStep() == OtaUpdateStep::None);
+    TEST_ASSERT_EQUAL(1, state.failures.size());
+  }
+}
+
+TEST_CASE("Power lost between validating the app and recording it is not a failed update", "[ota][update]")
+{
+  Fake::Reset();
+  CheckOnStartup();
+  PublishNew();
+  TEST_ASSERT_TRUE(Run());
+  Fake::Boot();
+  state.otadata[kSlot1] = ESP_OTA_IMG_VALID;  // as far as ValidateApp() got
+
+  Fake::BootAndSetUp();
+  ExpectBoot(kSlot1, FirmwareBootType::NewFirmware);
+  TEST_ASSERT_FALSE(OtaUpdateManager::IsValidatingApp());
+  TEST_ASSERT_FALSE(RunForAnHour());
+  TEST_ASSERT_TRUE(Fake::WwwIs(NewWww()));
+  TEST_ASSERT_FALSE(Config::GetOtaUpdateConfig().wwwRepair);
+  TEST_ASSERT_EQUAL_STRING("", Config::GetOtaUpdateConfig().failedVersion.c_str());
 }
 
 TEST_CASE("A portal lost halfway is restored without a new update, also after a restart", "[ota][update]")

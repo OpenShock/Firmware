@@ -14,6 +14,7 @@ typedef enum {
 } esp_ota_img_states_t;
 
 #define ESP_ERR_OTA_BASE            0x1500
+#define ESP_ERR_OTA_VALIDATE_FAILED (ESP_ERR_OTA_BASE + 0x03)
 #define ESP_ERR_OTA_ROLLBACK_FAILED (ESP_ERR_OTA_BASE + 0x05)
 
 extern "C" {

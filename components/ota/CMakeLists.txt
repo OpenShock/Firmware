@@ -15,6 +15,7 @@ idf_component_register(
                 crypto http logging osjson temporal             # Hashing, HTTPRequestManager, json
                 www                                             # the www partition the staticfs artifact goes into
                 app_update esp_event esp_netif esp_wifi         # esp_ota_ops.h, WiFi/IP event handlers
+                bootloader_support                              # esp_image_format.h, checking the downloaded app
                 esp_partition                                   # flashing partitions from a URL
                 heap                                            # heap_caps (the gzip decoder's memory, free-block check)
                 espressif__zlib                                 # gzip app images; always required (requirements can't

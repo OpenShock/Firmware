@@ -25,7 +25,7 @@ idf_component_register(
                "${_components}/common/src/SimpleMutex.cpp"
                "${_components}/common/src/StringHelpers.cpp"
   INCLUDE_DIRS "."
-               "stubs"                                 # esp_ota_ops.h, esp_timer.h
+               "stubs"                                 # esp_image_format.h, esp_ota_ops.h, esp_timer.h
                "../../include"
                "../../src"
                "${_components}/www/include"

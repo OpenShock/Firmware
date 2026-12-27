@@ -22,10 +22,11 @@ namespace Fake {
   struct Restart { };   // thrown where the firmware restarts the hub
 
   struct Reply {
-    int code = 200;
-    Bytes body;
-    std::optional<std::size_t> cutAfter;  // the connection breaks after this many body bytes
-    std::size_t chunk = 1024;             // body bytes per callback
+    int code                            = 200;
+    Bytes body                          = {};
+    std::optional<std::size_t> cutAfter = {};     // the connection breaks after this many body bytes
+    std::size_t chunk                   = 1024;   // body bytes per callback
+    bool powerCut                       = false;  // the power goes at cutAfter, rather than the connection
   };
 
   struct State {
@@ -38,6 +39,7 @@ namespace Fake {
     std::map<uint8_t, esp_ota_img_states_t> otadata;  // by slot (partition subtype)
     std::map<uint8_t, OpenShock::SemVer> versions;    // of the app in each slot, what it reports about itself
     std::function<esp_err_t()> onSetBoot;             // in front of esp_ota_set_boot_partition
+    esp_err_t imageReadError;                         // what esp_image_verify returns instead of looking, unless ESP_OK
 
     // Server
     std::map<std::string, Reply> replies;  // by URL; anything else is a 404
@@ -59,6 +61,8 @@ namespace Fake {
   void BootAndSetUp(bool setupOk = true);
 
   Bytes MakeApp(const char* board = "HostTest");
+  /// @brief `data` as the release tooling packs it.
+  Bytes Gzip(const Bytes& data);
   Bytes MakeWww(uint8_t seed);
   /// @brief Publishes a release. The latest version of the stable channel becomes this one.
   void Publish(const char* version, const Bytes& app, const Bytes& www);
@@ -67,6 +71,7 @@ namespace Fake {
   bool WwwIs(const Bytes& www);
 
   std::string AppUrl(const char* version);
+  std::string GzipAppUrl(const char* version);
   std::string WwwUrl(const char* version);
   std::string ReleaseUrl(const char* version);
   extern const char* const kLatestUrl;

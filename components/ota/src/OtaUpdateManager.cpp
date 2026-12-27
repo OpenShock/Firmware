@@ -33,6 +33,7 @@ const char* const TAG = "OtaUpdateManager";
 #include "json/Json.h"
 
 #include <esp_event.h>
+#include <esp_image_format.h>
 #include <esp_netif.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
@@ -222,6 +223,22 @@ static bool otaum_slot_matches_this_board(const esp_partition_t* slot, const cha
   return true;
 }
 
+/// @brief Whether the bootloader would run the image in `slot`: the check esp_ota_set_boot_partition does.
+static FlashResult otaum_verify_app_image(const esp_partition_t* slot)
+{
+  const esp_partition_pos_t position = {.offset = slot->address, .size = slot->size};
+  esp_image_metadata_t metadata      = {};
+
+  esp_err_t err = esp_image_verify(ESP_IMAGE_VERIFY, &position, &metadata);
+  if (err == ESP_OK) {
+    return FlashResult::Ok;
+  }
+
+  OS_LOGE(TAG, "The app image in %s is not usable: %s", slot->label, esp_err_to_name(err));
+  // The hash matched, so an invalid image was published that way. Anything else is a problem on this end.
+  return err == ESP_ERR_IMAGE_INVALID ? FlashResult::Unusable : FlashResult::Failed;
+}
+
 /// @brief The gzip image sits next to the plain one: the same URL with ".gz" on the path (before any query).
 static std::string otaum_gzip_url_for(std::string_view url)
 {
@@ -281,6 +298,12 @@ static FlashResult otaum_flash_app_partition(OpenShock::HTTP::Client& client, co
   if (!otaum_slot_matches_this_board(partition, "Downloaded firmware", true)) {
     _sendFailureMessage("Downloaded firmware is for a different board");
     return FlashResult::Unusable;
+  }
+
+  // Selecting the slot checks this too, but by then the portal has been replaced
+  if (FlashResult result = otaum_verify_app_image(partition); result != FlashResult::Ok) {
+    _sendFailureMessage("Downloaded firmware is not a valid app image");
+    return result;
   }
 
   return FlashResult::Ok;
