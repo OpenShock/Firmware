@@ -35,6 +35,8 @@ namespace OpenShock {
 
     inline bool ok() const { return m_txPin != GPIO_NUM_NC && m_queueHandle != nullptr && m_channelOk.load(std::memory_order_relaxed) && m_task.running(); }
 
+    /// @param overwriteExisting Replace what the shocker is being sent. False drops the command instead if there is
+    ///                          anything, including the terminators of the last one (keep-alives).
     /// @param estopCount EStopManager::ActivationCount() from before the caller checked that the E-Stop is clear. The
     ///                   command is dropped if the E-Stop activates after that, however briefly.
     bool SendCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs, bool overwriteExisting = true, uint32_t estopCount = EStopManager::ActivationCount());

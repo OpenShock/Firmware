@@ -476,3 +476,33 @@ TEST_CASE("CommandHandler keep-alive stays as it was when saving fails", "[devic
   TEST_ASSERT_FALSE(CommandHandler::SetKeepAliveEnabled(true));
   TEST_ASSERT_FALSE(HostFake::RfConfig.keepAliveEnabled);
 }
+
+TEST_CASE("CommandHandler keep-alive doesn't cut into a command it was never told about", "[device_control][command][keepalive]")
+{
+  resetCommandHandler();
+  QueueHandle_t rfQueue = HostFake::NewestQueue();
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(true));
+  TaskHandle_t keepAlive = HostFake::FindTask("KeepAliveTask");
+
+  // The first command fills the keep-alive queue, so the one a minute later isn't tracked and a ping falls due during it
+  for (int i = 0; i < CONFIG_OPENSHOCK_KEEPALIVE_QUEUE_SIZE; i++) {
+    TEST_ASSERT_TRUE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 10, 100));
+  }
+  HostFake::RunTask(transmitTask(), kBudget);
+  HostFake::Transmissions.clear();
+  HostFake::Now += kKeepAliveMs + 1000;
+  const int64_t end = HostFake::Now + 5000;
+  TEST_ASSERT_TRUE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Shock, 25, 5000));
+
+  HostFake::RunTask(keepAlive, 1);
+  TEST_ASSERT_EQUAL(2, HostFake::QueueLength(rfQueue));  // The command and the ping
+  HostFake::RunTask(transmitTask(), kBudget);
+
+  auto shock = TestFrames::Payload(kModel, kShockerId, ShockerCommandType::Shock, 25);
+  TEST_ASSERT_TRUE(TestFrames::Count(shock) > 0);
+  for (const auto& frame : HostFake::Transmissions) {
+    TEST_ASSERT_EQUAL(frame.at < end, frame.symbols == shock);
+  }
+
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
+}
