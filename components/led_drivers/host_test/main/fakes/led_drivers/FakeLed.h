@@ -10,7 +10,8 @@ struct FakeLed {
   size_t length       = 0;
   uint32_t brightness = 0;
   int starts          = 0;
-  uint32_t firstMs    = 0;  // Duration of the pattern's first state
+  uint32_t firstMs    = 0;   // Duration of the pattern's first state
+  uint32_t color[3]   = {};  // Its color, as the driver was given it (RGB only)
 
   void set(const void* newPattern, size_t newLength, uint32_t newFirstMs)
   {

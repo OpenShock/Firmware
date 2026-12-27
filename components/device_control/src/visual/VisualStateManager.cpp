@@ -924,6 +924,10 @@ void VisualStateManager::PreviewLedColor(uint8_t owner, uint16_t seq, uint16_t r
 {
   updateLeds([&](PendingNotices& notices) {
     if (!canOverrideLocked(notices, owner, seq)) return;
+    if (only.has_value() && !HasLed(*only)) {
+      notices.failed(owner, seq, LedRequestError::NoLed);  // Showing it would only turn the other LED off
+      return;
+    }
     LedDisplayContent content {.isColor = true, .pattern = LedPattern::WiFiDisconnected, .red = red, .green = green, .blue = blue, .only = only, .signal = signal};
     notices.ended(s_overrides.SetDisplay(owner, seq, content, kColorPreviewTimeoutMs, esp_timer_get_time()));
   });

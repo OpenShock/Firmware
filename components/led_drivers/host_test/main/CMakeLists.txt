@@ -6,11 +6,16 @@ idf_component_register(
   SRCS         "test_main.cpp"
                "test_pattern_player.cpp"
                "test_visual_state.cpp"
+               "test_visual_board_rgb.cpp"  # VisualStateManager again, on boards with one LED or none
+               "test_visual_board_mono.cpp"
+               "test_visual_board_none.cpp"
+               "visual_fakes.cpp"
                "${_components}/device_control/src/visual/VisualStateManager.cpp"
                "${_components}/common/src/SimpleMutex.cpp"
                "${_components}/common/src/TaskUtils.cpp"
   INCLUDE_DIRS "."
                "stubs"  # Before the real headers they stand in for
+               "fakes"  # The LED drivers, shared with core/host_test_led
                "${_components}/led_drivers/include"
                "${_components}/device_control/include"
                "${_components}/device_control/src/visual"

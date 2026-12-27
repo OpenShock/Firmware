@@ -24,6 +24,9 @@ namespace OpenShock {
     void SetPattern(const State (&pattern)[N])
     {
       FakeRgb.set(pattern, N, pattern[0].duration);
+      FakeRgb.color[0] = pattern[0].red;
+      FakeRgb.color[1] = pattern[0].green;
+      FakeRgb.color[2] = pattern[0].blue;
     }
   };
 }  // namespace OpenShock
