@@ -116,6 +116,15 @@
       }
     },
     {
+      "name": "Wemos-Lolin-C3-Mini",
+      "displayName": "Wemos-Lolin-C3-Mini",
+      "generator": "Ninja",
+      "binaryDir": "build/Wemos-Lolin-C3-Mini",
+      "cacheVariables": {
+        "OPENSHOCK_BOARD": "Wemos-Lolin-C3-Mini"
+      }
+    },
+    {
       "name": "Wemos-Lolin-S2-Mini",
       "displayName": "Wemos-Lolin-S2-Mini",
       "generator": "Ninja",
@@ -187,6 +196,10 @@
     {
       "name": "Wemos-D1-Mini-ESP32",
       "configurePreset": "Wemos-D1-Mini-ESP32"
+    },
+    {
+      "name": "Wemos-Lolin-C3-Mini",
+      "configurePreset": "Wemos-Lolin-C3-Mini"
     },
     {
       "name": "Wemos-Lolin-S2-Mini",
