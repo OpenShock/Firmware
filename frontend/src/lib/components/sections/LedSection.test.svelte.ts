@@ -1,7 +1,10 @@
+import { LedOverrideEnd } from '#lib/_fbs/open-shock/serialization/local/led-override-end.js';
 import { LedOverrideStopMessage } from '#lib/_fbs/open-shock/serialization/local/led-override-stop-message.js';
 import { LedRequestError } from '#lib/_fbs/open-shock/serialization/local/led-request-error.js';
 import { LocalToHubMessagePayload } from '#lib/_fbs/open-shock/serialization/local/local-to-hub-message-payload.js';
 import { LocalToHubMessage } from '#lib/_fbs/open-shock/serialization/local/local-to-hub-message.js';
+import { LedOverrideLayer } from '#lib/_fbs/open-shock/serialization/types/led-override-layer.js';
+import { LedPattern } from '#lib/_fbs/open-shock/serialization/types/led-pattern.js';
 import { dispatchLedNotice } from '#lib/ledControl.js';
 import type { Config } from '#lib/mappers/ConfigMapper.js';
 import { hubState } from '#lib/stores/index.js';
@@ -37,6 +40,7 @@ beforeEach(() => {
     return true;
   });
   vi.mocked(toast.error).mockClear();
+  vi.mocked(toast.success).mockClear();
   sent.length = 0;
   hubState.clientId = 1;
   hubState.config = {
@@ -52,6 +56,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   hubState.config = null;
+  hubState.ledStatus = null;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -104,4 +109,145 @@ it('gives the reason once when the draft being saved is refused', async () => {
     'Brightness not saved: the LED test is running'
   );
   expect(saveButton()).toBeEnabled();
+});
+
+const seqOf = (type: LocalToHubMessagePayload) => sent.findLast((m) => m.type === type)!.seq;
+const button = (name: RegExp) => screen.getByRole('button', { name });
+
+function end(layer: LedOverrideLayer, reason: LedOverrideEnd, seq: number, owner = 1) {
+  dispatchLedNotice({ kind: 'ended', layer, reason, owner, seq });
+}
+
+it('is saved only once the hub says so', async () => {
+  await press('ArrowRight');
+  saveButton().click();
+  await settle();
+  expect(saveButton()).toBeDisabled();
+  expect(toast.success).not.toHaveBeenCalled();
+
+  end(
+    LedOverrideLayer.Draft,
+    LedOverrideEnd.Committed,
+    seqOf(LocalToHubMessagePayload.LedCommitDraftMessage)
+  );
+  await settle();
+  expect(toast.success).toHaveBeenCalledExactlyOnceWith('Brightness saved');
+  expect(screen.queryByText(/Unsaved/)).toBeNull();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it('keeps the edits when the hub fails to save them or does not answer', async () => {
+  await press('ArrowRight');
+  saveButton().click();
+  await settle();
+  refuse(seqOf(LocalToHubMessagePayload.LedCommitDraftMessage), LedRequestError.SaveFailed);
+  await settle();
+  expect(toast.error).toHaveBeenLastCalledWith('Brightness not saved: the hub could not save it');
+  expect(saveButton()).toBeEnabled();
+
+  saveButton().click();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(toast.error).toHaveBeenLastCalledWith(
+    'No answer from the hub; the brightness may not be saved'
+  );
+  expect(saveButton()).toBeEnabled();
+
+  // A late answer still counts
+  end(
+    LedOverrideLayer.Draft,
+    LedOverrideEnd.Committed,
+    seqOf(LocalToHubMessagePayload.LedCommitDraftMessage)
+  );
+  await settle();
+  expect(saveButton()).toBeDisabled();
+});
+
+it.each([
+  [LedOverrideEnd.Expired, /reverted to the saved values/],
+  [LedOverrideEnd.Replaced, /Another portal is adjusting the brightness/],
+  [LedOverrideEnd.LedTest, /The LED test took over/],
+])('drops the edits when the hub ends the draft (%i)', async (reason, note) => {
+  await press('ArrowRight');
+  const seq = seqOf(LocalToHubMessagePayload.LedDraftMessage);
+
+  end(LedOverrideLayer.Draft, reason, seq, 2); // Another client's
+  await settle();
+  expect(saveButton()).toBeEnabled();
+
+  end(LedOverrideLayer.Draft, reason, seq);
+  await settle();
+  expect(saveButton()).toBeDisabled();
+  expect(screen.getByText(note)).toBeInTheDocument();
+});
+
+it('drops the edits on a reconnect, even one with the same client id', async () => {
+  await press('ArrowRight');
+  hubState.connectionEpoch++;
+  await settle();
+  expect(saveButton()).toBeDisabled();
+  expect(screen.getByText(/unsaved brightness was dropped/)).toBeInTheDocument();
+});
+
+it('shows a mode as chosen only once the hub has saved it', async () => {
+  button(/^Off$/).click();
+  await settle();
+  expect(button(/^Off$/)).toHaveAttribute('aria-pressed', 'false');
+  expect(button(/^Critical Only$/)).toBeDisabled();
+  refuse(seqOf(LocalToHubMessagePayload.LedSetModeMessage), LedRequestError.SaveFailed);
+  await settle();
+  expect(toast.error).toHaveBeenLastCalledWith('LED mode not saved: the hub could not save it');
+  expect(button(/^All$/)).toHaveAttribute('aria-pressed', 'true');
+
+  button(/^Off$/).click();
+  await settle();
+  hubState.config!.led!.mode = 'off';
+  await settle();
+  expect(button(/^Off$/)).toHaveAttribute('aria-pressed', 'true');
+  expect(button(/^Critical Only$/)).toBeEnabled();
+});
+
+it("can stop its own preview, not another portal's", async () => {
+  hubState.ledStatus = {
+    showing: 'pattern',
+    pattern: LedPattern.EStopped,
+    display: { owner: 2, timeoutMs: 3000 },
+    draft: { owner: 2, timeoutMs: 10000 },
+  };
+  await settle();
+  expect(button(/Stop Preview/)).toBeDisabled();
+  expect(screen.getByText('Another portal is previewing on the LEDs.')).toBeInTheDocument();
+  expect(screen.getByText('Another portal is adjusting the brightness.')).toBeInTheDocument();
+
+  hubState.ledStatus = { ...hubState.ledStatus, display: { owner: 1, timeoutMs: 3000 } };
+  await settle();
+  button(/Stop Preview/).click();
+  await settle();
+  expect(types()).toEqual([LocalToHubMessagePayload.LedOverrideStopMessage]);
+});
+
+it('says nothing when a preview it stops has just ended by itself', async () => {
+  button(/^E-Stop$/).click();
+  hubState.ledStatus = {
+    showing: 'pattern',
+    pattern: LedPattern.EStopped,
+    display: { owner: 1, timeoutMs: 3000 },
+    draft: null,
+  };
+  await settle();
+  button(/Stop Preview/).click();
+  await settle();
+  refuse(seqOf(LocalToHubMessagePayload.LedOverrideStopMessage), LedRequestError.NotHeld);
+  await settle();
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it('hands the LEDs back when it is closed', async () => {
+  await press('ArrowRight');
+  sent.length = 0;
+  cleanup();
+  expect(types()).toEqual([
+    LocalToHubMessagePayload.LedOverrideStopMessage,
+    LocalToHubMessagePayload.LedOverrideStopMessage,
+  ]);
 });

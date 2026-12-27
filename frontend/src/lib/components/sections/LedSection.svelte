@@ -432,7 +432,9 @@
 
   function stopPreview() {
     displayRequested = false;
-    if (stopLedOverride(LedOverrideLayer.Display) === null) notConnected();
+    const seq = stopLedOverride(LedOverrideLayer.Display);
+    if (seq === null) return notConnected();
+    releaseSeqs.add(seq); // It may have ended by itself just now
   }
 
   let presentTypes = $derived(led ? ledTypes.filter((t) => led[t.type].present) : []);
