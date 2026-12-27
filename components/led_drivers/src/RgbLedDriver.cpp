@@ -178,7 +178,9 @@ bool RgbLedDriver::apply(const RGBState16& state)
   bool fractional = false;
   for (std::size_t i = 0; i < steps.size(); ++i) {
     const uint32_t value = channels[i] * brightness / 65535;  // 0-65535
-    steps[i]             = (value * (255 * kSteps) + 32767) / 65535;
+    // Without a loop, round directly to the nearest LED level. Rounding to a fractional
+    // step first can push a value just below the midpoint up to the next level.
+    steps[i] = m_canLoop ? (value * (255 * kSteps) + 32767) / 65535 : ((value + 128) / 257) * kSteps;
     fractional |= (steps[i] % kSteps) != 0;
   }
 

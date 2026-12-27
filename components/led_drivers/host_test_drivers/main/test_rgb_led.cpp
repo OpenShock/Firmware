@@ -123,6 +123,8 @@ TEST_CASE("Without the RMT memory to dither, the RGB LED rounds to 8 bits", "[le
   TEST_ASSERT_TRUE(led.show(257 * 10 + 50, 257 * 10 + 200, 65535));
   TEST_ASSERT_FALSE(Ws2812b.looping);
   TEST_ASSERT_TRUE(Ws2812b.shown() == (Shown {44, 40, 1020}));
+  TEST_ASSERT_TRUE(led.show(257 * 10 + 128, 257 * 10 + 129, 128));
+  TEST_ASSERT_TRUE(Ws2812b.shown() == (Shown {44, 40, 0}));
 }
 
 TEST_CASE("A board can have its RGB LED take red first", "[led][rgb]")
