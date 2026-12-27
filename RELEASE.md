@@ -1,7 +1,7 @@
 ## Updating a hub
 
-A hub running 1.x cannot install 2.0 directly. It first has to install the 2.x migration firmware, which moves its
-settings and setup portal to the new storage layout and then updates as usual.
+A hub running 1.x needs the 2.0.0 migration release before any later firmware. This release moves
+the settings and setup portal to the new storage layout. Wait for migration to finish before updating again.
 
 - Over the air, the migration firmware is offered on the develop update channel only. A hub on the stable or beta
   channel has to be switched to develop for it, or flashed over USB.
