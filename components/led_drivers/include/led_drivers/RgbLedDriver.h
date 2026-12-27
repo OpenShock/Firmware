@@ -70,7 +70,7 @@ namespace OpenShock {
     static constexpr std::size_t kSymbolsPerFrame = 24;  // 24 bits per LED (8 bits per color * 3 colors)
     static constexpr std::size_t kDitherFrames    = 4;   // Steps between two 8-bit levels: 4 is 2 bits more, 10-bit output
 
-    void encodeFrame(std::size_t index, uint8_t red, uint8_t green, uint8_t blue, bool latchGap);
+    void encodeFrame(std::size_t index, uint8_t red, uint8_t green, uint8_t blue);
     bool transmit(std::size_t frames, bool loop);  // False when the frames may not have gone out
     bool enableChannel();                          // False when the channel is still disabled
     bool abortAndLatch();                          // Stops the channel mid-transmission, then lets the LED latch

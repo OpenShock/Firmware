@@ -187,7 +187,7 @@ bool RgbLedDriver::apply(const RGBState16& state)
     auto level = [](uint32_t step) {
       return static_cast<uint8_t>(std::min<uint32_t>((step + kSteps / 2) / kSteps, 255));
     };
-    encodeFrame(0, level(steps[0]), level(steps[1]), level(steps[2]), false);
+    encodeFrame(0, level(steps[0]), level(steps[1]), level(steps[2]));
     return transmit(1, false);
   }
 
@@ -201,7 +201,7 @@ bool RgbLedDriver::apply(const RGBState16& state)
       error[i] -= up * kSteps;
       out[i] = static_cast<uint8_t>(steps[i] / kSteps + up);  // At most 254 + 1: a whole 255 has no fraction
     }
-    encodeFrame(frame, out[0], out[1], out[2], true);
+    encodeFrame(frame, out[0], out[1], out[2]);
   }
   return transmit(kDitherFrames, true);
 }
@@ -211,7 +211,7 @@ bool RgbLedDriver::enterSleep()
   // One black frame so the LED latches off (it holds its last color), then the channel disabled: that stops any looped
   // transmission and releases the RMT's clock and power management lock until exitSleep. Without the black frame the
   // channel stays enabled, so the retry can send it.
-  encodeFrame(0, 0, 0, 0, false);
+  encodeFrame(0, 0, 0, 0);
   if (!transmit(1, false)) {
     OS_LOGW(TAG, "The black frame for sleep did not go out");
     return false;
@@ -244,7 +244,7 @@ bool RgbLedDriver::enableChannel()
   return true;
 }
 
-void RgbLedDriver::encodeFrame(std::size_t index, uint8_t r, uint8_t g, uint8_t b, bool latchGap)
+void RgbLedDriver::encodeFrame(std::size_t index, uint8_t r, uint8_t g, uint8_t b)
 {
   rmt_symbol_word_t* led_data = m_frames.data() + index * kSymbolsPerFrame;
 
@@ -273,10 +273,10 @@ void RgbLedDriver::encodeFrame(std::size_t index, uint8_t r, uint8_t g, uint8_t 
     }
   }
 
-  // Looped frames run back to back: hold the line low after the last bit so the LED latches each one
-  if (latchGap) {
-    led_data[kSymbolsPerFrame - 1].duration1 = kLatchTicks;
-  }
+  // Hold the line low after the last bit so the LED latches the frame before the next one. Looped frames run back to
+  // back, and the next pattern's frame can follow a single one at once: the LED would take it for data to pass on, and
+  // keep the old color for as long as the new one lasts.
+  led_data[kSymbolsPerFrame - 1].duration1 = kLatchTicks;
 }
 
 // Aborts whatever the channel is sending, then holds the line low long enough for the LED to latch. The latch is the
