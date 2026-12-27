@@ -1,8 +1,12 @@
 #include "faults.h"
 
+#include "fs/LfsPartition.h"
+
 #include <esp_partition.h>
 #include <nvs.h>
 #include <nvs_flash.h>
+
+#include <cstring>
 
 namespace Faults {
   std::string hiddenPartition;
@@ -68,7 +72,9 @@ esp_err_t __wrap_nvs_get_str(nvs_handle_t handle, const char* key, char* out, si
 esp_err_t __real_esp_partition_erase_range(const esp_partition_t* partition, size_t offset, size_t size);
 esp_err_t __wrap_esp_partition_erase_range(const esp_partition_t* partition, size_t offset, size_t size)
 {
-  return Faults::erase.hit(partition->label) ? Faults::erase.error : __real_esp_partition_erase_range(partition, offset, size);
+  if (Faults::erase.hit(partition->label)) return Faults::erase.error;
+  if (strcmp(partition->label, "config") == 0) OpenShock::HostLfs::files().clear();  // the littlefs stub's files stand for its content
+  return __real_esp_partition_erase_range(partition, offset, size);
 }
 
 esp_err_t __real_esp_partition_read(const esp_partition_t* partition, size_t offset, void* out, size_t size);

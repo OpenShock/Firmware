@@ -23,6 +23,10 @@ The hub keeps its settings in the chip's NVS key-value store instead of a single
 - A section that can't be read runs on its defaults without erasing what is stored, and the save after a failed one rewrites every key; a malformed credential is skipped, while a flash read failure blocks writes until the section loads
 - The store is marked filled only once every section reads back from flash as written; a first fill cut short is redone on the next boot
 - A store written by newer firmware is loaded instead of reset, and a `cfg` partition in a newer NVS format is never erased
+- An NVS partition with a page that a failed write made unreadable is opened again, or not used at all, instead of reading as the defaults and being moved into `cfg` that way
+- A factory reset cut short while erasing the 1.x config partition is finished on the next boot
+- A power cut while a saved WiFi network is changed no longer loses the network
+- An auth token whose backend domain is missing from flash is ignored, never sent to the default domain
 - A section whose NVS namespace fails to open is a failed load, not a load of the defaults: the defaults are only taken when the namespace was never written. The store likewise never fills or cleans up when its own marker cannot be read
 - A boolean field of the wrong type in a `jsonconfig set` document rejects the document instead of storing the default, in every section
 - The config accessors return the value itself (a section always has one); the WiFi section hands a network saved without an id the lowest free one on every path, so `networks` over serial no longer allocates ids itself

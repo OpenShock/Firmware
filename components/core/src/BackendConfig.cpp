@@ -72,7 +72,19 @@ bool BackendConfig::LoadNvs(const char* partition)
   if (!handle) {
     return false;
   }
-  return Nvs::Load(*handle, kKeyDomain, domain, CONFIG_OPENSHOCK_API_DOMAIN) && Nvs::Load(*handle, kKeyToken, authToken, "");
+  std::string stored;
+  const Nvs::Result found = handle->GetStr(kKeyDomain, stored);
+  if (found == Nvs::Result::Error || !Nvs::Load(*handle, kKeyToken, authToken, "")) {
+    return false;
+  }
+  domain = found == Nvs::Result::Found ? std::move(stored) : CONFIG_OPENSHOCK_API_DOMAIN;
+  if (found == Nvs::Result::Missing && !authToken.empty()) {
+    // SaveNvs always stores the domain with the token: without it, nothing says who issued the token, and the hub must
+    // not send it to the default domain on a guess
+    OS_LOGE(TAG, "The stored auth token has no backend domain; ignoring it, the hub has to be linked again");
+    authToken.clear();
+  }
+  return true;
 }
 
 bool BackendConfig::SaveNvs(const char* partition, const BackendConfig* previous) const
@@ -83,7 +95,8 @@ bool BackendConfig::SaveNvs(const char* partition, const BackendConfig* previous
   }
   // Keys land one by one, and a token must never be on flash next to a domain it was not issued by (the hub would send
   // it there after a power cut): with a new domain the old token goes first, and the new one comes last
-  if (previous == nullptr || previous->domain != domain) {
+  std::string storedDomain;
+  if (previous == nullptr || previous->domain != domain || handle->GetStr(kKeyDomain, storedDomain) != Nvs::Result::Found || storedDomain != domain) {
     return handle->Erase(kKeyToken) && handle->Commit() && handle->SetStr(kKeyDomain, domain) && handle->SetStr(kKeyToken, authToken) && handle->Commit();
   }
   return Nvs::Saver(*handle, *this, previous).Set(kKeyToken, &BackendConfig::authToken).Commit();

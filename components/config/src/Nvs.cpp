@@ -13,6 +13,14 @@ const char* const TAG = "Config::Nvs";
 
 using namespace OpenShock::Config;
 
+static constexpr int kOpenAttempts = 3;
+
+bool Nvs::IsReadable(const char* label)
+{
+  nvs_stats_t stats;
+  return nvs_get_stats(label, &stats) == ESP_OK;
+}
+
 bool Nvs::InitPartition(const char* label, bool eraseUnusable)
 {
   esp_err_t err = nvs_flash_init_partition(label);
@@ -31,6 +39,22 @@ bool Nvs::InitPartition(const char* label, bool eraseUnusable)
   if (err != ESP_OK) {
     OS_LOGE(TAG, "Failed to initialize NVS partition %s: %s", label, esp_err_to_name(err));
     return false;
+  }
+
+  // Opening writes too, to finish what a power cut left undone, and reports success when that fails. The keys are still
+  // on flash, so opening it again brings them back.
+  for (int attempt = 1; !IsReadable(label); ++attempt) {
+    if (attempt == kOpenAttempts) {
+      OS_LOGE(TAG, "NVS partition %s has a page that cannot be used; leaving it untouched", label);
+      return false;
+    }
+    OS_LOGW(TAG, "NVS partition %s has a page that cannot be used; opening it again", label);
+    (void)nvs_flash_deinit_partition(label);
+    err = nvs_flash_init_partition(label);
+    if (err != ESP_OK) {
+      OS_LOGE(TAG, "Failed to open NVS partition %s again: %s", label, esp_err_to_name(err));
+      return false;
+    }
   }
   return true;
 }

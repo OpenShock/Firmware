@@ -80,10 +80,12 @@ Config::MigrationResult Config::MigrateToCfgPartition(BeforeTableWrite beforeTab
 
   OS_LOGW(TAG, "Retyping the config partition as cfg. Do not unplug the hub.");
   dropWifiDriverStore();
+  // Asked again: the writes to the shared nvs since may have failed, and the littlefs is the other copy of the config
+  const bool intact = Internal::IsLegacyPartitionDisposable();
   nvs_flash_deinit();
   vTaskDelay(pdMS_TO_TICKS(100));
 
-  const PT::ReplaceResult result = PT::Replace(tables->next, tables->live);
+  const PT::ReplaceResult result = intact ? PT::Replace(tables->next, tables->live) : PT::ReplaceResult::Untouched;
   // Whatever came of it, this firmware still runs on the table it loaded at boot, and the shared nvs is in both
   const bool reopened = Nvs::InitPartition(kSharedPartition, false);
   switch (result) {

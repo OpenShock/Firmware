@@ -78,7 +78,16 @@ Where the store is:
 - Nothing is erased, reformatted or marked on a guess. When a partition does not read, the 1.x file does not mount,
   read or parse, or an import fails, the hub runs on defaults in RAM, refuses every save, and tries again on the next
   boot. If that is the first boot of an update, it rolls back to the previous firmware. A factory reset gives up what
-  could not be read and starts over.
+  could not be read and starts over. On the 1.x table it also erases the 1.x partition, and until the `legacy` record
+  says that is done, every boot starts the erase again.
+- NVS gives up on a page when a write to it fails (opening a partition can write too) and reports every key on it as
+  missing until the partition is opened again. `Nvs::InitPartition` therefore only accepts a partition that is readable
+  whole, and the config partition migration checks that once more right before the table write.
+- ESP-IDF 6.1's NVS can lose both values of a blob when the power goes while it is replaced. A WiFi network being
+  changed is therefore written under `spare` in its namespace first, which a load falls back on and the next save
+  settles. Losing the `legacy` record that way only means the 1.x file is compared as for a store without one.
+- The auth token is only used with the domain stored beside it. When that key is lost, the token is ignored and the hub
+  has to be linked again.
 
 The shared `nvs` belongs to ESP-IDF (PHY calibration cache). It is only reformatted once `cfg` has loaded; until then
 it may hold the only copy of the config, and one that does not open is left alone. After the copy into `cfg` has been
@@ -238,7 +247,8 @@ Every table write risks the window under Recovery, so they are bounded, for both
 second only after ten minutes of uptime and the third after an hour. After that the hub stays on the table it has until
 `migrate now`, which makes one more try whatever the count, another firmware version, or a factory reset. A try is
 counted right before the write, so a step refused earlier (a config not known to be safe, a download that failed) costs
-none, and one that was counted stands even when the old table was put back.
+none, and one that was counted stands even when the old table was put back, or when the shared `nvs` stopped reading
+right before the write.
 
 Only a 2.x-numbered firmware migrates by itself. A 1.x-numbered or dev build waits for `migrate now`.
 

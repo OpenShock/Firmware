@@ -16,6 +16,7 @@ const char* const TAG = "Config";
 
 #include <esp_partition.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -95,10 +96,11 @@ static std::optional<bool> hasSchema(const char* partition)
 
 namespace {
   enum class LegacyKind : uint8_t {
-    Unknown   = 0,  // no record: a store filled by a build that kept none
-    None      = 1,  // there was no 1.x file; filled with the defaults
-    Imported  = 2,  // filled from the file the fingerprint names, or preferred over it (prepareStore)
-    Discarded = 3,  // a factory reset: the user gave up whatever the file holds
+    Unknown    = 0,  // no record: a store filled by a build that kept none
+    None       = 1,  // there was no 1.x file; filled with the defaults
+    Imported   = 2,  // filled from the file the fingerprint names, or preferred over it (prepareStore)
+    Discarded  = 3,  // a factory reset: the user gave up whatever the file held, and the 1.x partition was erased
+    Discarding = 4,  // the same, but the 1.x partition may not be erased yet: whatever is in it goes
   };
 
   struct LegacyRecord {
@@ -172,7 +174,7 @@ static std::optional<LegacyRecord> readRecord(const char* partition)
       case Config::Nvs::Result::Found:
         break;
     }
-    if (blob.size() != kLegacyRecordSize || blob[0] > static_cast<uint8_t>(LegacyKind::Discarded)) {
+    if (blob.size() != kLegacyRecordSize || blob[0] > static_cast<uint8_t>(LegacyKind::Discarding)) {
       return LegacyRecord {};
     }
     LegacyRecord record;
@@ -381,6 +383,30 @@ static bool fillStore(const char* partition, const std::string* document, const 
   return true;
 }
 
+// Erases the 1.x partition a factory reset gave up, and records in the store in `partition` that it is gone. The record
+// says so only afterwards, so a reset cut short is finished on the next boot: what an erase leaves half done may be an
+// older revision of the file, or its passwords in a partition that no longer mounts.
+static bool finishDiscarding(const char* partition, const esp_partition_t* legacyPartition)
+{
+  if (legacyPartition != nullptr && esp_partition_erase_range(legacyPartition, 0, legacyPartition->size) != ESP_OK) {
+    OS_LOGE(TAG, "Failed to erase the 1.x config partition after a factory reset");
+    return false;
+  }
+  return markFilled(partition, {.kind = LegacyKind::Discarded});
+}
+
+// Whether nothing was written to `partition` since it was erased. False when it does not read.
+static bool isBlank(const esp_partition_t* partition)
+{
+  std::array<uint8_t, 256> chunk;
+  for (std::size_t offset = 0; offset < partition->size; offset += chunk.size()) {
+    if (esp_partition_read(partition, offset, chunk.data(), chunk.size()) != ESP_OK || !std::ranges::all_of(chunk, [](uint8_t byte) { return byte == 0xFF; })) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Whether the filled store in `partition` holds nothing but the defaults. Leaves the sections on them, unloaded.
 static bool holdsDefaults(const char* partition)
 {
@@ -407,6 +433,10 @@ static StoreState prepareStore(const char* partition, const esp_partition_t* leg
     return StoreState::Settled;  // checked against the file right before the table was rewritten
   }
 
+  if (*filled && record->kind == LegacyKind::Discarding) {
+    return finishDiscarding(partition, legacyPartition) ? StoreState::Settled : StoreState::Filled;
+  }
+
   const LegacyFile file = readLegacyFile(legacyPartition);
   if (file.state == LegacyState::None) {
     const LegacyRecord none {.kind = LegacyKind::None};
@@ -420,7 +450,12 @@ static StoreState prepareStore(const char* partition, const esp_partition_t* leg
     if (!*filled) {
       return StoreState::Unfilled;
     }
-    return record->kind == LegacyKind::Discarded ? StoreState::Settled : StoreState::Filled;
+    // A factory reset leaves it blank, which does not mount. When it is not blank, 1.x wrote to it since.
+    if (!isBlank(legacyPartition)) {
+      return StoreState::Filled;
+    }
+    // NVS can lose the record to a power cut while it is replaced, right after that erase
+    return record->kind != LegacyKind::Unknown || markFilled(partition, {.kind = LegacyKind::Discarded}) ? StoreState::Settled : StoreState::Filled;
   }
 
   const LegacyRecord current = fingerprint(LegacyKind::Imported, file.blob);
@@ -654,11 +689,11 @@ bool Config::IsMigrationComplete()
 bool Config::Internal::IsLegacyPartitionDisposable()
 {
   const char* partition = s_partition;
-  if (partition == nullptr || std::strcmp(partition, kPartitionShared) != 0 || !s_legacySettled || !allPersisted() || hasSchema(kPartitionShared) != true) {
+  if (partition == nullptr || std::strcmp(partition, kPartitionShared) != 0 || !s_legacySettled || !allPersisted() || !Nvs::IsReadable(kPartitionShared) || hasSchema(kPartitionShared) != true) {
     return false;
   }
   const auto record = readRecord(kPartitionShared);
-  return record && record->kind != LegacyKind::Unknown;
+  return record && record->kind != LegacyKind::Unknown && record->kind != LegacyKind::Discarding;
 }
 
 bool Config::FactoryReset()
@@ -673,8 +708,7 @@ bool Config::FactoryReset()
 
   // Recorded before the 1.x file is erased, so that a reset cut short does not bring it back
   const esp_partition_t* legacy = hasCfg ? nullptr : findLegacyPartition();
-  const LegacyFile file         = readLegacyFile(legacy);
-  const LegacyRecord record     = file.state == LegacyState::Found ? fingerprint(LegacyKind::Discarded, file.blob) : LegacyRecord {.kind = LegacyKind::Discarded};
+  const LegacyRecord record {.kind = legacy != nullptr ? LegacyKind::Discarding : LegacyKind::Discarded};
 
   // The whole partition, not key by key: a deleted NVS entry keeps its value on flash
   bool ok = target != nullptr && Nvs::WipePartition(target);
@@ -686,16 +720,16 @@ bool Config::FactoryReset()
     OS_LOGE(TAG, "Failed to reset the config; settings may still be on flash");
     return false;
   }
-  s_partition     = target;
-  s_legacySettled = true;
+  s_partition = target;
 
   // The other copies there may be: the shared nvs before or during the move, the 1.x file before the table rewrite
   if (hasCfg && hasShared) {
     ok = Nvs::WipePartition(kPartitionShared) && setPurgePending(false);
   }
   if (legacy != nullptr) {
-    ok = esp_partition_erase_range(legacy, 0, legacy->size) == ESP_OK;
+    ok = finishDiscarding(target, legacy);
   }
+  s_legacySettled = ok;
   if (!ok) {
     OS_LOGE(TAG, "The config is reset, but an old copy of it could not be erased");
     return false;

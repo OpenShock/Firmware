@@ -32,8 +32,13 @@ namespace OpenShock::Config::Nvs {
   /// @brief Brings up `label` as an NVS partition; nothing happens when it already is up. One this firmware cannot
   ///        open (no free page, or written in a newer NVS format) still holds its data, so it is left alone unless
   ///        `eraseUnusable`: only for a partition known to hold nothing but what regenerates. False when the partition
-  ///        cannot be used.
+  ///        cannot be used, one that does not come up readable (IsReadable) included.
   [[nodiscard]] bool InitPartition(const char* label, bool eraseUnusable);
+
+  /// @brief Whether every page of an open partition can be read. NVS gives up on a page when a write to it fails, and
+  ///        from then on, until the partition is opened again, reports each key on it as missing: not to be told from a
+  ///        setting that was never stored. To be asked before anything else that holds the same data is erased.
+  [[nodiscard]] bool IsReadable(const char* label);
 
   /// @brief Erases the whole partition on flash and brings it up empty. Unlike EraseNamespace this leaves no trace:
   ///        NVS only marks a deleted entry, and its value (a password) stays on flash until its page is compacted.

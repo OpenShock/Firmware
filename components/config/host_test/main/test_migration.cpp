@@ -108,7 +108,12 @@ namespace {
   void LegacyHub(const std::vector<uint8_t>& file)
   {
     WipeStore();
-    Faults::hiddenPartition         = "cfg";
+    Faults::hiddenPartition = "cfg";
+    // The stub's files stand for a littlefs, so the partition must not look erased
+    const auto* config = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "config");
+    TEST_ASSERT_NOT_NULL(config);
+    TEST_ASSERT_EQUAL(ESP_OK, esp_partition_erase_range(config, 0, config->size));
+    TEST_ASSERT_EQUAL(ESP_OK, esp_partition_write(config, 8, "littlefs", 8));
     HostLfs::files()[kLegacyPath]   = file;
     s_table                         = LegacyTable();
     s_replaceResult                 = PT::ReplaceResult::Written;
@@ -349,8 +354,8 @@ TEST_CASE("Settings edited on 1.x after a rollback are imported by the next upda
   TEST_ASSERT_EQUAL_STRING("only-on-the-pivot", Config::GetWiFiHostname().c_str());
 
   // The hub ran 1.x again, which rewrote the file
-  Full edited            = MakeSampleConfig();
-  edited.wifi.hostname   = "edited-on-1x";
+  Full edited                   = MakeSampleConfig();
+  edited.wifi.hostname          = "edited-on-1x";
   HostLfs::files()[kLegacyPath] = Serialize(edited);
 
   // An import cut short leaves neither the old nor a mixed config behind
@@ -574,20 +579,23 @@ TEST_CASE("The littlefs in cfg stays while the shared nvs cannot vouch for the c
     void (*fail)();
   };
   const Case cases[] = {
-    {       "shared nvs does not open", [] {
-       nvs_flash_deinit_partition("nvs");
-       Faults::nvsInit = {.where = "nvs", .count = Faults::kAlways, .error = ESP_ERR_NVS_NO_FREE_PAGES};
-     }},
-    {"shared nvs is of a newer format", [] {
-       nvs_flash_deinit_partition("nvs");
-       Faults::nvsInit = {.where = "nvs", .count = Faults::kAlways, .error = ESP_ERR_NVS_NEW_VERSION_FOUND};
-     }},
-    {       "shared nvs does not read",                                                               [] { Faults::nvsOpen = {.where = "nvs", .count = Faults::kAlways}; }},
-    {       "shared nvs does not save", [] {
-       TEST_ASSERT_TRUE(Nvs::EraseNamespace("nvs", Keys::Ns::kRoot));
-       Faults::nvsSet = {.where = "token", .count = Faults::kAlways};
-     }},
-    {              "cfg does not read",                                                                  [] { Faults::read = {.where = "cfg", .count = Faults::kAlways}; }},
+    {       "shared nvs does not open",
+     [] {
+     nvs_flash_deinit_partition("nvs");
+     Faults::nvsInit = {.where = "nvs", .count = Faults::kAlways, .error = ESP_ERR_NVS_NO_FREE_PAGES};
+     }                                                                                                      },
+    {"shared nvs is of a newer format",
+     [] {
+     nvs_flash_deinit_partition("nvs");
+     Faults::nvsInit = {.where = "nvs", .count = Faults::kAlways, .error = ESP_ERR_NVS_NEW_VERSION_FOUND};
+     }                                                                                                      },
+    {       "shared nvs does not read", [] { Faults::nvsOpen = {.where = "nvs", .count = Faults::kAlways}; }},
+    {       "shared nvs does not save",
+     [] {
+     TEST_ASSERT_TRUE(Nvs::EraseNamespace("nvs", Keys::Ns::kRoot));
+     Faults::nvsSet = {.where = "token", .count = Faults::kAlways};
+     }                                                                                                      },
+    {              "cfg does not read",    [] { Faults::read = {.where = "cfg", .count = Faults::kAlways}; }},
   };
   for (const auto& c : cases) {
     LegacyHub(kFile);
@@ -713,10 +721,16 @@ TEST_CASE("A factory reset leaves no secret on flash and does not import the 1.x
 
   LegacyHub(kFile);
   Reload();
-  TEST_ASSERT_TRUE(Config::FactoryReset());
+  Faults::erase = {.where = "config", .count = 2};
+  TEST_ASSERT_FALSE(Config::FactoryReset());
   TEST_ASSERT_FALSE(FlashHolds("nvs", kSecret));
-  Reload();  // the stub's file is still there: as if the reset had been cut short before erasing it
-  AssertConfigEqual(Full(), Snapshot());
+  TEST_ASSERT_FALSE(Migrate());
+  for (int boot = 0; boot < 2; ++boot) {  // the first one cannot erase the file either
+    TEST_ASSERT_FALSE(HostLfs::files().empty());
+    Reload();
+    AssertConfigEqual(Full(), Snapshot());
+  }
+  TEST_ASSERT_TRUE(HostLfs::files().empty());
 
   // And one that cannot erase says so
   Faults::erase = {.where = "nvs", .count = Faults::kAlways};
@@ -849,7 +863,8 @@ TEST_CASE("jsonconfig refuses what it would otherwise lose, before saving anythi
 {
   InitWith(MakeSampleConfig());
   const std::size_t before = UsedEntries();
-  for (const char* doc : {
+  for (const char* doc :
+       {
          R"({"backend":{"authToken":12345}})",
          R"({"backend":{"domain":false}})",
          R"({"wifi":{"credentials":[{"id":1,"ssid":"ok"},{"id":2,"ssid":""}]}})",

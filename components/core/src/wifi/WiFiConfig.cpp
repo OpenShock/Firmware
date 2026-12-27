@@ -16,6 +16,9 @@ const char* const TAG = "Config::WiFiConfig";
 #include <bitset>
 #include <cstdio>
 #include <cstring>
+#include <optional>
+#include <string>
+#include <vector>
 
 using namespace OpenShock::Config;
 namespace Fbs = OpenShock::Serialization::Configuration;
@@ -26,6 +29,10 @@ static constexpr const char* kNamespaceCfg   = "wifi.cfg";
 static constexpr const char* kNamespaceCreds = "wifi";
 static constexpr const char* kKeyApSsid      = "ap_ssid";
 static constexpr const char* kKeyHostname    = "hostname";
+
+// Beside the credentials, which are keyed by id: the new value of the one being replaced. NVS (ESP-IDF 6.1) can lose
+// both the old and the new value of a blob when the power goes while it is replaced.
+static constexpr const char* kKeySpare = "spare";
 
 static constexpr const char* kNamespaces[] = {kNamespaceCfg, kNamespaceCreds};
 static Section<WiFiConfig> s_section({.name = "wifi", .order = 1, .hubConfigField = Fbs::HubConfig::VT_WIFI, .namespaces = kNamespaces});
@@ -182,6 +189,32 @@ void WiFiConfig::Normalize()
   }
 }
 
+// Puts back a credential that was lost while it was replaced, and drops the spare.
+static bool settleSpare(Nvs::Handle& handle)
+{
+  std::vector<uint8_t> spare;
+  const Nvs::Result found = handle.GetBlob(kKeySpare, spare);
+  if (found != Nvs::Result::Found) {
+    return found == Nvs::Result::Missing;
+  }
+  WiFiCredentials creds;
+  if (creds.FromBlob(spare)) {
+    char key[4];
+    credentialKey(creds.id, key);
+    std::vector<uint8_t> stored;
+    switch (handle.GetBlob(key, stored)) {
+      case Nvs::Result::Error:
+        return false;
+      case Nvs::Result::Missing:
+        if (!handle.SetBlob(key, spare) || !handle.Commit()) return false;
+        break;
+      case Nvs::Result::Found:
+        break;
+    }
+  }
+  return handle.Erase(kKeySpare) && handle.Commit();
+}
+
 bool WiFiConfig::LoadNvs(const char* partition)
 {
   // A key of the wrong type can use its default. A flash error must block migration and subsequent writes.
@@ -208,7 +241,16 @@ bool WiFiConfig::LoadNvs(const char* partition)
     OS_LOGE(TAG, "Failed to enumerate credentials");
     return false;
   }
+  std::optional<WiFiCredentials> spare;
   for (const auto& key : keys) {
+    if (key == kKeySpare) {
+      std::vector<uint8_t> blob;
+      if (handle->GetBlob(kKeySpare, blob) != Nvs::Result::Found) {
+        return false;
+      }
+      if (!spare.emplace().FromBlob(blob)) spare.reset();
+      continue;
+    }
     auto id = Convert::ToUint8(key);
     if (!id || *id == 0) {
       OS_LOGW(TAG, "Ignoring credential under key %s", key.c_str());
@@ -225,6 +267,9 @@ bool WiFiConfig::LoadNvs(const char* partition)
       continue;
     }
     credentialsList.push_back(std::move(creds));
+  }
+  if (spare && std::ranges::none_of(keys, [&](const std::string& key) { return Convert::ToUint8(key) == spare->id; })) {
+    credentialsList.push_back(std::move(*spare));  // The next save puts it back under its id
   }
   std::sort(credentialsList.begin(), credentialsList.end(), [](const WiFiCredentials& a, const WiFiCredentials& b) { return a.id < b.id; });
   s_credentialsUnread = false;
@@ -244,7 +289,7 @@ bool WiFiConfig::SaveNvs(const char* partition, const WiFiConfig* previous) cons
   }
 
   auto handle = Nvs::Handle::Open(partition, kNamespaceCreds, true);
-  if (!handle) {
+  if (!handle || !settleSpare(*handle)) {
     return false;
   }
 
@@ -281,7 +326,15 @@ bool WiFiConfig::SaveNvs(const char* partition, const WiFiConfig* previous) cons
       continue;
     }
     credentialKey(creds.id, key);
-    if (!handle->SetBlob(key, creds.ToBlob())) {
+    const std::vector<uint8_t> blob = creds.ToBlob();
+    std::vector<uint8_t> stored;
+    const bool replaces = handle->GetBlob(key, stored) != Nvs::Result::Missing;
+    if (replaces && stored == blob) {
+      continue;
+    }
+    // Without room for the spare it is replaced all the same
+    const bool spared = replaces && handle->SetBlob(kKeySpare, blob) && handle->Commit();
+    if (!handle->SetBlob(key, blob) || !handle->Commit() || (spared && !handle->Erase(kKeySpare))) {
       return false;
     }
   }
