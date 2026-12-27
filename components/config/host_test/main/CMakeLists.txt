@@ -8,6 +8,7 @@
 set(_components ../../..)
 idf_component_register(
   SRCS         "test_main.cpp"
+               "config_values.cpp"    # the config as one value; also compiled by ../../host_test_migration
                "config_test_helpers.cpp"
                "test_roundtrip.cpp"   # API + jsonconfig + rawconfig round trips through the NVS store
                "test_defaults.cpp"    # empty store / missing namespaces / missing keys

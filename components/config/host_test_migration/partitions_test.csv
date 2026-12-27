@@ -1,0 +1,7 @@
+# The storage half of the 1.x table (partitions/legacy/ota_4mb_v1.csv): the sizes and types are its own, the offsets and
+# the app are not. flash.cpp retypes `config` as `cfg` in place, as the partition table rewrite does.
+# Name,   Type, SubType,  Offset,   Size,     Flags
+nvs,      data, nvs,      0x009000, 0x005000,
+otadata,  data, ota,      0x00E000, 0x002000,
+app0,     app,  ota_0,    0x010000, 0x100000,
+config,   data, spiffs,   0x110000, 0x003000,
