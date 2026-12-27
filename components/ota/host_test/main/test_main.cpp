@@ -1,10 +1,13 @@
-// Host-only (linux target) test binary for the ota component. FreeRTOS is
-// mocked, so there is no ESP startup - drive Unity directly.
+// Host-only (linux target) test binary for the ota component. Runs on ESP-IDF's
+// FreeRTOS POSIX port, which calls app_main from its main task. The exit code is
+// the Unity failure count.
 #include "unity.h"
 
-extern "C" int main(void)
+#include <cstdlib>
+
+extern "C" void app_main(void)
 {
   UNITY_BEGIN();
   unity_run_all_tests();
-  return UNITY_END();
+  std::exit(UNITY_END());
 }

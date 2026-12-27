@@ -37,9 +37,6 @@ void MessageHandlers::Server::_Private::HandlePing(GatewayClient&, const Gateway
 void MessageHandlers::Server::_Private::HandleTrigger(GatewayClient&, const Gateway::GatewayToHubMessage*)
 {
 }
-void MessageHandlers::Server::_Private::HandleOtaUpdateRequest(GatewayClient&, const Gateway::GatewayToHubMessage*)
-{
-}
 
 // `repeated` makes every entry an offset to one and the same command, which is how a small message carries a long list
 static flatbuffers::Offset<Common::ShockerCommandList> buildList(flatbuffers::FlatBufferBuilder& fbb, std::size_t count, bool repeated)
