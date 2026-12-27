@@ -79,6 +79,12 @@ bool LanClient::Connect(const char* address, uint32_t timeoutMs)
   auto start           = xTaskGetTickCount();
   for (;;) {
     m_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (m_smallBuffers) {
+      int receiveBuffer = 4096;
+      int segment       = 536;
+      setsockopt(m_fd, SOL_SOCKET, SO_RCVBUF, &receiveBuffer, sizeof(receiveBuffer));
+      setsockopt(m_fd, IPPROTO_TCP, TCP_MAXSEG, &segment, sizeof(segment));
+    }
     // Connecting over loopback either completes or is refused right away
     int ret;
     do {
@@ -95,9 +101,8 @@ bool LanClient::Connect(const char* address, uint32_t timeoutMs)
   return fcntl(m_fd, F_SETFL, O_NONBLOCK) == 0;
 }
 
-bool LanClient::Handshake(const std::string& key, uint32_t timeoutMs, Pace pace)
+bool LanClient::Handshake(const std::string& key, uint32_t timeoutMs, Pace pace, std::string_view identity)
 {
-  static constexpr char kIdentity[] = "openshock";
   uint8_t psk[32];
   if (OpenShock::HexUtils::TryParseHex(key, psk) != sizeof(psk)) return false;
 
@@ -108,10 +113,14 @@ bool LanClient::Handshake(const std::string& key, uint32_t timeoutMs, Pace pace)
   mbedtls_ssl_conf_authmode(&m_tls->conf, MBEDTLS_SSL_VERIFY_NONE);
   mbedtls_ssl_conf_min_tls_version(&m_tls->conf, MBEDTLS_SSL_VERSION_TLS1_2);
   mbedtls_ssl_conf_max_tls_version(&m_tls->conf, MBEDTLS_SSL_VERSION_TLS1_2);
-  if (mbedtls_ssl_conf_psk(&m_tls->conf, psk, sizeof(psk), reinterpret_cast<const unsigned char*>(kIdentity), strlen(kIdentity)) != 0) return false;
+  if (mbedtls_ssl_conf_psk(&m_tls->conf, psk, sizeof(psk), reinterpret_cast<const unsigned char*>(identity.data()), identity.size()) != 0) return false;
   if (mbedtls_ssl_setup(&m_tls->ssl, &m_tls->conf) != 0) return false;
   mbedtls_ssl_set_bio(&m_tls->ssl, m_tls.get(), Tls::send, Tls::recv, nullptr);
+  return Resume(timeoutMs);
+}
 
+bool LanClient::Resume(uint32_t timeoutMs)
+{
   auto start = xTaskGetTickCount();
   for (;;) {
     int ret = mbedtls_ssl_handshake(&m_tls->ssl);

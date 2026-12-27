@@ -17,8 +17,10 @@ public:
   LanClient();
   ~LanClient();
 
+  void UseSmallBuffers() { m_smallBuffers = true; }           // Before Connect: little fits between the server and a client that doesn't read
   bool Connect(const char* address, uint32_t timeoutMs = 0);  // Retries until the timeout
-  bool Handshake(const std::string& key, uint32_t timeoutMs, Pace pace = Pace::Normal);
+  bool Handshake(const std::string& key, uint32_t timeoutMs, Pace pace = Pace::Normal, std::string_view identity = "openshock");
+  bool Resume(uint32_t timeoutMs);                            // Goes on with a handshake that timed out
   bool ConnectAndHandshake(const char* address, const std::string& key, uint32_t timeoutMs, Pace pace = Pace::Normal);
 
   // Over TLS
@@ -31,6 +33,7 @@ public:
 
 private:
   struct Tls;
-  int m_fd = -1;
+  int m_fd            = -1;
+  bool m_smallBuffers = false;
   std::unique_ptr<Tls> m_tls;
 };

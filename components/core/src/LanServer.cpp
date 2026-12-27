@@ -186,7 +186,8 @@ namespace {
     return sendLine(peer, buf);
   }
 
-  bool handle(Peer& peer, std::string_view line, bool& watch)
+  /// @param reported Set to the state the answer showed, so that a watching client hears of any later one
+  bool handle(Peer& peer, std::string_view line, bool& watch, int& reported)
   {
     JSON::JsonDocument doc;
     constexpr auto invalid = "{\"error\":\"invalid request\"}\n";
@@ -195,8 +196,9 @@ namespace {
     auto op = doc.root()["op"].tryGetStrView(scratch);
     if (!op) return sendLine(peer, invalid);
     if (*op == "watch" || *op == "status") {
-      watch = *op == "watch";
-      return status(peer, statusBits());
+      watch    = *op == "watch";
+      reported = statusBits();
+      return status(peer, reported);
     }
     if (*op == "estop") {
       EStopManager::SoftwareTrigger();
@@ -237,7 +239,7 @@ namespace {
       for (int i = 0; i < n; i++) {
         if (input[i] == '\n') {
           // The key or the route may have changed while waiting for this request
-          if (!used || !peer.valid() || !handle(peer, {line, used}, watch)) return;
+          if (!used || !peer.valid() || !handle(peer, {line, used}, watch, last)) return;
           used      = 0;
           lastInput = xTaskGetTickCount();
           vTaskDelay(1);
