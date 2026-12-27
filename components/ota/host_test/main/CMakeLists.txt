@@ -21,6 +21,7 @@ idf_component_register(
                "${_components}/config/include"
                "${_components}/core/include"
                "${_components}/crypto/include"
+               "${_components}/device_control/include"
                "${_components}/flatbuffers/flatbuffers/include"
                "${_components}/fs/include"
                "${_components}/http/include"
