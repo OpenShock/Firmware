@@ -75,6 +75,7 @@ static void resetEStop()
   TEST_ASSERT_TRUE(RealEStopManager::SetEStopPin(kEStopPin));
   runTicks(1);
   HostFake::EStopEvents.clear();
+  HostFake::LatchSaves = 0;
   TEST_ASSERT_TRUE(onlyInputPin(kEStopPin));
 }
 
@@ -222,4 +223,181 @@ TEST_CASE("EStopManager task publishes a state left unpublished before it starte
 
   HostFake::FireTimer();  // The retry finds nothing left to do
   TEST_ASSERT_EQUAL(1, HostFake::EStopEvents.size());
+}
+
+// ---------------------------------------------------------------------------
+// Across a restart
+// ---------------------------------------------------------------------------
+
+using Config::LatchLoad;
+using Config::LatchSave;
+
+static void restart()
+{
+  RealEStopManager::SimulateRestart();
+  TEST_ASSERT_FALSE(RealEStopManager::IsEStopped());
+  HostFake::EStopEvents.clear();
+  TEST_ASSERT_TRUE(RealEStopManager::Init());
+}
+
+// A press and release of the button
+static void pressEStop()
+{
+  HostFake::GpioLevel = kPressed;
+  runTicks(kDebounceTicks);
+  HostFake::GpioLevel = kReleased;
+  TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());
+}
+
+TEST_CASE("A momentary EStop press outlives a restart and is cleared with the button", "[device_control][estop]")
+{
+  resetEStop();
+  TEST_ASSERT_TRUE(RealEStopManager::RestartKeepsEStop());  // Nothing to keep
+  pressEStop();
+  TEST_ASSERT_TRUE(HostFake::StoredLatch == LatchLoad::Latched);
+  TEST_ASSERT_TRUE(RealEStopManager::RestartKeepsEStop());
+
+  for (int i = 0; i < 2; i++) {
+    restart();
+    TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());  // Before the first sample
+    TEST_ASSERT_NOT_EQUAL(0, RealEStopManager::LastEStopped());
+    TEST_ASSERT_EQUAL(1, HostFake::EStopEvents.size());
+    TEST_ASSERT_TRUE(HostFake::EStopEvents[0] == EStopState::Active);
+    HostFake::GpioLevel = kReleased;
+    runTicks(10 * kHoldTicks);
+    TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());  // The button being released doesn't clear it
+  }
+  TEST_ASSERT_EQUAL(1, HostFake::LatchSaves);          // Written once, not on every sample
+
+  clearEStop();
+  TEST_ASSERT_TRUE(HostFake::StoredLatch == LatchLoad::Released);
+  restart();
+  TEST_ASSERT_FALSE(RealEStopManager::IsEStopped());
+  TEST_ASSERT_TRUE(HostFake::EStopEvents.empty());
+}
+
+TEST_CASE("A software EStop trigger with an EStop input outlives a restart", "[device_control][estop]")
+{
+  resetEStop();
+  RealEStopManager::SoftwareTrigger();
+  TEST_ASSERT_FALSE(RealEStopManager::RestartKeepsEStop());  // Not stored before the task has run
+  runTicks(1);
+  TEST_ASSERT_TRUE(RealEStopManager::RestartKeepsEStop());
+  restart();
+  TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());
+}
+
+TEST_CASE("An EStop latch that can't be read counts as active", "[device_control][estop]")
+{
+  for (bool enabled : {true, false}) {
+    resetEStop();
+    HostFake::EStopCfg.enabled = enabled;
+    HostFake::StoredLatch      = LatchLoad::Unreadable;
+    restart();
+    TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());
+    TEST_ASSERT_FALSE(RealEStopManager::RestartKeepsEStop());
+  }
+}
+
+TEST_CASE("An EStop latched while the EStop is disabled holds until it is cleared with the button", "[device_control][estop]")
+{
+  resetEStop();
+  HostFake::EStopCfg.enabled = false;
+  HostFake::StoredLatch      = LatchLoad::Latched;
+  restart();
+  TEST_ASSERT_NULL(estopTask());
+  TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());
+  TEST_ASSERT_TRUE(RealEStopManager::RestartKeepsEStop());
+  TEST_ASSERT_TRUE(HostFake::StoredLatch == LatchLoad::Latched);
+
+  TEST_ASSERT_TRUE(RealEStopManager::SetEStopEnabled(true));
+  runTicks(kDebounceTicks);
+  TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());
+  clearEStop();
+  TEST_ASSERT_TRUE(HostFake::StoredLatch == LatchLoad::Released);
+}
+
+TEST_CASE("An EStop latch that can't be stored holds back the restart and is retried", "[device_control][estop]")
+{
+  resetEStop();
+  HostFake::LatchSaveResult = LatchSave::Failed;
+  pressEStop();
+  TEST_ASSERT_FALSE(RealEStopManager::RestartKeepsEStop());
+  TEST_ASSERT_EQUAL(1, HostFake::LatchSaves);
+  runTicks(3500 / kTickMs);
+  TEST_ASSERT_EQUAL(1 + 1 + 3, HostFake::LatchSaves);  // Once when the task was run again, then once a second
+
+  // The restart waits, with the EStop active, for as long as the store fails
+  int delays        = 0;
+  HostFake::OnDelay = [&] {
+    delays++;
+    TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());
+    if (delays == 100) {
+      HostFake::LatchSaveResult = LatchSave::Saved;
+      runTicks(1);
+    }
+  };
+  RealEStopManager::WaitUntilRestartSafe();
+  HostFake::OnDelay = nullptr;
+  TEST_ASSERT_EQUAL(100, delays);
+  TEST_ASSERT_TRUE(HostFake::StoredLatch == LatchLoad::Latched);
+  RealEStopManager::WaitUntilRestartSafe();  // Returns at once from here on
+
+  // A clear that can't be stored: back after a restart, never the other way around
+  HostFake::LatchSaveResult = LatchSave::Failed;
+  clearEStop();
+  TEST_ASSERT_TRUE(RealEStopManager::RestartKeepsEStop());
+  restart();
+  TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());
+}
+
+TEST_CASE("An EStop latch waits for a busy config store and lands on the next sample", "[device_control][estop]")
+{
+  resetEStop();
+  HostFake::LatchSaveResult = LatchSave::Busy;
+  pressEStop();
+  TEST_ASSERT_FALSE(RealEStopManager::RestartKeepsEStop());
+  HostFake::LatchSaveResult = LatchSave::Saved;
+  runTicks(1);
+  TEST_ASSERT_TRUE(RealEStopManager::RestartKeepsEStop());
+}
+
+TEST_CASE("A restart waits for a software EStop trigger that nothing can store", "[device_control][estop]")
+{
+  resetEStop();
+  TEST_ASSERT_TRUE(RealEStopManager::SetEStopEnabled(false));
+  RealEStopManager::SoftwareTrigger();
+  TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());
+  TEST_ASSERT_FALSE(RealEStopManager::RestartKeepsEStop());
+}
+
+TEST_CASE("The EStop can't be disabled while its latch is still stored", "[device_control][estop]")
+{
+  resetEStop();
+  pressEStop();
+  HostFake::LatchSaveResult = LatchSave::Failed;
+  clearEStop();
+  TEST_ASSERT_FALSE(RealEStopManager::SetEStopEnabled(false));
+  TEST_ASSERT_TRUE(HostFake::EStopCfg.enabled);
+  TEST_ASSERT_NOT_NULL(estopTask());
+
+  HostFake::LatchSaveResult = LatchSave::Saved;
+  TEST_ASSERT_TRUE(RealEStopManager::SetEStopEnabled(false));
+  TEST_ASSERT_TRUE(HostFake::StoredLatch == LatchLoad::Released);
+}
+
+// GPIO12 on the test board's chip (ESP32): 1.1 to 1.6 offered it
+TEST_CASE("An EStop saved on a pin that is no longer offered still works", "[device_control][estop]")
+{
+  const gpio_num_t pin = static_cast<gpio_num_t>(12);
+  resetEStop();
+  TEST_ASSERT_FALSE(RealEStopManager::SetEStopPin(pin));  // Not to be picked again
+
+  HostFake::EStopCfg.gpioPin = pin;
+  restart();
+  TEST_ASSERT_TRUE(onlyInputPin(pin));
+  pressEStop();
+  clearEStop();
+  TEST_ASSERT_TRUE(RealEStopManager::SetEStopPin(kEStopPin));  // And can be moved off it
+  TEST_ASSERT_TRUE(onlyInputPin(kEStopPin));
 }

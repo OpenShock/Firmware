@@ -21,6 +21,7 @@ const char* const TAG = "EStopManager";
 #include <freertos/task.h>
 #include <freertos/timers.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 
@@ -43,6 +44,18 @@ static std::atomic<bool> s_estopActive = false;
 static std::atomic<bool> s_externallyTriggered = false;
 
 static bool s_estopInitialized = false;
+
+// What the config store holds of the E-Stop latch (Config::SaveEStopLatched), as far as is known. Written by Init()
+// before the task starts, then by the task, or under s_estopMutex while no task runs. Unknown during a write and after
+// one that failed: either may have reached flash.
+enum class StoredLatch : uint8_t {
+  Unknown,
+  Released,
+  Latched,
+};
+static std::atomic<StoredLatch> s_storedLatch    = StoredLatch::Unknown;
+static constexpr TickType_t kDisableStoreTimeout = pdMS_TO_TICKS(1000);
+static constexpr int64_t kStoreRetryMs           = 1000;  // After a failed write. A busy store is tried again on the next sample.
 
 // The state listeners were last told about. Outlives the task, so a post that failed is made up for by whoever runs next.
 // Written by the manager task, or under s_estopMutex while no task runs.
@@ -77,12 +90,42 @@ static bool estopmgr_publishState(EStopState state)
 static void estopmgr_latchWithoutTask();
 static void estopmgr_publishWithoutTask();
 
+// Makes the stored latch match `latched`. True once it does.
+static bool estopmgr_storeLatch(bool latched, TickType_t timeout = 0)
+{
+  static std::atomic<bool> failing = false;
+
+  const StoredLatch wanted = latched ? StoredLatch::Latched : StoredLatch::Released;
+  const StoredLatch stored = s_storedLatch.load();
+  if (stored == wanted) {
+    return true;
+  }
+
+  s_storedLatch.store(StoredLatch::Unknown);
+  switch (Config::SaveEStopLatched(latched, timeout)) {
+    case Config::LatchSave::Saved:
+      failing.store(false);
+      s_storedLatch.store(wanted);
+      return true;
+    case Config::LatchSave::Busy:
+      s_storedLatch.store(stored);  // Nothing was written
+      return false;
+    case Config::LatchSave::Failed:
+      break;
+  }
+  if (!failing.exchange(true)) {  // Once per run of failures
+    OS_LOGE(TAG, "Failed to store the EStop latch, retrying");
+  }
+  return false;
+}
+
 // Samples the estop at a fixed rate and updates internal state + events
 static void estopmgr_managerTask(gpio_num_t estopPin)
 {
   EStopStateMachine machine;
 
-  // Carry over an E-Stop latched while no task was running (software trigger); it must be cleared with the button.
+  // Carry over an E-Stop latched while no task was running (software trigger, or stored before a restart); it must be
+  // cleared with the button.
   int64_t latchedAt = s_estopActivatedAt.load(std::memory_order_relaxed);
   if (latchedAt != 0) {
     machine.Trigger(latchedAt);
@@ -91,6 +134,8 @@ static void estopmgr_managerTask(gpio_num_t estopPin)
   // On the task watchdog for as long as it samples: a wedged sampler means the kill switch silently stops working.
   // Fed every 5 ms sample, so only a real hang (not a slow post or log) can trip it.
   TaskUtils::TaskWatchdog watchdog;
+
+  int64_t nextStore = 0;
 
   // Check if killing manager was requested, continue looping otherwise
   TickType_t lastWake = xTaskGetTickCount();
@@ -125,6 +170,12 @@ static void estopmgr_managerTask(gpio_num_t estopPin)
     }
 
     estopmgr_publishState(machine.state());  // If it fails, the next tick tries again with the state of then
+
+    // Only once it is in effect and published: a slow flash write must not delay either
+    const bool latched = machine.activatedAt() != 0;
+    if (now >= nextStore && !estopmgr_storeLatch(latched) && s_storedLatch.load() == StoredLatch::Unknown) {
+      nextStore = now + kStoreRetryMs;
+    }
   }
 
   // An active E-Stop survives the stop: s_estopActivatedAt stays set, and the next task takes it over (or, with no
@@ -221,6 +272,24 @@ static void estopmgr_taskStop()
   estopmgr_publishWithoutTask();
 }
 
+// Requires s_estopMutex. Before the task starts, which takes an active E-Stop over.
+static void estopmgr_restoreLatch()
+{
+  switch (Config::LoadEStopLatched()) {
+    case Config::LatchLoad::Released:
+      s_storedLatch.store(StoredLatch::Released);
+      return;
+    case Config::LatchLoad::Latched:
+      s_storedLatch.store(StoredLatch::Latched);
+      break;
+    case Config::LatchLoad::Unreadable:
+      break;
+  }
+
+  OS_LOGW(TAG, "EStop was active before the restart, keeping it active until it is cleared");
+  estopmgr_latchWithoutTask();
+}
+
 bool EStopManager::Init()
 {
   if (s_estopInitialized) {
@@ -229,12 +298,15 @@ bool EStopManager::Init()
   s_estopInitialized = true;
 
   const Config::EStopConfig cfg = OpenShock::Config::GetEStopConfig();
-  if (!cfg.enabled) {
-    return true;
-  }
 
   OpenShock::ScopedLock pinLock(&PinOwnership::g_mutex);
   OpenShock::ScopedLock lock__(&s_estopMutex);
+
+  estopmgr_restoreLatch();
+
+  if (!cfg.enabled) {
+    return true;
+  }
 
   // The E-Stop wins any conflict: CommandHandler::Init keeps RF off its pin, an LED there goes dark
   if (PinOwnership::IsLedPin(cfg.gpioPin)) {
@@ -322,9 +394,11 @@ static bool estopmgr_disable()
   }
   estopmgr_taskStop();
 
-  // Pressed or triggered while the task stopped: keep it, so it can be cleared
-  if (EStopManager::IsEStopped()) {
-    OS_LOGW(TAG, "EStop activated while disabling it, keeping it enabled");
+  // Pressed or triggered while the task stopped: keep it, so it can be cleared. The stored latch goes first: left behind,
+  // it would stop the hub on the next boot, with no button to clear it.
+  const bool stopped = EStopManager::IsEStopped();
+  if (stopped || !estopmgr_storeLatch(false, kDisableStoreTimeout)) {
+    OS_LOGW(TAG, "%s, keeping it enabled", stopped ? "EStop activated while disabling it" : "Failed to clear the stored EStop latch");
     if (!Config::SetEStopEnabled(true)) {
       OS_LOGE(TAG, "Failed to restore EStop enabled state in config, it will be disabled after a reboot");
     }
@@ -416,7 +490,24 @@ bool EStopManager::SetEStopPin(gpio_num_t pin)
 
 bool EStopManager::IsEStopped()
 {
-  return s_estopActive.load() || s_externallyTriggered.load();
+  // The trigger first: the task clears it only after setting s_estopActive, so the other order could miss both
+  return s_externallyTriggered.load() || s_estopActive.load();
+}
+
+bool EStopManager::RestartKeepsEStop()
+{
+  return !IsEStopped() || s_storedLatch.load() == StoredLatch::Latched;
+}
+
+void EStopManager::WaitUntilRestartSafe()
+{
+  if (RestartKeepsEStop()) {
+    return;
+  }
+  OS_LOGW(TAG, "Holding back the restart until the active EStop is stored or cleared");
+  while (!RestartKeepsEStop()) {
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
 }
 
 int64_t EStopManager::LastEStopped()
@@ -431,7 +522,7 @@ static void estopmgr_latchWithoutTask()
 {
   // Keeps the original activation time if it is already active
   int64_t expected = 0;
-  s_estopActivatedAt.compare_exchange_strong(expected, OpenShock::millis());
+  s_estopActivatedAt.compare_exchange_strong(expected, std::max<int64_t>(OpenShock::millis(), 1));  // 0 is "not active"
   s_estopActive.store(true);
   s_externallyTriggered.store(false);  // Taken over by the latch
 

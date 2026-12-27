@@ -82,6 +82,7 @@
 #define CHIP_UNSAFE_GPIO(pin)                                                                                                                                                                                                                                  \
   ((pin) == GPIO_NUM_1 || (pin) == GPIO_NUM_3 || (pin) == GPIO_NUM_0 || (pin) == GPIO_NUM_2 || (pin) == GPIO_NUM_5 || (pin) == GPIO_NUM_15 || (pin) == GPIO_NUM_12 || (pin) == GPIO_NUM_6 || (pin) == GPIO_NUM_7 || (pin) == GPIO_NUM_8 || (pin) == GPIO_NUM_9 \
    || (pin) == GPIO_NUM_10 || (pin) == GPIO_NUM_11 || (pin) == GPIO_NUM_16 || (pin) == GPIO_NUM_17)
+#define CHIP_LATE_UNSAFE_INPUT_GPIO(pin) ((pin) == GPIO_NUM_10 || (pin) == GPIO_NUM_12)
 #endif
 
 // ESP32-PICO-D4
@@ -196,6 +197,11 @@
 #define CHIP_LATE_UNSAFE_GPIO(pin) false
 #endif
 
+// The same for a saved input (the E-Stop) alone. On the ESP32 it covers pins that a saved RF output does move off.
+#ifndef CHIP_LATE_UNSAFE_INPUT_GPIO
+#define CHIP_LATE_UNSAFE_INPUT_GPIO(pin) CHIP_LATE_UNSAFE_GPIO(pin)
+#endif
+
 #pragma endregion
 
 // Board-specific bypasses of the chip-unsafe pins above are no longer compiled in per
@@ -252,10 +258,10 @@ namespace OpenShock {
     return true;
   }
 
-  /// @brief Like IsValidInputPin(), but for a pin that comes from the hub's saved settings (see CHIP_LATE_UNSAFE_GPIO).
+  /// @brief Like IsValidInputPin(), but for a pin that comes from the hub's saved settings (see CHIP_LATE_UNSAFE_INPUT_GPIO).
   inline bool IsValidSavedInputPin(int8_t pin)
   {
-    return IsValidInputPin(pin) || (CHIP_LATE_UNSAFE_GPIO(pin) && GPIO_IS_VALID_GPIO(pin));
+    return IsValidInputPin(pin) || (CHIP_LATE_UNSAFE_INPUT_GPIO(pin) && GPIO_IS_VALID_GPIO(pin));
   }
   /// @brief Like IsValidOutputPin(), but for a pin that comes from the hub's saved settings (see CHIP_LATE_UNSAFE_GPIO).
   inline bool IsValidSavedOutputPin(int8_t pin)

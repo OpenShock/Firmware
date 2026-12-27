@@ -14,6 +14,7 @@ idf_component_register(
                "test_legacy.cpp"      # the 1.x config file (legacy_fixtures.h) imported on first boot
                "test_corrupt.cpp"     # truncated / garbage / tampered input
                "test_storage.cpp"     # store selection, the move from the shared nvs into cfg, the registry
+               "test_estop_latch.cpp" # the E-Stop latch, and saved pins that are no longer offered
                "test_migration.cpp"   # the way from the 1.x file into cfg with every step failing
                "faults.cpp"           # the --wrap'ed ESP-IDF calls those tests fail
                "test_wifi_config.cpp" # core's wifi section: import validation, unreadable keys

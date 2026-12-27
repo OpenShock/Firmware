@@ -9,15 +9,18 @@
 #include "legacy_fixtures.h"
 
 #include "config/Migration.h"
+#include "config/Section.h"
 #include "Hashing.h"
 #include "partition_layout/LiveTable.h"
 #include "partition_layout/PartitionTable.h"
+#include "SimpleMutex.h"
 
 #include <esp_partition.h>
 #include <nvs_flash.h>
 
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -37,6 +40,9 @@ namespace {
   int s_replaceCalls                = 0;
   bool s_allowWrite                 = true;  // what the BeforeTableWrite callback answers
   int s_writesAsked                 = 0;
+  std::function<void()> s_duringWrite;       // runs while the table is written
+  std::function<void()> s_beforeRestart;     // runs in the BeforeRestart callback
+  int s_restartsAsked = 0;
 
   void put32(uint8_t* p, uint32_t value)
   {
@@ -75,6 +81,7 @@ PT::ReplaceResult PT::Replace(const Bytes& next, const Bytes& live)
 {
   TEST_ASSERT_TRUE(live == s_table);
   ++s_replaceCalls;
+  if (s_duringWrite) s_duringWrite();
   if (s_replaceResult == ReplaceResult::Written) s_table = next;
   return s_replaceResult;
 }
@@ -108,6 +115,9 @@ namespace {
     s_replaceCalls                  = 0;
     s_allowWrite                    = true;
     s_writesAsked                   = 0;
+    s_duringWrite                   = nullptr;
+    s_beforeRestart                 = nullptr;
+    s_restartsAsked                 = 0;
   }
 
   // The migration step as its task calls it. True when it rewrote the table and restarted.
@@ -118,10 +128,17 @@ namespace {
       TEST_ASSERT_TRUE(HasSchema("nvs"));  // still open: the task counts its tries there
       return s_allowWrite;
     };
+    const int asked    = s_restartsAsked;
+    auto beforeRestart = [] {
+      ++s_restartsAsked;
+      if (s_beforeRestart) s_beforeRestart();
+    };
     try {
-      TEST_ASSERT_EQUAL(static_cast<int>(expected), static_cast<int>(Config::MigrateToCfgPartition(beforeTableWrite)));
+      TEST_ASSERT_EQUAL(static_cast<int>(expected), static_cast<int>(Config::MigrateToCfgPartition(beforeTableWrite, beforeRestart)));
+      TEST_ASSERT_EQUAL_INT(asked, s_restartsAsked);
       return false;
     } catch (const Faults::Restarted&) {
+      TEST_ASSERT_EQUAL_INT(asked + 1, s_restartsAsked);  // never restarts without asking
       return true;
     }
   }
@@ -485,6 +502,53 @@ TEST_CASE("A table that will not change comes back to a running hub", "[config][
     TEST_ASSERT_EQUAL_STRING("still-saves", Config::GetWiFiHostname().c_str());
     s_replaceResult = PT::ReplaceResult::Written;
     TEST_ASSERT_TRUE(Migrate());
+  }
+}
+
+TEST_CASE("An E-Stop latched before the migration is still latched after it", "[config][migration][estop]")
+{
+  LegacyHub(kFile);
+  Reload();
+  TEST_ASSERT_TRUE(Config::SaveEStopLatched(true) == Config::LatchSave::Saved);
+  TEST_ASSERT_TRUE(Migrate());
+  Retyped();
+  Reload();
+  TEST_ASSERT_EQUAL_STRING("cfg", Config::StorageLabel());
+  TEST_ASSERT_TRUE(Config::LoadEStopLatched() == Config::LatchLoad::Latched);
+  TEST_ASSERT_TRUE(Config::IsMigrationComplete());
+}
+
+TEST_CASE("An E-Stop pressed during the table write is stored before the restart", "[config][migration][estop]")
+{
+  LegacyHub(kFile);
+  Reload();
+  s_duringWrite = [] {
+    TEST_ASSERT_TRUE(Config::SaveEStopLatched(true) == Config::LatchSave::Busy);  // NVS is closed
+  };
+  s_beforeRestart = [] {
+    TEST_ASSERT_TRUE(Config::SaveEStopLatched(true) == Config::LatchSave::Saved);
+  };
+  TEST_ASSERT_TRUE(Migrate());
+  Retyped();
+  Reload();
+  TEST_ASSERT_EQUAL_STRING("cfg", Config::StorageLabel());
+  TEST_ASSERT_TRUE(Config::LoadEStopLatched() == Config::LatchLoad::Latched);
+}
+
+TEST_CASE("A migration that can't reopen NVS asks before it restarts too", "[config][migration][estop]")
+{
+  for (auto result : {PT::ReplaceResult::Written, PT::ReplaceResult::Restored, PT::ReplaceResult::Untouched}) {
+    LegacyHub(kFile);
+    Reload();
+    s_replaceResult = result;
+    s_duringWrite   = [] {
+      Faults::nvsInit = {.where = "nvs", .count = Faults::kAlways};
+    };
+    s_beforeRestart = [] {
+      TEST_ASSERT_TRUE(Config::SaveEStopLatched(true) == Config::LatchSave::Failed);  // so the caller holds it back
+    };
+    TEST_ASSERT_TRUE(Migrate());
+    Faults::nvsInit = {};
   }
 }
 

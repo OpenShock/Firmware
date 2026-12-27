@@ -28,15 +28,19 @@ namespace OpenShock::Www {
   /// @brief Called right before the partition table is written. Returning false calls the write off.
   using BeforeTableWrite = Util::FunctionRef<bool()>;
 
+  /// @brief Called right before the restart, with NVS open again and the config writable, so that what must outlive the
+  ///        restart can still be stored. May hold the restart back.
+  using BeforeRestart = Util::FunctionRef<void()>;
+
   /// @brief Stages the www image at `url`, checked against `sha256` (the release's `staticfs` artifact hash), then
   ///        retypes `static0` as `www` and restarts. Returns only when the table on flash was not touched.
   ///
   /// Records the image as installed for `version`, the running firmware's. Needs the OTA flash-write lock held. A power
   /// cut between the erase and the write of the table sector bricks the hub until the table is reflashed over USB
   /// (docs/STORAGE.md, Recovery).
-  MigrationResult MigrateToWwwPartition(HTTP::Client& client, std::string_view url, const uint8_t (&sha256)[32], std::string_view version, BeforeTableWrite beforeTableWrite);
+  MigrationResult MigrateToWwwPartition(HTTP::Client& client, std::string_view url, const uint8_t (&sha256)[32], std::string_view version, BeforeTableWrite beforeTableWrite, BeforeRestart beforeRestart);
 
   /// @brief Finishes a migration that was cut short once a valid www image was on flash (staged, or already in static0):
   ///        retypes `static0` and restarts, without the network.
-  MigrationResult ResumeMigration(BeforeTableWrite beforeTableWrite);
+  MigrationResult ResumeMigration(BeforeTableWrite beforeTableWrite, BeforeRestart beforeRestart);
 }  // namespace OpenShock::Www

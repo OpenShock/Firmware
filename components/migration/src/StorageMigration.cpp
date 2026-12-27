@@ -6,6 +6,7 @@ const char* const TAG = "StorageMigration";
 
 #include "captiveportal/Manager.h"
 #include "config/Migration.h"
+#include "estop/EStopManager.h"
 #include "http/HTTPRequestManager.h"
 #include "Logging.h"
 #include "OpenShock.h"
@@ -36,6 +37,7 @@ namespace Attempts = OpenShock::Migration::TableAttempts;
 
 namespace {
   constexpr TickType_t kWifiPoll       = pdMS_TO_TICKS(5'000);
+  constexpr TickType_t kEStopPoll      = pdMS_TO_TICKS(5'000);
   constexpr TickType_t kRetryDelay     = pdMS_TO_TICKS(10 * 60'000);  // a network, server or busy-hub problem
   constexpr TickType_t kReadRetryDelay = pdMS_TO_TICKS(30'000);       // a flash read or write that failed
 
@@ -155,9 +157,15 @@ namespace {
     return left > 0 ? pdMS_TO_TICKS(static_cast<uint32_t>(left)) : 0;
   }
 
-  // Counts a try right before the table write, so one that ends in a restart or a power cut counts too
-  bool countTry(Attempts::Step step)
+  // The last say before the table write. A migration restarts the hub, so none starts while the E-Stop is active; one
+  // pressed after this is stored before that restart (EStopManager::WaitUntilRestartSafe). Counts the try here, so one
+  // that ends in a restart or a power cut counts too.
+  bool startTableWrite(Attempts::Step step)
   {
+    if (EStopManager::IsEStopped()) {
+      OS_LOGW(TAG, "The E-Stop is active; not touching the partition table");
+      return false;
+    }
     const auto made = Attempts::Made(step, Constants::FW_VERSION);
     if (!made || !Attempts::Record(step, static_cast<uint8_t>(std::min<unsigned>(*made + 1u, UINT8_MAX)), Constants::FW_VERSION)) {
       OS_LOGE(TAG, "Cannot count this try at the partition table; not touching it");
@@ -176,7 +184,7 @@ namespace {
     }
     // Counted only once nothing but the table write is left. A count stands whatever comes of it: the table may have
     // been erased and put back.
-    if (Config::MigrateToCfgPartition([] { return countTry(Attempts::Step::Config); }) != Config::MigrationResult::NotNeeded) {
+    if (Config::MigrateToCfgPartition([] { return startTableWrite(Attempts::Step::Config); }, EStopManager::WaitUntilRestartSafe) != Config::MigrationResult::NotNeeded) {
       OS_LOGE(TAG, "The config partition was not migrated; the config stays in the shared nvs");
     }
   }
@@ -208,7 +216,7 @@ namespace {
       OS_LOGI(TAG, "An update is being installed; migrating the www partition later");
       return true;
     }
-    const auto result = Www::ResumeMigration([] { return countTry(Attempts::Step::Www); });
+    const auto result = Www::ResumeMigration([] { return startTableWrite(Attempts::Step::Www); }, EStopManager::WaitUntilRestartSafe);
     logWwwResult(result);
     return result != Www::MigrationResult::NothingStaged;
   }
@@ -235,7 +243,7 @@ namespace {
       return;
     }
     OS_LOGI(TAG, "Migrating the www partition from %s", source->url.c_str());
-    logWwwResult(Www::MigrateToWwwPartition(client, source->url, source->sha256, Constants::FW_VERSION, [] { return countTry(Attempts::Step::Www); }));
+    logWwwResult(Www::MigrateToWwwPartition(client, source->url, source->sha256, Constants::FW_VERSION, [] { return startTableWrite(Attempts::Step::Www); }, EStopManager::WaitUntilRestartSafe));
   }
 
   // The last step, on the new table: the www partition still holds the 1.x littlefs (or half an image, after a power
@@ -274,9 +282,13 @@ namespace {
   void migrationTask(void*)
   {
     while (true) {
+      auto pending = readPending();
+      if (pending && (pending->cfg || pending->www) && EStopManager::IsEStopped()) {
+        TaskUtils::WaitForNotify(kEStopPoll);  // Both steps end in a restart. A request stays set until then.
+        continue;
+      }
       TickType_t wait   = kRetryDelay;
       const bool forced = s_requested.exchange(false);
-      auto pending      = readPending();
       if (!pending) {
         // Unreadable: nothing can be decided; look again soon, a failed read is likely transient
         wait = kReadRetryDelay;

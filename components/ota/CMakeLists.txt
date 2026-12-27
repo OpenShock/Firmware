@@ -11,6 +11,7 @@ idf_component_register(
   INCLUDE_DIRS  "include"
   REQUIRES      common                                          # enums/FirmwareBootType.h, enums/OtaUpdateChannel.h, SemVer.h in public header
   PRIV_REQUIRES core captive_portal config                      # gateway/wifi/WSGateway/AppHooks; CaptivePortal::ForceClose; Config::
+                device_control                                  # EStopManager
                 fs                                             # TestFilesystem: a littlefs static0 on the 1.x layout
                 crypto http hwutil logging osjson temporal      # Hashing, HTTPRequestManager, PartitionUtils, json
                 www                                             # the www partition the staticfs artifact goes into (2.x layout)

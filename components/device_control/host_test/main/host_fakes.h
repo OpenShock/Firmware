@@ -56,6 +56,9 @@ namespace HostFake {
   extern std::function<void()> OnDrain;                   // Called on every queue receive outside RunTask()
   extern OpenShock::Config::RFConfig RfConfig;
   extern OpenShock::Config::EStopConfig EStopCfg;
+  extern OpenShock::Config::LatchLoad StoredLatch;      // The E-Stop latch on flash. Not touched by Reset().
+  extern OpenShock::Config::LatchSave LatchSaveResult;  // What saving it comes to; stored only when Saved
+  extern int LatchSaves;                                // Attempts to save it since Reset()
   extern esp_event_handler_t EStopHandler;  // Handler registered for OPENSHOCK_EVENT_ESTOP_STATE_CHANGED
 
   /// @brief Clears recorded frames and hooks and releases the e-stop. Queues and tasks are owned by the code under test.

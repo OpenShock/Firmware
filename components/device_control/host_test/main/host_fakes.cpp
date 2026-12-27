@@ -94,6 +94,9 @@ namespace HostFake {
   OpenShock::Config::RFConfig RfConfig    = {.txPin = static_cast<gpio_num_t>(4), .keepAliveEnabled = false};
   OpenShock::Config::EStopConfig EStopCfg = {.enabled = false, .gpioPin = GPIO_NUM_NC};
   esp_event_handler_t EStopHandler        = nullptr;
+  OpenShock::Config::LatchLoad StoredLatch     = OpenShock::Config::LatchLoad::Released;
+  OpenShock::Config::LatchSave LatchSaveResult = OpenShock::Config::LatchSave::Saved;
+  int LatchSaves                               = 0;
 
   struct RegisteredHandler {
     esp_event_base_t base;
@@ -122,6 +125,8 @@ namespace HostFake {
     FailEventPost   = false;
     GpioLevel       = 1;
     TaskDelays      = 0;
+    LatchSaveResult = OpenShock::Config::LatchSave::Saved;
+    LatchSaves      = 0;
     EStopEvents.clear();
     Transmissions.clear();
     OnIdle     = nullptr;
@@ -650,6 +655,20 @@ bool OpenShock::Config::SetEStopGpioPin(gpio_num_t gpioPin)
   }
   EStopCfg.gpioPin = gpioPin;
   return true;
+}
+
+OpenShock::Config::LatchLoad OpenShock::Config::LoadEStopLatched()
+{
+  return StoredLatch;
+}
+
+OpenShock::Config::LatchSave OpenShock::Config::SaveEStopLatched(bool latched, TickType_t)
+{
+  ++LatchSaves;
+  if (LatchSaveResult == LatchSave::Saved) {
+    StoredLatch = latched ? LatchLoad::Latched : LatchLoad::Released;
+  }
+  return LatchSaveResult;
 }
 
 // --- EStopManager (the real one samples GPIO from its own task; see real_estop_manager.h for its own tests) ---

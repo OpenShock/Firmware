@@ -71,7 +71,7 @@ namespace {
   }
 
   // Restarts unless the table on flash was never touched
-  Www::MigrationResult writeTable(const Tables& tables, Www::BeforeTableWrite beforeTableWrite)
+  Www::MigrationResult writeTable(const Tables& tables, Www::BeforeTableWrite beforeTableWrite, Www::BeforeRestart beforeRestart)
   {
     if (!beforeTableWrite()) {
       return Www::MigrationResult::Failed;
@@ -85,7 +85,14 @@ namespace {
       wasOpen[i] = nvs_flash_deinit_partition(kNvsPartitions[i]) == ESP_OK;
     }
 
-    switch (PT::Replace(tables.next, tables.live)) {
+    const PT::ReplaceResult result = PT::Replace(tables.next, tables.live);
+    // Whatever came of it, this firmware still runs on the table it loaded at boot, and the NVS partitions are in both
+    bool reopened = true;
+    for (std::size_t i = 0; i < std::size(kNvsPartitions); ++i) {
+      reopened &= !wasOpen[i] || Config::Nvs::InitPartition(kNvsPartitions[i], false);
+    }
+
+    switch (result) {
       case PT::ReplaceResult::Written:
         OS_LOGI(TAG, "Partition table rewritten; restarting into the www partition");
         break;
@@ -93,27 +100,23 @@ namespace {
         OS_LOGE(TAG, "The partition table is the old one again; restarting on it");
         break;
       case PT::ReplaceResult::Untouched:
-      {
         // Nothing changed, so there is nothing to restart for, as long as NVS comes back
-        bool reopened = true;
-        for (std::size_t i = 0; i < std::size(kNvsPartitions); ++i) {
-          reopened &= !wasOpen[i] || Config::Nvs::InitPartition(kNvsPartitions[i], false);
-        }
         if (reopened) {
           OS_LOGE(TAG, "The partition table was not touched");
           return Www::MigrationResult::Failed;
         }
         OS_LOGE(TAG, "The partition table was not touched, but NVS does not reopen; restarting");
         break;
-      }
     }
     // The running firmware keeps the table it loaded at boot: a restart is the one clean way onto the new one. The
     // loaded partition records are left alone, other tasks still hold pointers to them.
+    configLock.unlock();
+    beforeRestart();
     esp_restart();
   }
 }  // namespace
 
-Www::MigrationResult Www::MigrateToWwwPartition(HTTP::Client& client, std::string_view url, const uint8_t (&sha256)[32], std::string_view version, BeforeTableWrite beforeTableWrite)
+Www::MigrationResult Www::MigrateToWwwPartition(HTTP::Client& client, std::string_view url, const uint8_t (&sha256)[32], std::string_view version, BeforeTableWrite beforeTableWrite, BeforeRestart beforeRestart)
 {
   auto tables                            = std::make_unique<Tables>();
   const esp_partition_t* staticPartition = nullptr;
@@ -127,10 +130,10 @@ Www::MigrationResult Www::MigrateToWwwPartition(HTTP::Client& client, std::strin
     // Only costs a comparison with the release once online
     OS_LOGW(TAG, "Failed to record which firmware the www image belongs to");
   }
-  return writeTable(*tables, beforeTableWrite);
+  return writeTable(*tables, beforeTableWrite, beforeRestart);
 }
 
-Www::MigrationResult Www::ResumeMigration(BeforeTableWrite beforeTableWrite)
+Www::MigrationResult Www::ResumeMigration(BeforeTableWrite beforeTableWrite, BeforeRestart beforeRestart)
 {
   auto tables                            = std::make_unique<Tables>();
   const esp_partition_t* staticPartition = nullptr;
@@ -143,5 +146,5 @@ Www::MigrationResult Www::ResumeMigration(BeforeTableWrite beforeTableWrite)
     return MigrationResult::NothingStaged;
   }
   OS_LOGI(TAG, "A verified www image is already on flash; resuming the migration");
-  return writeTable(*tables, beforeTableWrite);
+  return writeTable(*tables, beforeTableWrite, beforeRestart);
 }

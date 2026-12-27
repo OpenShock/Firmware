@@ -8,6 +8,7 @@ const char* const TAG = "OtaUpdateManager";
 #include "BoardDescriptor.h"
 #include "captiveportal/Manager.h"
 #include "config/Store.h"
+#include "estop/EStopManager.h"
 #include "fs/FsCheck.h"
 #include "GatewayConnectionManager.h"
 #include "Hashing.h"
@@ -691,6 +692,7 @@ static void otaum_updatetask(void* arg)
     OS_LOGI(TAG, "Restarting into new firmware...");
     reopenPortalOnFailure.succeeded = true;
     vTaskDelay(pdMS_TO_TICKS(200));
+    EStopManager::WaitUntilRestartSafe();
     // In here, not after the loop: leaving it gives the flash-write lock back, and the storage migration must not start
     // on the partition table of a hub that is about to restart into another firmware
     esp_restart();

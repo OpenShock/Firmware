@@ -195,6 +195,16 @@ namespace {
     return true;
   };
 
+  int s_restartsAsked;
+  // What the E-Stop latch needs to be stored before the restart
+  const auto kBeforeRestart = [] {
+    ++s_restartsAsked;
+    TEST_ASSERT_TRUE(Config::Internal::WriteLock().lock(0));
+    Config::Internal::WriteLock().unlock();
+    TEST_ASSERT_TRUE(Config::Nvs::Handle::Open("cfg", "estop", true).has_value());
+    TEST_ASSERT_TRUE(Config::Nvs::Handle::Open("nvs", "estop", true).has_value());
+  };
+
   // True when the hub restarted
   bool Migrate(const Image& wanted, Www::MigrationResult& result, Www::BeforeTableWrite before = kAllow)
   {
@@ -203,21 +213,27 @@ namespace {
     uint8_t sha256[32];
     std::copy(digest.begin(), digest.end(), sha256);
     HTTP::Client client;
+    s_restartsAsked = 0;
     try {
-      result = Www::MigrateToWwwPartition(client, "https://example.com/www.bin", sha256, kVersion, before);
+      result = Www::MigrateToWwwPartition(client, "https://example.com/www.bin", sha256, kVersion, before, kBeforeRestart);
+      TEST_ASSERT_EQUAL_INT(0, s_restartsAsked);
       return false;
     }
     catch (const Restarted&) {
+      TEST_ASSERT_EQUAL_INT(1, s_restartsAsked);
       return true;
     }
   }
   bool Resume(Www::MigrationResult& result, Www::BeforeTableWrite before = kAllow)
   {
+    s_restartsAsked = 0;
     try {
-      result = Www::ResumeMigration(before);
+      result = Www::ResumeMigration(before, kBeforeRestart);
+      TEST_ASSERT_EQUAL_INT(0, s_restartsAsked);
       return false;
     }
     catch (const Restarted&) {
+      TEST_ASSERT_EQUAL_INT(1, s_restartsAsked);
       return true;
     }
   }

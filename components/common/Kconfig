@@ -58,8 +58,10 @@ menu "OpenShock tasks"
 
         config OPENSHOCK_ESTOP_TASK_STACK_SIZE
             int "Stack (bytes)"
-            range 2048 16384
-            default 4096
+            range 3072 16384
+            default 5120
+            help
+                The task also writes the E-Stop latch to NVS.
 
     endmenu
 

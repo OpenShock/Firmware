@@ -7,6 +7,7 @@
 
 static_assert(OpenShock::IsChipUnsafeGPIO(11), "VDD_SPI");
 static_assert(CHIP_LATE_UNSAFE_GPIO(11), "a saved one keeps working");
+static_assert(CHIP_LATE_UNSAFE_INPUT_GPIO(11) && !CHIP_LATE_UNSAFE_INPUT_GPIO(12));
 static_assert(!CHIP_LATE_UNSAFE_GPIO(12) && !CHIP_LATE_UNSAFE_GPIO(10));
 static_assert(OpenShock::IsChipUnsafeGPIO(18) && OpenShock::IsChipUnsafeGPIO(19) && OpenShock::IsChipUnsafeGPIO(17));
 static_assert(!OpenShock::IsChipUnsafeGPIO(3) && !OpenShock::IsChipUnsafeGPIO(10));

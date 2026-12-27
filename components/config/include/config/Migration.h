@@ -20,6 +20,11 @@ namespace OpenShock::Config {
   ///        the shared nvs still open. Returning false calls the write off.
   using BeforeTableWrite = Util::FunctionRef<bool()>;
 
+  /// @brief Called right before the restart onto the new table, with the shared nvs open again and the config writable,
+  ///        so that what must outlive the restart can still be stored. May hold the restart back; what is stored
+  ///        meanwhile moves to `cfg` with the rest.
+  using BeforeRestart = Util::FunctionRef<void()>;
+
   /// @brief Retypes the 1.x `config` partition as `cfg` and restarts. Returns when the table on flash is still, or
   ///        again, the old one; NVS is then up again.
   ///
@@ -29,5 +34,5 @@ namespace OpenShock::Config {
   /// Requires everything that uses NVS or the partition API outside the config store to be stopped: it closes NVS
   /// for the table write. A power cut between the erase and the write of the table sector bricks the hub until the
   /// table is reflashed over USB (docs/STORAGE.md, Recovery).
-  MigrationResult MigrateToCfgPartition(BeforeTableWrite beforeTableWrite);
+  MigrationResult MigrateToCfgPartition(BeforeTableWrite beforeTableWrite, BeforeRestart beforeRestart);
 }  // namespace OpenShock::Config

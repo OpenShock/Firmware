@@ -8,9 +8,13 @@ const char* const TAG = "Config::EStopConfig";
 #include "Chipset.h"
 #include "config/Nvs.h"
 #include "config/Parse.h"
+#include "config/Store.h"
 #include "Logging.h"
+#include "SimpleMutex.h"
 
 #include "json/Json.h"
+
+#include <freertos/task.h>
 
 using namespace OpenShock::Config;
 namespace Fbs = OpenShock::Serialization::Configuration;
@@ -18,6 +22,7 @@ namespace Fbs = OpenShock::Serialization::Configuration;
 static constexpr const char* kNamespace  = "estop";
 static constexpr const char* kKeyEnabled = "enabled";
 static constexpr const char* kKeyGpio    = "gpio";
+static constexpr const char* kKeyLatched = "latched";
 
 static constexpr const char* kNamespaces[] = {kNamespace};
 static Section<EStopConfig> s_section({.name = "estop", .order = 6, .hubConfigField = Fbs::HubConfig::VT_ESTOP, .namespaces = kNamespaces});
@@ -147,4 +152,64 @@ bool OpenShock::Config::SetEStopGpioPin(gpio_num_t gpioPin)
     estop.gpioPin = gpioPin;
     return true;
   });
+}
+
+static LatchLoad readLatch(const char* partition)
+{
+  auto handle = Nvs::Handle::OpenForLoad(partition, kNamespace);
+  if (!handle) {
+    return LatchLoad::Unreadable;
+  }
+
+  uint8_t latched = 0;
+  switch (handle->GetU8(kKeyLatched, latched)) {
+    case Nvs::Result::Found:
+      return latched != 0 ? LatchLoad::Latched : LatchLoad::Released;
+    case Nvs::Result::Missing:
+      return LatchLoad::Released;
+    case Nvs::Result::Error:
+      break;
+  }
+  return LatchLoad::Unreadable;
+}
+
+LatchLoad OpenShock::Config::LoadEStopLatched()
+{
+  static constexpr int kAttempts = 3;  // One failed read must not stop the hub
+
+  ScopedLock lock__(&Internal::WriteLock());
+
+  const char* partition = StorageLabel();
+  if (partition != nullptr) {
+    for (int attempt = 0; attempt < kAttempts; ++attempt) {
+      if (attempt != 0) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+      }
+      if (LatchLoad latch = readLatch(partition); latch != LatchLoad::Unreadable) {
+        return latch;
+      }
+    }
+  }
+
+  OS_LOGE(TAG, "Failed to read the E-Stop latch, treating it as latched");
+  return LatchLoad::Unreadable;
+}
+
+LatchSave OpenShock::Config::SaveEStopLatched(bool latched, TickType_t timeout)
+{
+  ScopedTryLock lock__(&Internal::WriteLock(), timeout);
+  if (!lock__.isLocked()) {
+    return LatchSave::Busy;
+  }
+
+  const char* partition = StorageLabel();
+  if (partition == nullptr) {
+    return LatchSave::Failed;
+  }
+
+  auto handle = Nvs::Handle::Open(partition, kNamespace, true);
+  if (!handle || !handle->SetU8(kKeyLatched, latched ? 1 : 0) || !handle->Commit()) {
+    return LatchSave::Failed;
+  }
+  return LatchSave::Saved;
 }

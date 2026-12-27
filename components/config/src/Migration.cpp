@@ -36,7 +36,7 @@ namespace {
   }
 }  // namespace
 
-Config::MigrationResult Config::MigrateToCfgPartition(BeforeTableWrite beforeTableWrite)
+Config::MigrationResult Config::MigrateToCfgPartition(BeforeTableWrite beforeTableWrite, BeforeRestart beforeRestart)
 {
   // A raw table and a parsed one come to some 6.5 KiB: on the heap, not the caller's stack
   struct Tables {
@@ -59,7 +59,7 @@ Config::MigrationResult Config::MigrateToCfgPartition(BeforeTableWrite beforeTab
     return MigrationResult::Refused;
   }
 
-  // Held to the end: from here no config write can start
+  // From here no config write can start, until the table is written
   ScopedLock configLock(&Internal::WriteLock());
 
   // The retype hands the partition to NVS, and the next boot erases what littlefs left in it
@@ -83,10 +83,15 @@ Config::MigrationResult Config::MigrateToCfgPartition(BeforeTableWrite beforeTab
   nvs_flash_deinit();
   vTaskDelay(pdMS_TO_TICKS(100));
 
-  switch (PT::Replace(tables->next, tables->live)) {
+  const PT::ReplaceResult result = PT::Replace(tables->next, tables->live);
+  // Whatever came of it, this firmware still runs on the table it loaded at boot, and the shared nvs is in both
+  const bool reopened = Nvs::InitPartition(kSharedPartition, false);
+  switch (result) {
     case PT::ReplaceResult::Written:
-      // The running firmware keeps the table it loaded at boot: a restart is the one clean way onto the new one
+      // A restart is the one clean way onto the new table
       OS_LOGI(TAG, "Partition table rewritten; restarting into the cfg config store");
+      configLock.unlock();
+      beforeRestart();
       esp_restart();
     case PT::ReplaceResult::Restored:
       OS_LOGE(TAG, "The partition table would not change; it is the old one again");
@@ -95,8 +100,9 @@ Config::MigrationResult Config::MigrateToCfgPartition(BeforeTableWrite beforeTab
       OS_LOGE(TAG, "The partition table was not touched");
       break;
   }
-  // The hub is on the table it booted from, so it only needs NVS back
-  if (!Nvs::InitPartition(kSharedPartition, false)) {
+  if (!reopened) {
+    configLock.unlock();
+    beforeRestart();
     esp_restart();
   }
   return MigrationResult::Refused;

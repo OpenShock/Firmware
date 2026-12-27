@@ -10,6 +10,7 @@ idf_component_register(
   REQUIRES      common                                     # SemVer.h, SimpleMutex.h
   PRIV_REQUIRES config www partition_layout               # the two halves, the live table checks
                 ota captive_portal core                   # the flash-write lock and release lookup, ForceClose, WiFiManager
+                device_control                            # EStopManager
                 temporal esp_partition                    # Temporal.h, esp_partition_t
                 http logging                              # HTTP::Client, OS_LOG*
 )

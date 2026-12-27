@@ -44,6 +44,11 @@ was filled from: nothing, the 1.x file with a given size and hash, or a factory 
 most 15 characters and are permanent once hubs hold them: renaming one is a migration, not an edit. A missing key
 reads as its default and an unknown key is ignored, so adding or removing a field never changes the schema.
 
+The `estop` namespace also holds the E-Stop latch, `latched` (u8, 1 while the E-Stop is active). It is state, not a
+setting: `jsonconfig` and `rawconfig` do not show it and importing settings leaves it alone; only clearing the E-Stop or
+a factory reset removes it. `EStopManager::Init` restores it before anything can transmit, and a latch that cannot be
+read counts as active. 2.0 reads the same key.
+
 To add a section, define a value type whose default constructor is the defaults, with `Normalize` (its validation,
 run on every value the section takes in), `LoadNvs`, `SaveNvs`, `FromJSON` (opened with `Parse::ObjectOrDefault`,
 booleans through `Parse::JsonBool`), `ToJSON` and `ToFlatbuffers`, and one
@@ -222,6 +227,11 @@ the config partition first (no network needed), then, on the next boot and once 
 partition. Each step takes the OTA manager's flash-write lock for its whole run, so an install never writes `static0`
 or runs while the table changes, and backs off while an install is running. A step that returns without restarting
 is retried after ten minutes; `migrate now` over serial retries at once.
+
+Both partition steps end in a restart, which must not release an E-Stop. Neither starts while the E-Stop is active, and
+one pressed after the last check is stored before the restart: NVS is opened again once the table is written, and the
+hub waits, stopped, for as long as the latch can be neither stored nor cleared. An update waits the same way before it
+restarts into the new firmware.
 
 Every table write risks the window under Recovery, so they are bounded, for both steps by the same count
 (`components/migration/src/TableAttempts.h`): three tries per step and firmware version, kept in the shared `nvs`, the
