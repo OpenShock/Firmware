@@ -104,6 +104,10 @@ def board_inputs(board: str, optimization: str = 'debug') -> BuildInputs:
 
 
 def run_idf(idf_args: list[str]) -> int:
+    # ESP-IDF 6.1 prints a warning and exits successfully without running any targets under MSYS.
+    if 'MSYSTEM' in os.environ:
+        raise SystemExit('error: ESP-IDF skips builds under MSYS/Git Bash. Run this command in PowerShell or cmd.')
+
     # An idf.py wrapper on PATH (install-esp-idf-action, an activated ESP-IDF shell) sets up its own
     # environment. On Windows a bare idf.py is not executable, so run tools/idf.py with an interpreter:
     # the ESP-IDF venv's when known (an installer-registered install activates here if the shell did not).

@@ -31,6 +31,13 @@ def defaults_arg(cmd):
     return next(a for a in cmd if a.startswith('-DSDKCONFIG_DEFAULTS='))
 
 
+def test_msys_cannot_report_a_successful_build(monkeypatch, idf):
+    monkeypatch.setenv('MSYSTEM', 'MINGW64')
+    with pytest.raises(SystemExit, match='PowerShell'):
+        build.run_idf(['app'])
+    assert not idf
+
+
 def test_idf_runs_in_utf8_mode(monkeypatch, tmp_path):
     seen = {}
     monkeypatch.setattr(build.subprocess, 'call', lambda cmd, env=None: seen.update(env) or 0)
