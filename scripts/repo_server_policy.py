@@ -13,7 +13,7 @@ import requests
 from utils.channels import CHANNEL_BRANCH, DRAFT_CHANNELS
 from utils.gha import env, fail, notice, require_env
 from utils.github_api import GitHubError, github_get
-from utils.versions import BRIDGE_MAJOR, is_bridge_version
+from utils.versions import BRIDGE_MAJOR, is_bridge_version, parse_version
 
 DRAFT_ATTEMPTS = 12
 DRAFT_INTERVAL = 5
@@ -77,6 +77,13 @@ def require_rollout(repo: str, server: str, channel: str, version: str, sha: str
     if not is_bridge_version(version):
         fail(
             f'A legacy-cdn rollout has to be numbered {BRIDGE_MAJOR}.x, not {version}: 1.x cannot reach 2.0 over the air.'
+        )
+    # The server takes each version once. Firmware after the bridge requires the final one on beta or stable, so
+    # publishing it on develop would close that route for good.
+    if not parse_version(version).prerelease:
+        fail(
+            f'{version} is a final version, and publishing it to the develop channel would use it up there. '
+            'Roll out a prerelease such as 2.0.0-dev.1; see "Publishing the final bridge" in docs/STORAGE.md.'
         )
     require_branch_contains(repo, channel, sha, BRIDGE_BRANCH)
 

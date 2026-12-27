@@ -70,9 +70,11 @@ def test_prod_unknown_channel_is_refused(monkeypatch, checks, capsys):
         ('prod', 'stable', '2.0.0', 'develop channel on prod, not to stable on prod'),
         ('prod', 'develop', '1.9.0-dev.1', 'numbered 2.x, not 1.9.0-dev.1'),
         ('prod', 'develop', '3.0.0-dev.1', 'numbered 2.x, not 3.0.0-dev.1'),
+        ('prod', 'develop', '2.0.0', '2.0.0 is a final version'),
+        ('prod', 'develop', '2.0.0+build.1', 'is a final version'),
     ],
 )
-def test_a_rollout_needs_prod_develop_and_a_2x_version(monkeypatch, checks, capsys, server, channel, version, error):
+def test_a_rollout_needs_prod_develop_and_a_2x_prerelease(monkeypatch, checks, capsys, server, channel, version, error):
     monkeypatch.setenv('LEGACY_CDN', 'true')
     monkeypatch.setenv('VERSION', version)
     with fails_with(capsys, error):

@@ -47,6 +47,14 @@ runs:
           --www staticfs/www.bin \
           --output "merged/OpenShock_{board}_${VERSION}.bin"
 
+    # What a hub that lost its partition table is repaired with, keeping its settings; checked against the CSV first
+    - name: Collect recovery partition tables
+      shell: bash
+      env:
+        BOARDS: ${{ inputs.boards }}
+        VERSION: ${{ inputs.version }}
+      run: python scripts/recovery_tables.py --board "$BOARDS" --boards-dir boards-out --version "$VERSION" --out recovery
+
     # One directory per board, what repo_server_publish.py uploads
     - name: Upload per-board images
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -61,5 +69,14 @@ runs:
       with:
         name: firmware_merged
         path: merged/OpenShock_*.bin
+        retention-days: 7
+        if-no-files-found: error
+
+    # Not named firmware_*: the CDN and repository server steps take those, and this is for the GitHub release only
+    - name: Upload recovery partition tables
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: recovery_tables
+        path: recovery/partition-table_*.bin
         retention-days: 7
         if-no-files-found: error

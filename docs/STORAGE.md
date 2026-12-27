@@ -186,6 +186,31 @@ This starts updates on hubs in the field. Hold it while a release blocker is ope
    A failed job leaves the pointer as it was, unless it says to check it. Re-run the failed job to try again; a new
    dispatch needs a new version, since the repository server accepts each only once.
 
+### Publishing the final bridge
+
+There is no way to do this yet. Releases after the bridge refuse beta and stable until 2.0.0 is a final GitHub release
+and the repository server has it on beta or stable, and this branch's workflows cannot produce that:
+
+- a final version on beta or stable has to be contained in `beta` or `master`, and the bridge is merged into neither;
+- `release.yml` stages a draft from `beta` and `master` only, and the job that publishes the GitHub release runs on a tag
+  push only, which stops at the policy step;
+- the rollout publishes to develop only. It refuses a final version, because the server takes each version once: 2.0.0
+  published on develop could never be moved to a channel that later releases accept.
+
+`scripts/tests/test_bridge_sequence.py` holds this in place. The maintainers have to decide:
+
+1. **Which channel the final bridge goes to, and on whose approval.** Publishing it from `migration/firmware-2.0` needs an
+   exception to the branch rule, limited to one version and one branch, with a staged draft still required. The server
+   would also offer it to every hub on that channel, not only to hubs coming from 1.x.
+2. **Whether the final bridge is offered on the 1.x CDN**, or hubs migrate on a `2.0.0-dev.N`. That is older than the
+   `min_version` 2.0.0 in the `release.json` of later releases, which the firmware itself does not check.
+3. **How 1.x hubs on stable and beta get it.** Their pointers are never moved. Either those are moved too, or their owners
+   have to switch to develop.
+4. **Where the rehearsal happens.** One run publishes to the repository server and then moves the CDN pointer, and a second
+   dispatch cannot publish the same version. Testing the served files before the pointer moves needs a hold between the
+   two: a required reviewer on the `cdn` environment, or a separate workflow. The build artifacts the CDN job needs
+   expire after 7 days.
+
 The `cdn` environment needs the variable `BUNNY_STOR_KNOWN_HOSTS`: the SFTP endpoint's host key as `known_hosts` lines,
 checked against a source other than the endpoint itself. Without it, or with another key, the upload is refused.
 
@@ -238,8 +263,12 @@ cannot recover from: the bootloader then finds no partition table. The app, conf
 writing the board's table restores the hub with its config:
 
 ```sh
-esptool write_flash 0x8000 partition-table.bin    # this board's, from its release
+esptool write_flash 0x8000 partition-table_<board>_<version>.bin
 ```
+
+CI checks every board's table against its partition CSV (`scripts/recovery_tables.py`) and attaches it to the GitHub
+release. A rollout from a dispatch publishes no GitHub release: take the table from the run's `recovery_tables`
+artifact, which is kept for 7 days, before the rollout starts.
 
 Flashing the merged image for the board at 0x0 also works but erases the config: WiFi networks, the account link and
 every setting have to be entered again.

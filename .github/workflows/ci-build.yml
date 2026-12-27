@@ -279,7 +279,9 @@ jobs:
         if: ${{ startsWith(github.ref, 'refs/tags/') }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
         with:
-          subject-path: merged/OpenShock_*.bin
+          subject-path: |
+            merged/OpenShock_*.bin
+            recovery/partition-table_*.bin
 
   # Upload every board into the staged release and publish it; fail on the first non-success.
   # Publishing consumes the version (only a maintainer can undo it). No environment: stage was the approval.
@@ -385,7 +387,7 @@ jobs:
           release-id: ${{ needs.stage.outputs.release-id }}
           mode: abort
 
-  # Attaches the merged binaries to the draft release.yml staged for this tag and publishes it, after the
+  # Attaches the merged binaries, ELF files and recovery partition tables to the draft release.yml staged for this tag and publishes it, after the
   # repository server, so a release never advertises what no device can fetch.
   release:
     runs-on: ubuntu-latest
@@ -415,6 +417,12 @@ jobs:
           pattern: elf_*
           merge-multiple: true
 
+      - name: Download recovery partition tables
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: recovery_tables
+          path: recovery
+
       - name: Upload binaries to staged release
         run: |
           shopt -s globstar nullglob
@@ -428,7 +436,17 @@ jobs:
             echo "::error::No ELF files found to upload"
             exit 1
           fi
-          gh release upload "$TAG" "${files[@]}" "${elfs[@]}" --clobber
+          tables=()
+          for file in "${files[@]}"; do
+            name="$(basename "$file")"
+            table="recovery/partition-table_${name#OpenShock_}"
+            if [ ! -s "$table" ]; then
+              echo "::error::$name has no recovery partition table ($table)"
+              exit 1
+            fi
+            tables+=("$table")
+          done
+          gh release upload "$TAG" "${files[@]}" "${elfs[@]}" "${tables[@]}" --clobber
 
       - name: Publish the release
         run: gh release edit "$TAG" --draft=false
