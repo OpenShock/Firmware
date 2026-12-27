@@ -106,6 +106,10 @@ namespace OpenShock::Config {
   namespace Internal {
     /// @brief Serializes every writer of every section, the store's own operations included.
     SimpleMutex& WriteLock();
+
+    /// @brief Nvs::EnsureReadable: a key on a page NVS gave up on reads as missing, which a load would take for its
+    ///        default, and a save for something it need not replace or erase. Write lock only.
+    [[nodiscard]] bool EnsureReadable(const char* partition);
   }  // namespace Internal
 
   template<SectionValue T>
@@ -173,7 +177,7 @@ namespace OpenShock::Config {
     {
       const char* partition = StorageLabel();
       T loaded;
-      bool ok = partition == nullptr || loaded.LoadNvs(partition);
+      bool ok = partition == nullptr || (Internal::EnsureReadable(partition) && loaded.LoadNvs(partition));
       if (!ok) {
         loaded = T();
       }
@@ -235,7 +239,7 @@ namespace OpenShock::Config {
       if (partition == nullptr) {
         return false;
       }
-      if (!value.SaveNvs(partition, m_unsynced || m_loadFailed ? nullptr : &m_value)) {
+      if (!Internal::EnsureReadable(partition) || !value.SaveNvs(partition, m_unsynced || m_loadFailed ? nullptr : &m_value)) {
         m_unsynced = true;
         return false;
       }

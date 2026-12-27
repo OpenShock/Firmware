@@ -13,6 +13,8 @@ idf_component_register(
                "test_corrupt.cpp"     # malformed blobs and JSON
                "test_storage.cpp"     # the store is cfg, the registry, mistyped keys
                "test_faults.cpp"      # an unusable cfg, failed reads / writes / erases, a config left in the shared nvs
+               "flash.cpp"            # the --wrap'ed flash: power cuts and failed operations
+               "test_power_cuts.cpp"  # the power goes, or a write fails, at every flash operation
                "test_gateway_backend.cpp"  # the backend config changing while core's gateway manager uses it
                # The framework
                "${_components}/config/src/Nvs.cpp"
@@ -76,6 +78,10 @@ target_link_options(${COMPONENT_LIB} INTERFACE
   "-Wl,--wrap=nvs_open_from_partition"
   "-Wl,--wrap=nvs_set_str"
   "-Wl,--wrap=nvs_erase_key"
+  # flash.cpp
+  "-Wl,--wrap=esp_partition_write"
+  "-Wl,--wrap=esp_partition_write_raw"
+  "-Wl,--wrap=esp_partition_erase_range"
 )
 
 # Same as the config component itself.

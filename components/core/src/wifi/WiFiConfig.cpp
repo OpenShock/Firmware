@@ -18,6 +18,9 @@ const char* const TAG = "Config::WiFiConfig";
 #include <bitset>
 #include <cstdio>
 #include <cstring>
+#include <optional>
+#include <string>
+#include <vector>
 
 using namespace OpenShock::Config;
 
@@ -30,6 +33,11 @@ static constexpr const char* kNamespaceCreds = "wifi";
 static constexpr const char* kKeyApSsid      = "ap_ssid";
 static constexpr const char* kKeyApPassword  = "ap_pass";
 static constexpr const char* kKeyHostname    = "hostname";
+
+// Beside the credentials, which are keyed by id: the new value of the one being replaced. NVS (ESP-IDF 6.1) can lose
+// both the old and the new value of a blob when the power goes while it is replaced. The migration firmware uses the
+// same key, so a store it hands over may hold one.
+static constexpr const char* kKeySpare = "spare";
 
 static constexpr const char* kNamespaces[] = {kNamespaceCfg, kNamespaceCreds};
 static Section<WiFiConfig> s_section({.name = "wifi", .order = 1, .namespaces = kNamespaces});
@@ -196,6 +204,59 @@ void WiFiConfig::Normalize()
   }
 }
 
+static Nvs::Result readSpare(const Nvs::Handle& handle, std::vector<uint8_t>& blob)
+{
+  // NVS reports a blob it finds incomplete as an error once, and drops it
+  const Nvs::Result result = handle.GetBlob(kKeySpare, blob);
+  return result == Nvs::Result::Error ? handle.GetBlob(kKeySpare, blob) : result;
+}
+
+// Stores the credential that only the spare still had, and drops the spare. `credentials` is what is being saved: a
+// network that is not in it was removed, and must not come back.
+static bool settleSpare(Nvs::Handle& handle, const std::vector<WiFiCredentials>& credentials)
+{
+  std::vector<uint8_t> blob;
+  switch (readSpare(handle, blob)) {
+    case Nvs::Result::Error:
+      return false;
+    case Nvs::Result::Missing:
+      return true;
+    case Nvs::Result::Found:
+      break;
+  }
+  WiFiCredentials spare;
+  const WiFiCredentials* wanted = spare.FromBlob(blob) ? findById(credentials, spare.id) : nullptr;
+  if (wanted != nullptr) {
+    char key[4];
+    credentialKey(spare.id, key);
+    WiFiCredentials stored;
+    const bool intact = handle.GetBlob(key, blob) == Nvs::Result::Found && stored.FromBlob(blob) && stored.id == spare.id;
+    if (!intact && (!handle.SetBlob(key, wanted->ToBlob()) || !handle.Commit())) {
+      return false;
+    }
+  }
+  return handle.Erase(kKeySpare) && handle.Commit();
+}
+
+// Stores a credential under `key`, through the spare when there is an old value to lose.
+static bool storeCredential(Nvs::Handle& handle, const char* key, const std::vector<uint8_t>& blob)
+{
+  std::vector<uint8_t> stored;
+  const Nvs::Result found = handle.GetBlob(key, stored);
+  if (found == Nvs::Result::Missing) {
+    return handle.SetBlob(key, blob) && handle.Commit();
+  }
+  if (found == Nvs::Result::Found && stored == blob) {
+    return true;
+  }
+  if (handle.SetBlob(kKeySpare, blob) && handle.Commit() && handle.SetBlob(key, blob) && handle.Commit()) {
+    return handle.Erase(kKeySpare) && handle.Commit();
+  }
+  // An almost full partition may have room for the new value but not for the spare as well. After any other failure the
+  // spare has to stay: it can be the only value left.
+  return handle.OutOfSpace() && handle.Erase(kKeySpare) && handle.SetBlob(key, blob) && handle.Commit();
+}
+
 bool WiFiConfig::LoadNvs(const char* partition)
 {
   auto handle = Nvs::Handle::OpenForLoad(partition, kNamespaceCfg);
@@ -222,7 +283,12 @@ bool WiFiConfig::LoadNvs(const char* partition)
     OS_LOGE(TAG, "Failed to enumerate credentials");
     return false;
   }
+  bool hasSpare = false;
   for (const auto& key : keys) {
+    if (key == kKeySpare) {
+      hasSpare = true;
+      continue;
+    }
     auto id = Convert::ToUint8(key);
     if (!id || *id == 0) {
       OS_LOGW(TAG, "Ignoring credential under key %s", key.c_str());
@@ -237,6 +303,20 @@ bool WiFiConfig::LoadNvs(const char* partition)
       continue;
     }
     credentialsList.push_back(std::move(creds));
+  }
+  if (hasSpare) {
+    std::vector<uint8_t> blob;
+    const Nvs::Result found = readSpare(*handle, blob);
+    if (found == Nvs::Result::Error) {
+      return false;  // It may be the only copy of a network, which the next save would then drop
+    }
+    // Only for a network whose own key was lost while it was replaced; the next save puts it back there. One that has
+    // since been added again, under another id, is the newer one.
+    WiFiCredentials spare;
+    if (found == Nvs::Result::Found && spare.FromBlob(blob) && findById(credentialsList, spare.id) == nullptr && findBySsid(credentialsList, spare.ssid) == nullptr) {
+      OS_LOGW(TAG, "Credential %u was lost while it was changed, using its spare copy", spare.id);
+      credentialsList.push_back(std::move(spare));
+    }
   }
   std::ranges::sort(credentialsList, {}, &WiFiCredentials::id);
   return true;
@@ -255,7 +335,8 @@ bool WiFiConfig::SaveNvs(const char* partition, const WiFiConfig* previous) cons
   }
 
   auto handle = Nvs::Handle::OpenForWrite(partition, kNamespaceCreds);
-  if (!handle) {
+  // The spare before anything is removed: it must not outlive the network it is a copy of
+  if (!handle || !settleSpare(*handle, credentialsList)) {
     return false;
   }
 
@@ -291,7 +372,7 @@ bool WiFiConfig::SaveNvs(const char* partition, const WiFiConfig* previous) cons
       continue;
     }
     credentialKey(creds.id, key);
-    if (!handle->SetBlob(key, creds.ToBlob())) {
+    if (!storeCredential(*handle, key, creds.ToBlob())) {
       return false;
     }
   }

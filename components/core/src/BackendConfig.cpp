@@ -57,14 +57,19 @@ bool BackendConfig::LoadNvs(const char* partition)
   if (!handle) {
     return false;
   }
-  return Nvs::Load(*handle, kKeyDomain, domain, CONFIG_OPENSHOCK_API_DOMAIN) && Nvs::Load(*handle, kKeyToken, authToken, "");
-}
-
-// Whether the stored domain is known to be `domain`. One that does not read counts as another.
-static bool storedDomainIs(const Nvs::Handle& handle, const std::string& domain)
-{
   std::string stored;
-  return Nvs::Load(handle, kKeyDomain, stored, CONFIG_OPENSHOCK_API_DOMAIN) && stored == domain;
+  const Nvs::Result found = handle->GetStr(kKeyDomain, stored);
+  if (found == Nvs::Result::Error || !Nvs::Load(*handle, kKeyToken, authToken, "")) {
+    return false;
+  }
+  domain = found == Nvs::Result::Found ? std::move(stored) : CONFIG_OPENSHOCK_API_DOMAIN;
+  if (found == Nvs::Result::Missing && !authToken.empty()) {
+    // SaveNvs never stores a token without its domain: nothing says who issued this one, and the default domain must
+    // not be sent it on a guess
+    OS_LOGE(TAG, "The stored auth token has no backend domain; ignoring it, the hub has to be linked again");
+    authToken.clear();
+  }
+  return true;
 }
 
 bool BackendConfig::SaveNvs(const char* partition, const BackendConfig* previous) const
@@ -74,8 +79,15 @@ bool BackendConfig::SaveNvs(const char* partition, const BackendConfig* previous
     return false;
   }
 
-  const bool sameDomain = previous != nullptr ? previous->domain == domain : storedDomainIs(*handle, domain);
-  if (!sameDomain) {
+  // Flash decides, not `previous`: that has the default for a domain that is not stored. One that does not read counts
+  // as another.
+  std::string stored;
+  const Nvs::Result found = handle->GetStr(kKeyDomain, stored);
+  if (found == Nvs::Result::Missing && previous != nullptr && previous->domain == domain && authToken.empty()) {
+    // Still the default, and without a token it need not be stored. A token left without a domain goes.
+    return handle->Erase(kKeyToken) && handle->Commit();
+  }
+  if (found != Nvs::Result::Found || stored != domain || (previous != nullptr && previous->domain != domain)) {
     // The keys land one by one, and the save can stop after any of them (a failed write, a power cut). A token must
     // never be stored next to a domain it is not for: the old one goes first, the new one comes last.
     if (!handle->Erase(kKeyToken) || !handle->Commit() || !handle->SetStr(kKeyDomain, domain) || !handle->Commit()) {

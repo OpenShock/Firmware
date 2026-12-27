@@ -35,6 +35,11 @@ const char* Config::StorageLabel()
 
 #define CONFIG_LOCK_WRITE() ScopedLock lock__(&Config::Internal::WriteLock())
 
+bool Config::Internal::EnsureReadable(const char* partition)
+{
+  return Nvs::EnsureReadable(partition);
+}
+
 // Whether the migration marked `cfg` as filled; nullopt when it could not be read.
 static std::optional<bool> cfgIsMarked()
 {
@@ -61,6 +66,9 @@ static std::optional<bool> sharedHoldsKeys(const char* ns)
 // Whether the shared partition holds any of the config; nullopt when it could not be read.
 static std::optional<bool> sharedHoldsConfig()
 {
+  if (!Config::Nvs::EnsureReadable(kPartitionShared)) {
+    return std::nullopt;  // Its keys could be there all the same
+  }
   auto held = sharedHoldsKeys(kRootNamespace);
   for (auto* section = Config::SectionBase::First(); section != nullptr && held == false; section = section->Next()) {
     for (const char* ns : section->Info().namespaces) {
@@ -77,7 +85,7 @@ static std::optional<bool> sharedHoldsConfig()
 // the migration firmware still sees an interrupted purge as a copy to deal with.
 static bool purgeSharedConfig()
 {
-  bool ok = true;
+  bool ok = Config::Nvs::EnsureReadable(kPartitionShared);  // or keys would only seem to be gone
   for (auto* section = Config::SectionBase::First(); section != nullptr; section = section->Next()) {
     for (const char* ns : section->Info().namespaces) {
       ok &= Config::Nvs::PurgeNamespace(kPartitionShared, ns);
@@ -160,6 +168,10 @@ bool Config::HasUsableStore()
     OS_LOGE(TAG, "The config store is not usable: cfg did not open");
     return false;
   }
+  if (!Nvs::EnsureReadable(kPartitionCfg)) {
+    OS_LOGE(TAG, "The config store is not usable: a page of cfg could not be read");
+    return false;
+  }
   for (auto* section = SectionBase::First(); section != nullptr; section = section->Next()) {
     if (section->LoadFailed()) {
       OS_LOGE(TAG, "The config store is not usable: the %s config could not be read", section->Info().name);
@@ -192,6 +204,17 @@ bool Config::FactoryReset()
   const bool purged = purgeSharedConfig();
   if (!purged) {
     OS_LOGE(TAG, "Failed to remove the config copy from the shared nvs partition");
+  }
+
+  // Section by section first: a power cut halfway through the erase below leaves some of the pages, and keys that were
+  // still live on them would come back, under whichever namespace is next given the index of the one they were in.
+  // Best effort: a cfg that does not open or purge is still erased.
+  if (s_partition != nullptr && Nvs::EnsureReadable(kPartitionCfg)) {
+    for (auto* section = SectionBase::First(); section != nullptr; section = section->Next()) {
+      for (const char* ns : section->Info().namespaces) {
+        (void)Nvs::PurgeNamespace(kPartitionCfg, ns);
+      }
+    }
   }
 
   if (!Nvs::FormatPartition(kPartitionCfg)) {

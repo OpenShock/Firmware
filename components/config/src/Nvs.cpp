@@ -6,11 +6,73 @@ const char* const TAG = "Config::Nvs";
 
 #include <nvs_flash.h>
 
+#include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
 
 using namespace OpenShock::Config;
+
+static constexpr int kReopenAttempts = 2;
+
+namespace {
+  // The partitions the config uses, and whether a write to one failed since it was last opened. NVS itself does not
+  // always notice: when it fails to mark a string or blob as erased, only its copy of the page in RAM says it is.
+  struct PartitionState {
+    const char* label;
+    std::atomic<bool> writeFailed;
+  };
+  PartitionState s_partitions[] = {
+    {"cfg", false},
+    {"nvs", false},
+  };
+
+  void setWriteFailed(const char* label, bool failed)
+  {
+    for (PartitionState& partition : s_partitions) {
+      if (std::strcmp(partition.label, label) == 0) {
+        partition.writeFailed = failed;
+      }
+    }
+  }
+
+  bool hasWriteFailed(const char* label)
+  {
+    return std::ranges::any_of(s_partitions, [&](const PartitionState& partition) { return partition.writeFailed && std::strcmp(partition.label, label) == 0; });
+  }
+}  // namespace
+
+bool Nvs::IsReadable(const char* label)
+{
+  nvs_stats_t stats;
+  return !hasWriteFailed(label) && nvs_get_stats(label, &stats) == ESP_OK;
+}
+
+bool Nvs::EnsureReadable(const char* label)
+{
+  nvs_stats_t stats;
+  if (!hasWriteFailed(label) && nvs_get_stats(label, &stats) == ESP_ERR_NVS_NOT_INITIALIZED) {
+    return false;
+  }
+  for (int attempt = 0; !IsReadable(label); ++attempt) {
+    if (attempt == kReopenAttempts) {
+      OS_LOGE(TAG, "NVS partition %s still has a page that cannot be used", label);
+      return false;
+    }
+    OS_LOGW(TAG, "A write to NVS partition %s failed; opening it again", label);
+    setWriteFailed(label, true);  // Until it is open again, so that the next call tries too
+    (void)nvs_flash_deinit_partition(label);
+    esp_err_t err = nvs_flash_init_partition(label);
+    if (err != ESP_OK) {
+      OS_LOGE(TAG, "Failed to open NVS partition %s again: %s", label, esp_err_to_name(err));
+      return false;
+    }
+    setWriteFailed(label, false);
+  }
+  return true;
+}
 
 bool Nvs::InitPartition(const char* label, bool allowReformat)
 {
@@ -27,7 +89,8 @@ bool Nvs::InitPartition(const char* label, bool allowReformat)
     OS_LOGE(TAG, "Failed to initialize NVS partition %s: %s", label, esp_err_to_name(err));
     return false;
   }
-  return true;
+  // Opening writes too, to finish what a power cut left undone, and reports success when that fails
+  return EnsureReadable(label) || (allowReformat && nvs_flash_init_partition(label) == ESP_OK);
 }
 
 bool Nvs::FormatPartition(const char* label)
@@ -45,7 +108,10 @@ std::optional<Nvs::Handle> Nvs::Handle::OpenForWrite(const char* partition, cons
   nvs_handle_t handle = 0;
   esp_err_t err       = nvs_open_from_partition(partition, ns, NVS_READWRITE, &handle);
   if (err == ESP_OK) {
-    return Handle(handle);
+    return Handle(handle, partition);
+  }
+  if (err != ESP_ERR_NVS_NOT_INITIALIZED && err != ESP_ERR_NVS_PART_NOT_FOUND) {
+    setWriteFailed(partition, true);  // Creating the namespace is a write
   }
   OS_LOGE(TAG, "Failed to open %s/%s: %s", partition, ns, esp_err_to_name(err));
   return std::nullopt;
@@ -56,10 +122,10 @@ std::optional<Nvs::Handle> Nvs::Handle::OpenForLoad(const char* partition, const
   nvs_handle_t handle = 0;
   esp_err_t err       = nvs_open_from_partition(partition, ns, NVS_READONLY, &handle);
   if (err == ESP_OK) {
-    return Handle(handle);
+    return Handle(handle, partition);
   }
   if (err == ESP_ERR_NVS_NOT_FOUND) {
-    return Handle(0);  // The namespace was never written: every key is a default
+    return Handle(0, partition);  // The namespace was never written: every key is a default
   }
   OS_LOGE(TAG, "Failed to open %s/%s: %s", partition, ns, esp_err_to_name(err));
   return std::nullopt;
@@ -67,6 +133,8 @@ std::optional<Nvs::Handle> Nvs::Handle::OpenForLoad(const char* partition, const
 
 Nvs::Handle::Handle(Handle&& other) noexcept
   : m_handle(std::exchange(other.m_handle, 0))
+  , m_partition(other.m_partition)
+  , m_outOfSpace(other.m_outOfSpace)
 {
 }
 
@@ -76,7 +144,9 @@ Nvs::Handle& Nvs::Handle::operator=(Handle&& other) noexcept
     if (m_handle != 0) {
       nvs_close(m_handle);
     }
-    m_handle = std::exchange(other.m_handle, 0);
+    m_handle     = std::exchange(other.m_handle, 0);
+    m_partition  = other.m_partition;
+    m_outOfSpace = other.m_outOfSpace;
   }
   return *this;
 }
@@ -100,16 +170,18 @@ namespace {
     OS_LOGE(TAG, "Failed to read %s: %s", key, esp_err_to_name(err));
     return Nvs::Result::Error;
   }
-
-  bool checkWrite(esp_err_t err, const char* key)
-  {
-    if (err != ESP_OK) {
-      OS_LOGE(TAG, "Failed to write %s: %s", key, esp_err_to_name(err));
-      return false;
-    }
-    return true;
-  }
 }  // namespace
+
+bool Nvs::Handle::checkWrite(esp_err_t err, const char* key)
+{
+  m_outOfSpace = err == ESP_ERR_NVS_NOT_ENOUGH_SPACE;
+  if (err != ESP_OK) {
+    setWriteFailed(m_partition, true);
+    OS_LOGE(TAG, "Failed to write %s: %s", key, esp_err_to_name(err));
+    return false;
+  }
+  return true;
+}
 
 Nvs::Result Nvs::Handle::GetU8(const char* key, uint8_t& out) const
 {

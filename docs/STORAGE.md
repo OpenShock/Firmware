@@ -57,6 +57,21 @@ stored auth token, writes the domain, then the new token. Interrupted, it leaves
 never a token stored with a domain it is not for. Changing the domain alone (`domain` on the serial console)
 drops the token.
 
+The domain is stored whenever a token is, the default one included. A token found without one is ignored, the hub has to
+be linked again, and the next backend save erases it before it stores any domain.
+
+ESP-IDF 6.1's NVS can lose both values of a blob when the power goes while it is replaced. A changed WiFi credential is
+therefore written under `spare` in the `wifi` namespace first, then under its id, and the spare is erased last. The
+migration firmware does the same, so `cfg` may arrive with a spare. A load uses it only when the credential's own key is
+missing or does not decode, and no other saved network has its SSID. Every WiFi save settles it first: the network is
+stored under its id again, or, when it is not in the list being saved, only the spare is erased, before anything else is
+removed. Without room for the spare the credential is replaced directly.
+
+After a failed write NVS's picture of the partition in RAM is not to be trusted: it reports the keys of a page it gave up
+on as missing, or a key it failed to erase as erased, while flash still has them. `Nvs::EnsureReadable` opens the
+partition again in that case. Every section load and save, `HasUsableStore` and factory reset go
+through it, and `Nvs::InitPartition` does because opening a partition writes too.
+
 Where the store is:
 
 - `cfg`. An empty store reads as the defaults; nothing is written until a value changes, so a value left at its
@@ -66,8 +81,9 @@ Where the store is:
 - `Config::HasUsableStore()` says whether the hub runs on its stored config, for deciding whether to keep a new image:
   `cfg` is open, every section was read, and either `cfg` has the migration firmware's `root/schema` marker or none of
   the config is left in the shared `nvs`. It does not check for free space.
-- Factory reset erases the whole `cfg` partition, whatever NVS format it is in, and overwrites any config a migration
-  left in the shared `nvs`. It is also the way out for a hub whose leftover copy is no longer wanted.
+- Factory reset overwrites any config a migration left in the shared `nvs`, then every section in `cfg`, and erases the
+  whole `cfg` partition, whatever NVS format it is in. Cut short, it leaves the sections it did not get to; do it again.
+  It is also the way out for a hub whose leftover copy is no longer wanted.
 
 The shared `nvs` belongs to ESP-IDF (PHY calibration cache) and may be erased at any time; nothing of OpenShock's is
 kept there. The WiFi driver's own NVS store is compiled out (`CONFIG_ESP_WIFI_NVS_ENABLED=n`). `sysinfo` on the serial
