@@ -13,7 +13,8 @@ namespace OpenShock::NetworkManager {
   // Must be initialized before WiFiManager / EthernetManager so no IP event is missed.
   bool Init();
 
-  // Keeps the DNS servers those of the preferred interface when no event says they changed (e.g. a renewed lease).
+  // Once a second, catches up with what no event told: an address that came or went, an OPENSHOCK_EVENT_NETWORK_* that
+  // couldn't be posted, and other DNS servers for the preferred interface (e.g. from a renewed lease).
   // Called from the main task, on every pass of its loop.
   void Update();
 

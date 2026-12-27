@@ -8,6 +8,7 @@
 #include "BackendConfig.h"
 #include "CommandHandler.h"
 #include "estop/EStopConfig.h"
+#include "events/Events.h"
 #include "GatewayClient.h"
 #include "GatewayConnectionManager.h"
 #include "OtaUpdateConfig.h"
@@ -61,6 +62,7 @@ namespace {
     const char* key;
     int dns     = 0;  // The server its last lease brought
     uint32_t ip = 0;
+    bool up     = false;
   };
   // Behind a SimpleMutex's QueueHandle_t
   struct Mutex {
@@ -126,9 +128,23 @@ namespace {
   }
 
   // esp_netif's glue: a link coming up starts DHCP, which empties lwIP's one DNS server list
-  void startDhcp(void*, esp_event_base_t, int32_t, void*)
+  void startDhcp(void* arg, esp_event_base_t, int32_t, void*)
   {
+    auto& netif         = *static_cast<Netif*>(arg);
+    netif.up            = true;
+    netif.ip            = 0;
     HostFake::GlobalDns = 0;
+  }
+
+  // And a link going down stops it, giving up the address
+  void stopDhcp(void* arg, esp_event_base_t, int32_t, void*)
+  {
+    auto& netif = *static_cast<Netif*>(arg);
+    if (&netif == &s_eth && HostFake::OnEthernetDown) {
+      std::exchange(HostFake::OnEthernetDown, nullptr)();
+    }
+    netif.up = false;
+    netif.ip = 0;
   }
 }  // namespace
 
@@ -144,6 +160,8 @@ namespace HostFake {
   bool FailScan      = false;
   std::function<void()> OnWiFiSetConfig;
 
+  std::function<void()> OnEthernetDown;
+  std::vector<IpEvent> IpEvents;
   int GlobalDns = 0;
   std::string DefaultNetif;
 
@@ -169,6 +187,7 @@ namespace HostFake {
     FailScan        = false;
     FailTokenSave   = false;
     OnWiFiSetConfig = nullptr;
+    OnEthernetDown  = nullptr;
     OnAssignLcg     = nullptr;
     HubInfoCode     = 200;
     AssignLcgCode   = 200;
@@ -225,6 +244,11 @@ namespace HostFake {
     s_events.push_back({.base = base, .id = id, .data = std::vector<uint8_t>(bytes, bytes + size)});
   }
 
+  void DropEvents()
+  {
+    s_events.clear();
+  }
+
   void RunEvents()
   {
     while (!s_events.empty()) {
@@ -271,8 +295,11 @@ namespace HostFake {
 
   void StartNetifHandlers()
   {
-    s_handlers.push_back({.base = WIFI_EVENT, .id = WIFI_EVENT_STA_CONNECTED, .fn = startDhcp, .arg = nullptr});
-    s_handlers.push_back({.base = ETH_EVENT, .id = ETHERNET_EVENT_CONNECTED, .fn = startDhcp, .arg = nullptr});
+    s_handlers.push_back({.base = WIFI_EVENT, .id = WIFI_EVENT_STA_CONNECTED, .fn = startDhcp, .arg = &s_sta});
+    s_handlers.push_back({.base = WIFI_EVENT, .id = WIFI_EVENT_STA_DISCONNECTED, .fn = stopDhcp, .arg = &s_sta});
+    s_handlers.push_back({.base = WIFI_EVENT, .id = WIFI_EVENT_STA_STOP, .fn = stopDhcp, .arg = &s_sta});
+    s_handlers.push_back({.base = ETH_EVENT, .id = ETHERNET_EVENT_CONNECTED, .fn = startDhcp, .arg = &s_eth});
+    s_handlers.push_back({.base = ETH_EVENT, .id = ETHERNET_EVENT_DISCONNECTED, .fn = stopDhcp, .arg = &s_eth});
   }
 
   void EthernetLink(bool up)
@@ -283,6 +310,11 @@ namespace HostFake {
   void EthernetLease(int dns)
   {
     lease(s_eth, IP_EVENT_ETH_GOT_IP, dns);
+  }
+
+  void ExpireLease(const char* ifkey)
+  {
+    (std::strcmp(ifkey, s_eth.key) == 0 ? s_eth : s_sta).ip = 0;
   }
 
   void RenewLease(const char* ifkey, int dns)
@@ -392,6 +424,9 @@ static esp_err_t fakeEventPost(esp_event_base_t base, int32_t id, const void* da
   if (FailEventPost) {
     return ESP_ERR_TIMEOUT;
   }
+  if (base == OPENSHOCK_EVENTS && (id == OPENSHOCK_EVENT_NETWORK_UP || id == OPENSHOCK_EVENT_NETWORK_DOWN || id == OPENSHOCK_EVENT_NETWORK_GOT_IP)) {
+    IpEvents.push_back({.id = id, .iface = static_cast<const openshock_network_event_t*>(data)->iface});
+  }
   Post(base, id, data, size);
   return ESP_OK;
 }
@@ -421,6 +456,11 @@ static esp_err_t fakeGetIpInfo(esp_netif_t* handle, esp_netif_ip_info_t* info, i
   *info         = {};
   info->ip.addr = netifOf(handle).ip;
   return ESP_OK;
+}
+
+static bool fakeIsNetifUp(esp_netif_t* handle, int)
+{
+  return netifOf(handle).up;
 }
 
 static esp_netif_t* fakeCreateSta(int)
@@ -546,6 +586,7 @@ __attribute__((constructor(101))) static void installMockCallbacks()
   esp_netif_get_handle_from_ifkey_Stub(fakeGetHandle);
   esp_netif_set_default_netif_Stub(fakeSetDefaultNetif);
   esp_netif_get_ip_info_Stub(fakeGetIpInfo);
+  esp_netif_is_netif_up_Stub(fakeIsNetifUp);
 
   esp_wifi_init_IgnoreAndReturn(ESP_OK);
   esp_wifi_set_storage_IgnoreAndReturn(ESP_OK);

@@ -23,6 +23,7 @@ static void RunMain(int seconds)
 static void ConnectEthernet()
 {
   EthernetLink(true);
+  RunEvents();
   EthernetLease(1);
   RunEvents();
 }
@@ -191,4 +192,32 @@ TEST_CASE("an unlink that can't be saved fails and leaves the hub linked", "[gat
   FailTokenSave = false;
   TEST_ASSERT_TRUE(GatewayConnectionManager::UnLink());
   TEST_ASSERT_FALSE(GatewayConnectionManager::IsLinked());
+}
+
+TEST_CASE("an expired Ethernet lease moves the gateway to WiFi, and back once renewed", "[gateway]")
+{
+  Reset();
+  Air.push_back({
+    .ssid = "home", .bssid = {1, 1, 1, 1, 1, 1}
+  });
+  WiFiManager::Save("home", "password");
+  RunWiFiTask(1);
+  WiFiLease(2);
+  RunEvents();
+  ConnectEthernet();
+  AuthToken = "token";
+  RunMain(25);
+  TEST_ASSERT_EQUAL(1, GatewayConnects);
+
+  ExpireLease("ETH_DEF");
+  RunMain(25);
+  TEST_ASSERT_EQUAL_STRING("WIFI_STA_DEF", DefaultNetif.c_str());
+  TEST_ASSERT_EQUAL(2, GatewayConnects);
+  TEST_ASSERT_TRUE(GatewayConnectionManager::IsConnected());
+
+  EthernetLease(1);
+  RunMain(25);
+  TEST_ASSERT_EQUAL_STRING("ETH_DEF", DefaultNetif.c_str());
+  TEST_ASSERT_EQUAL(3, GatewayConnects);
+  TEST_ASSERT_EQUAL(1, LiveClients);
 }
