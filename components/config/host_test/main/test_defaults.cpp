@@ -125,6 +125,7 @@ TEST_CASE("Missing keys inside a section take their defaults", "[config][default
 
   TEST_ASSERT_EQUAL_INT(GPIO_NUM_13, loaded.rf.txPin);
   TEST_ASSERT_TRUE(loaded.rf.keepAliveEnabled);
+  TEST_ASSERT_EQUAL_INT(0, loaded.rf.skewUs);
   TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_AP_PREFIX, loaded.wifi.accessPointSSID.c_str());
   TEST_ASSERT_EQUAL_STRING("my-hub", loaded.wifi.hostname.c_str());
   TEST_ASSERT_TRUE(loaded.wifi.credentialsList.empty());

@@ -21,6 +21,7 @@ namespace OpenShock::SerialCmds::CommandHandlers {
   OpenShock::SerialCmds::CommandGroup KeepAliveHandler();
   OpenShock::SerialCmds::CommandGroup JsonConfigHandler();
   OpenShock::SerialCmds::CommandGroup RfTransmitHandler();
+  OpenShock::SerialCmds::CommandGroup RfSkewHandler();
   OpenShock::SerialCmds::CommandGroup FactoryResetHandler();
   OpenShock::SerialCmds::CommandGroup LedTestHandler();
 
@@ -44,6 +45,7 @@ namespace OpenShock::SerialCmds::CommandHandlers {
       KeepAliveHandler(),
       JsonConfigHandler(),
       RfTransmitHandler(),
+      RfSkewHandler(),
       FactoryResetHandler(),
       LedTestHandler(),
     };

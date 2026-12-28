@@ -56,6 +56,7 @@ namespace HostFake {
   extern EStopSwitch EStopped;  // EStopManager::IsEStopped()
   extern int64_t RmtFrameMs;    // Fake clock advance per transmitted frame
   extern bool FailPinSave;
+  extern bool FailSkewSave;
   extern bool FailKeepAliveSave;
   extern bool FailEStopSave;                  // The estop section's setters fail and change nothing
   extern std::function<void()> OnConfigSave;  // Called by every config setter, before it saves

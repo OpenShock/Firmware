@@ -20,6 +20,9 @@ namespace OpenShock::CommandHandler {
   gpio_num_t GetLiveRfTxPin();
   SetGPIOResultCode SetRfTxPin(gpio_num_t txPin);
 
+  int GetRfSkewUs();
+  bool SetRfSkewUs(int skewUs);
+
   bool SetKeepAliveEnabled(bool enabled);
 
   bool HandleCommand(ShockerModelType shockerModel, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs);

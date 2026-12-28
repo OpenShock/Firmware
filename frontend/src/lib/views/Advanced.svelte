@@ -22,7 +22,7 @@
       icon: RadioTower,
     },
     { id: 'shocker', label: 'Shocker', description: 'Test your shockers', icon: Zap },
-    { id: 'hardware', label: 'Hardware', description: 'GPIO pin configuration', icon: Cpu },
+    { id: 'hardware', label: 'Hardware', description: 'GPIO pins and RF timing', icon: Cpu },
     { id: 'account', label: 'Account', description: 'Link to OpenShock', icon: User },
     { id: 'ota', label: 'Updates', description: 'OTA update settings', icon: Download },
   ];

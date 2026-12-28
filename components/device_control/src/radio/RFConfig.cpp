@@ -9,6 +9,7 @@ const char* const TAG = "Config::RFConfig";
 #include "config/Nvs.h"
 #include "config/Parse.h"
 #include "Logging.h"
+#include "RfSkew.h"
 
 #include "json/Json.h"
 
@@ -17,6 +18,7 @@ using namespace OpenShock::Config;
 static constexpr const char* kNamespace    = "rf";
 static constexpr const char* kKeyTxPin     = "tx_pin";
 static constexpr const char* kKeyKeepAlive = "keepalive";
+static constexpr const char* kKeySkewUs    = "skew_us";
 
 static constexpr const char* kNamespaces[] = {kNamespace};
 static Section<RFConfig> s_section({.name = "rf", .order = 0, .namespaces = kNamespaces});
@@ -38,6 +40,11 @@ RFConfig::RFConfig(gpio_num_t txPin, bool keepAliveEnabled)
 {
 }
 
+void RFConfig::Normalize()
+{
+  if (!IsValidRfSkewUs(skewUs)) skewUs = 0;
+}
+
 bool RFConfig::LoadNvs(const char* partition)
 {
   auto handle = Nvs::Handle::OpenForLoad(partition, kNamespace);
@@ -56,7 +63,7 @@ bool RFConfig::LoadNvs(const char* partition)
   } else {
     txPin = static_cast<gpio_num_t>(Board::Get().rfTxGpio);
   }
-  return Nvs::Load(*handle, kKeyKeepAlive, keepAliveEnabled, true);
+  return Nvs::Load(*handle, kKeyKeepAlive, keepAliveEnabled, true) && Nvs::Load(*handle, kKeySkewUs, skewUs, 0);
 }
 
 bool RFConfig::SaveNvs(const char* partition, const RFConfig* previous) const
@@ -65,7 +72,7 @@ bool RFConfig::SaveNvs(const char* partition, const RFConfig* previous) const
   if (!handle) {
     return false;
   }
-  return Nvs::Saver(*handle, *this, previous).Set<int8_t>(kKeyTxPin, &RFConfig::txPin).Set(kKeyKeepAlive, &RFConfig::keepAliveEnabled).Commit();
+  return Nvs::Saver(*handle, *this, previous).Set<int8_t>(kKeyTxPin, &RFConfig::txPin).Set(kKeyKeepAlive, &RFConfig::keepAliveEnabled).Set(kKeySkewUs, &RFConfig::skewUs).Commit();
 }
 
 bool RFConfig::FromJSON(JSON::JsonView json)
@@ -78,6 +85,12 @@ bool RFConfig::FromJSON(JSON::JsonView json)
     txPin = *pin;
   } else {
     txPin = static_cast<gpio_num_t>(Board::Get().rfTxGpio);
+  }
+  skewUs = 0;
+  if (auto field = json["skewUs"]; field.valid()) {
+    auto value = field.tryGetI32();
+    if (!value || !IsValidRfSkewUs(*value)) return false;
+    skewUs = static_cast<int8_t>(*value);
   }
   if (!Parse::JsonBool(keepAliveEnabled, json, "keepAliveEnabled", true, TAG)) {
     return false;
@@ -92,6 +105,7 @@ void RFConfig::ToJSON(json_gen_str_t* gen, const char* name, bool withSensitiveD
   JSON::objBegin(gen, name);
   json_gen_obj_set_int(gen, "txPin", static_cast<int>(txPin));
   json_gen_obj_set_bool(gen, "keepAliveEnabled", keepAliveEnabled);
+  json_gen_obj_set_int(gen, "skewUs", skewUs);
   JSON::objEnd(gen, name);
 }
 
@@ -114,6 +128,16 @@ bool OpenShock::Config::SetRFConfigTxPin(gpio_num_t txPin)
 {
   return s_section.Update([&](RFConfig& rf) {
     rf.txPin = txPin;
+    return true;
+  });
+}
+
+bool OpenShock::Config::SetRFConfigSkewUs(int skewUs)
+{
+  if (!IsValidRfSkewUs(skewUs)) return false;
+  return s_section.Update([&](RFConfig& rf) {
+    if (rf.skewUs == skewUs) return false;
+    rf.skewUs = static_cast<int8_t>(skewUs);
     return true;
   });
 }

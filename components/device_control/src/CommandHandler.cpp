@@ -12,6 +12,7 @@ const char* const TAG = "CommandHandler";
 #include "Logging.h"
 #include "PinOwnership.h"
 #include "radio/RFConfig.h"
+#include "radio/rmt/PulseTiming.h"
 
 #include "OpenShock.h"
 #include "radio/RFTransmitter.h"
@@ -261,6 +262,7 @@ bool CommandHandler::Init()
   s_initialized = true;
 
   const Config::RFConfig rfConfig = Config::GetRFConfig();
+  Rmt::SetSkewUs(rfConfig.skewUs);
 
   // Runs through E-Stops too; the task itself sends nothing while e-stopped
   if (rfConfig.keepAliveEnabled) {
@@ -306,6 +308,19 @@ bool CommandHandler::Init()
   }
 
   return true;
+}
+
+int CommandHandler::GetRfSkewUs()
+{
+  return Rmt::GetSkewUs();
+}
+
+bool CommandHandler::SetRfSkewUs(int skewUs)
+{
+  // Serialize portal and console writes so their live and persisted values cannot diverge.
+  static SimpleMutex mutex;
+  ScopedLock lock(&mutex);
+  return Config::SetRFConfigSkewUs(skewUs) && Rmt::SetSkewUs(skewUs);
 }
 
 bool CommandHandler::Ok()
