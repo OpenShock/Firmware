@@ -356,3 +356,48 @@ TEST_CASE("RFTransmitter is not ok when the RMT channel cannot be created", "[de
 
   HostFake::Reset();
 }
+
+TEST_CASE("PET998DR expires silently alongside a model with a terminator", "[device_control][rf]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+  constexpr auto model = ShockerModelType::Petrainer998DR;
+  TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId, ShockerCommandType::Vibrate, 10, 200));
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 10, 200));
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+  TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Payload(model, kShockerId, ShockerCommandType::Vibrate, 10)) > 0);
+  TEST_ASSERT_EQUAL(0, TestFrames::Count(TestFrames::Terminator(model, kShockerId)));
+  TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Terminator(kModel, kShockerId)) > 0);
+}
+
+TEST_CASE("PET998DR Stop and E-stop go silent after the in-flight frame", "[device_control][rf]")
+{
+  for (bool emergency : {false, true}) {
+    HostFake::Reset();
+    RFTransmitter tx(kPin);
+    constexpr auto model = ShockerModelType::Petrainer998DR;
+    TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId, ShockerCommandType::Vibrate, 10, 1000));
+    HostFake::OnTransmit = [&] {
+      if (HostFake::Transmissions.size() != 1) return;
+      if (emergency)
+        HostFake::EStopped = true;
+      else
+        tx.SendCommand(model, kShockerId, ShockerCommandType::Stop, 0, 1000);
+    };
+    TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+    TEST_ASSERT_EQUAL(1, HostFake::Transmissions.size());
+  }
+}
+
+TEST_CASE("PET998DR zero level cancels queued output and zero duration stays silent", "[device_control][rf]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+  constexpr auto model = ShockerModelType::Petrainer998DR;
+  TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId, ShockerCommandType::Vibrate, 10, 500));
+  TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId, ShockerCommandType::Vibrate, 0, 500));
+  TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId + 1, ShockerCommandType::Shock, 0, 500));
+  TEST_ASSERT_TRUE(tx.SendCommand(model, kShockerId + 2, ShockerCommandType::Vibrate, 10, 0));
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+  TEST_ASSERT_EQUAL(0, HostFake::Transmissions.size());
+}
