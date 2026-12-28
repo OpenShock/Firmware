@@ -83,9 +83,9 @@ bool WiFiConfig::FromJSON(JSON::JsonView json)
     return *done;
   }
 
-  if (!Parse::JsonStr(accessPointSSID, json, "accessPointSSID", CONFIG_OPENSHOCK_FW_AP_PREFIX, TAG)
-      || !Parse::JsonStr(accessPointPassword, json, "accessPointPassword", CONFIG_OPENSHOCK_FW_AP_PASSWORD, TAG)
-      || !Parse::JsonStr(hostname, json, "hostname", CONFIG_OPENSHOCK_FW_HOSTNAME, TAG)) {
+  if (!Parse::JsonStr(accessPointSSID, json, "accessPointSSID", CONFIG_OPENSHOCK_FW_AP_PREFIX, TAG) || !Parse::JsonStr(accessPointPassword, json, "accessPointPassword", CONFIG_OPENSHOCK_FW_AP_PASSWORD, TAG)
+      || !Parse::JsonStr(hostname, json, "hostname", CONFIG_OPENSHOCK_FW_HOSTNAME, TAG))
+  {
     return false;
   }
   // Refused here, not left to Normalize(), which would save the build default in place of a password the import meant to set.
