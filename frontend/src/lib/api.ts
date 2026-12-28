@@ -139,6 +139,32 @@ export async function unlinkAccount(): Promise<void> {
 
 // Config - RF
 
+export function validRfSkew(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= -100 && value <= 100;
+}
+
+export async function rfSkew(skewUs?: number): Promise<number | null> {
+  const saving = skewUs !== undefined;
+  const message = saving ? 'Failed to save RF timing' : 'Failed to load RF timing';
+  try {
+    const res = await apiFetch('/api/config/rf/skew' + (saving ? '?skewUs=' + skewUs : ''), {
+      method: saving ? 'PUT' : 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      toast.error(message + ': ' + (await getErrorMessage(res)));
+      return null;
+    }
+    const data = await res.json();
+    if (!validRfSkew(data.skewUs)) throw new Error('Invalid RF timing');
+    if (saving) toast.success('RF timing saved');
+    return data.skewUs;
+  } catch {
+    toast.error(message);
+    return null;
+  }
+}
+
 export async function setRfTxPin(pin: number): Promise<boolean> {
   try {
     const res = await apiFetch('/api/config/rf/pin?' + new URLSearchParams({ pin: String(pin) }), {

@@ -8,10 +8,12 @@ namespace OpenShock::Config {
   struct RFConfig {
     gpio_num_t txPin;
     bool keepAliveEnabled;
+    int8_t skewUs = 0;
   };
 
   [[nodiscard]] RFConfig GetRFConfig();
   [[nodiscard]] gpio_num_t GetRFConfigTxPin();
+  bool SetRFConfigSkewUs(int skewUs);
   bool SetRFConfigTxPin(gpio_num_t txPin);
   [[nodiscard]] bool GetRFConfigKeepAliveEnabled();
   bool SetRFConfigKeepAliveEnabled(bool enabled);

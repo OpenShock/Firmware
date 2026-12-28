@@ -20,6 +20,20 @@ TEST_CASE("A stored config is loaded unchanged by Config::Init", "[config][round
   AssertConfigEqual(sample, Snapshot());
 }
 
+TEST_CASE("RF skew persists, rejects invalid settings and resets to zero", "[config][roundtrip]")
+{
+  InitDefault();
+  TEST_ASSERT_TRUE(Config::SetRFConfigSkewUs(100));
+  TEST_ASSERT_FALSE(Config::SetRFConfigSkewUs(-101));
+  TEST_ASSERT_FALSE(Config::SaveFromJSON(R"({"rf":{"skewUs":256}})"));
+  TEST_ASSERT_FALSE(Config::SaveFromJSON(R"({"rf":{"skewUs":"50"}})"));
+  Reload();
+  TEST_ASSERT_EQUAL_INT(100, Config::GetRFConfig().skewUs);
+  TEST_ASSERT_TRUE(Config::SetRFConfigSkewUs(0));
+  Reload();
+  TEST_ASSERT_EQUAL_INT(0, Config::GetRFConfig().skewUs);
+}
+
 TEST_CASE("Values set through the Config API survive a reload", "[config][roundtrip]")
 {
   InitDefault();

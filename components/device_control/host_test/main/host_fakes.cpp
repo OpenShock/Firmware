@@ -73,6 +73,7 @@ namespace HostFake {
   int64_t RmtFrameMs              = 10;
   bool FailPinSave                = false;
   bool FailRmtChannel             = false;
+  bool FailSkewSave               = false;
   bool FailKeepAliveSave          = false;
   bool FailEStopSave              = false;
   bool FailRmtEnable              = false;
@@ -112,6 +113,7 @@ namespace HostFake {
     RmtFrameMs        = 10;
     FailPinSave       = false;
     FailRmtChannel    = false;
+    FailSkewSave      = false;
     FailKeepAliveSave = false;
     FailEStopSave     = false;
     FailRmtEnable     = false;
@@ -578,6 +580,11 @@ gpio_num_t OpenShock::Config::GetRFConfigTxPin()
 bool OpenShock::Config::SetRFConfigTxPin(gpio_num_t txPin)
 {
   return fakeSave(FailPinSave, RfConfig.txPin, txPin);
+}
+
+bool OpenShock::Config::SetRFConfigSkewUs(int skewUs)
+{
+  return fakeSave(FailSkewSave, RfConfig.skewUs, static_cast<int8_t>(skewUs));
 }
 
 bool OpenShock::Config::GetRFConfigKeepAliveEnabled()

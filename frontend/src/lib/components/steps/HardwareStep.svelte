@@ -1,6 +1,7 @@
 <script lang="ts">
   import { setRfTxPin } from '#lib/api.js';
   import GpioPinSelector from '#lib/components/GpioPinSelector.svelte';
+  import RfSkewSetting from '#lib/components/RfSkewSetting.svelte';
   import SectionHeader from '#lib/components/SectionHeader.svelte';
   import { hubState, usedPins } from '#lib/stores/index.js';
 
@@ -19,7 +20,7 @@
 <div class="flex flex-col gap-4">
   <SectionHeader
     title="Hardware Configuration"
-    description="Configure the GPIO pins for your hardware. Default values are provided for most boards."
+    description="Configure GPIO pins and RF timing for your hub."
   />
 
   <div class="grid gap-4 md:grid-cols-2">
@@ -50,4 +51,5 @@
       </p>
     </div>
   </div>
+  <RfSkewSetting />
 </div>

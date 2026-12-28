@@ -46,3 +46,39 @@ TEST_CASE("Default-constructed Sequence is invalid", "[protocols][sequence]")
   TEST_ASSERT_FALSE(seq.is_valid());
   TEST_ASSERT_EQUAL(0, seq.size());
 }
+
+TEST_CASE("RF skew stays with each sequence and its terminator", "[protocols][sequence]")
+{
+  TEST_ASSERT_EQUAL_INT(0, Rmt::GetSkewUs());
+  for (auto model : {ShockerModelType::CaiXianlin, ShockerModelType::Petrainer, ShockerModelType::Petrainer998DR, ShockerModelType::WellturnT330, ShockerModelType::D80}) {
+    Rmt::Sequence baseline(model, 0x8000, 0);
+    TEST_ASSERT_TRUE(baseline.fill(ShockerCommandType::Sound, 0));
+
+    for (int skew : {-100, 50, 100}) {
+      TEST_ASSERT_TRUE(Rmt::SetSkewUs(25));
+      TEST_ASSERT_TRUE(Rmt::SetSkewUs(skew));
+      TEST_ASSERT_TRUE(Rmt::SetSkewUs(skew));
+      TEST_ASSERT_FALSE(Rmt::SetSkewUs(101));
+      TEST_ASSERT_FALSE(Rmt::SetSkewUs(-101));
+      TEST_ASSERT_EQUAL_INT(skew, Rmt::GetSkewUs());
+      Rmt::Sequence original(model, 0x8000, 0);
+      TEST_ASSERT_TRUE(Rmt::SetSkewUs(0));
+
+      Rmt::Sequence moved(std::move(original));
+      Rmt::Sequence seq;
+      seq = std::move(moved);
+      TEST_ASSERT_TRUE(seq.fill(ShockerCommandType::Vibrate, 10));
+      TEST_ASSERT_TRUE(seq.fill(ShockerCommandType::Sound, 0));
+      for (size_t i = 0; i < seq.size(); ++i) {
+        const bool cxl       = model == ShockerModelType::CaiXianlin;
+        const bool data      = i > 0 && (cxl || i + 1 < seq.size());
+        const int highOffset = data ? skew : 0;
+        const int lowOffset  = (data || cxl) ? skew : 0;
+        TEST_ASSERT_EQUAL_INT(baseline.payload()[i].duration0 + highOffset, seq.payload()[i].duration0);
+        TEST_ASSERT_EQUAL_INT(baseline.payload()[i].duration1 + lowOffset, seq.payload()[i].duration1);
+        TEST_ASSERT_EQUAL_INT(baseline.terminator()[i].duration0 + highOffset, seq.terminator()[i].duration0);
+        TEST_ASSERT_EQUAL_INT(baseline.terminator()[i].duration1 + lowOffset, seq.terminator()[i].duration1);
+      }
+    }
+  }
+}

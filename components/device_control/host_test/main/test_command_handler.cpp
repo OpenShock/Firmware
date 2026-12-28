@@ -41,6 +41,18 @@ static void resetCommandHandler()
   TEST_ASSERT_TRUE(CommandHandler::Ok());
 }
 
+TEST_CASE("RF skew only changes after a successful save", "[device_control][command]")
+{
+  resetCommandHandler();
+  TEST_ASSERT_TRUE(CommandHandler::SetRfSkewUs(50));
+  HostFake::FailSkewSave = true;
+  TEST_ASSERT_FALSE(CommandHandler::SetRfSkewUs(-25));
+  TEST_ASSERT_EQUAL_INT(50, CommandHandler::GetRfSkewUs());
+  TEST_ASSERT_EQUAL_INT(50, HostFake::RfConfig.skewUs);
+  HostFake::FailSkewSave = false;
+  TEST_ASSERT_TRUE(CommandHandler::SetRfSkewUs(0));
+}
+
 static TaskHandle_t transmitTask()
 {
   TaskHandle_t task = HostFake::FindTask("RFTx-4");

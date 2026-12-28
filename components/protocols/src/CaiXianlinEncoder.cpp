@@ -11,10 +11,6 @@
 // It is based on the following documentation:
 // https://wiki.openshock.org/hardware/shockers/caixianlin/#rf-specification
 
-const rmt_symbol_word_t kRmtPreamble = {1400, 1, 750, 0};
-const rmt_symbol_word_t kRmtOne      = {750, 1, 250, 0};
-const rmt_symbol_word_t kRmtZero     = {250, 1, 750, 0};
-
 using namespace OpenShock;
 
 size_t Rmt::CaiXianlinEncoder::GetBufferSize()
@@ -22,7 +18,7 @@ size_t Rmt::CaiXianlinEncoder::GetBufferSize()
   return 44;
 }
 
-bool Rmt::CaiXianlinEncoder::FillBuffer(rmt_symbol_word_t* sequence, uint16_t shockerId, uint8_t channelId, ShockerCommandType type, uint8_t intensity)
+bool Rmt::CaiXianlinEncoder::FillBuffer(rmt_symbol_word_t* sequence, uint16_t shockerId, uint8_t channelId, ShockerCommandType type, uint8_t intensity, const PulseTiming& timing)
 {
   // Intensity must be between 0 and 99
   intensity = std::min(intensity, static_cast<uint8_t>(99));
@@ -59,8 +55,8 @@ bool Rmt::CaiXianlinEncoder::FillBuffer(rmt_symbol_word_t* sequence, uint16_t sh
   data <<= 3;
 
   // Generate the sequence
-  sequence[0] = kRmtPreamble;
-  Rmt::Internal::EncodeBits<43>(sequence + 1, data, kRmtOne, kRmtZero);
+  sequence[0] = {1400, 1, timing.zero.duration1, 0};  // Sync low follows the long data pulse.
+  Rmt::Internal::EncodeBits<43>(sequence + 1, data, timing.one, timing.zero);
 
   return true;
 }

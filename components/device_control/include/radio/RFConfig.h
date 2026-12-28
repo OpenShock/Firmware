@@ -1,7 +1,7 @@
 #pragma once
 
-// The `rf` config section: the radio transmitter's pin and keep-alive. Owned by device_control and kept in NVS
-// through the config framework (config/Section.h); NVS namespace "rf", keys tx_pin (i8) and keepalive (u8).
+// The `rf` config section: the radio transmitter's pin, timing and keep-alive. Owned by device_control and kept in NVS
+// through the config framework (config/Section.h); NVS namespace "rf", keys tx_pin (i8), keepalive (u8) and skew_us (i8).
 
 #include "config/Section.h"
 
@@ -20,9 +20,9 @@ namespace OpenShock::Config {
 
     gpio_num_t txPin;
     bool keepAliveEnabled;
+    int8_t skewUs = 0;
 
-    /// @brief No rules to apply yet. The section runs it on every value it takes in.
-    void Normalize() { }
+    void Normalize();
 
     bool LoadNvs(const char* partition);
     bool SaveNvs(const char* partition, const RFConfig* previous) const;
@@ -38,4 +38,5 @@ namespace OpenShock::Config {
   bool SetRFConfigTxPin(gpio_num_t txPin);
   [[nodiscard]] bool GetRFConfigKeepAliveEnabled();
   bool SetRFConfigKeepAliveEnabled(bool enabled);
+  bool SetRFConfigSkewUs(int skewUs);
 }  // namespace OpenShock::Config

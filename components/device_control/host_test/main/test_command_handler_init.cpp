@@ -5,6 +5,7 @@
 #include "BoardDescriptor.h"
 #include "fresh_command_handler.h"
 #include "host_fakes.h"
+#include "radio/rmt/PulseTiming.h"
 
 using namespace OpenShock;
 
@@ -60,6 +61,15 @@ static void assertRecovers(int channelsBefore)
   TEST_ASSERT_TRUE(FreshCommandHandler::Init());
   TEST_ASSERT_TRUE(FreshCommandHandler::Ok());
   TEST_ASSERT_EQUAL(kFreePin, HostFake::RfConfig.txPin);
+}
+
+TEST_CASE("Init restores the saved RF skew", "[device_control][command][init]")
+{
+  Hub hub(kDefaultPin, kFreePin);
+  HostFake::RfConfig.skewUs = -50;
+  TEST_ASSERT_TRUE(FreshCommandHandler::Init());
+  TEST_ASSERT_EQUAL_INT(-50, Rmt::GetSkewUs());
+  Rmt::SetSkewUs(0);
 }
 
 TEST_CASE("Init without any valid TX pin and no working config leaves RF off", "[device_control][command][init]")

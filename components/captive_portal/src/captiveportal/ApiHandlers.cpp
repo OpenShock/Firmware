@@ -18,6 +18,7 @@ const char* const TAG = "CaptivePortalApi";
 #include "Logging.h"
 #include "OtaUpdateConfig.h"
 #include "RateLimiter.h"
+#include "RfSkew.h"
 #include "util/TaskUtils.h"
 #include "wifi/AccessPoint.h"
 #include "wifi/WiFiConfig.h"
@@ -193,6 +194,27 @@ static esp_err_t apiAccountDelete(httpd_req_t* req)
 {
   GatewayConnectionManager::UnLink();
   return sendResp(req, S200, nullptr, {});
+}
+
+static esp_err_t apiConfigRfSkew(httpd_req_t* req)
+{
+  if (req->method == HTTP_PUT) {
+    auto param = getQueryParam(req, "skewUs");
+    auto skew  = param ? Convert::ToInt32(*param) : std::nullopt;
+    if (!skew || !IsValidRfSkewUs(*skew)) {
+      return sendResp(req, S400, HTTP::ContentType::JSON, JSON_ERR_INVALID_PARAM);
+    }
+    if (!CommandHandler::SetRfSkewUs(*skew)) {
+      return sendResp(req, S500, HTTP::ContentType::JSON, JSON_ERR_INTERNAL);
+    }
+  }
+
+  JSON::StringWriter writer;
+  auto* gen = writer.gen();
+  json_gen_start_object(gen);
+  json_gen_obj_set_int(gen, "skewUs", CommandHandler::GetRfSkewUs());
+  json_gen_end_object(gen);
+  return sendResp(req, S200, HTTP::ContentType::JSON, writer.finish());
 }
 
 static esp_err_t apiConfigRfPin(httpd_req_t* req)
@@ -516,6 +538,8 @@ void CaptivePortal::RegisterApiHandlers(httpd_handle_t server, CaptivePortalInst
   registerHandler<apiWifiDisconnect>(server, "/api/wifi/disconnect", HTTP_POST, instance);
   registerHandler<apiAccountLink>(server, "/api/account/link", HTTP_POST, instance);
   registerHandler<apiAccountDelete>(server, "/api/account", HTTP_DELETE, instance);
+  registerHandler<apiConfigRfSkew>(server, "/api/config/rf/skew", HTTP_GET, instance);
+  registerHandler<apiConfigRfSkew>(server, "/api/config/rf/skew", HTTP_PUT, instance);
   registerHandler<apiConfigRfPin>(server, "/api/config/rf/pin", HTTP_PUT, instance);
   // No /api/config/estop/*: the portal is an open, unauthenticated AP, so the E-Stop is configured over serial only.
   // No /api/ota/domain: the portal is an open, unauthenticated AP, and OTA trusts the hashes served by that domain, so

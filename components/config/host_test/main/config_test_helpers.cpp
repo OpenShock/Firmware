@@ -23,7 +23,8 @@ namespace ConfigTest {
   {
     Full config;
 
-    config.rf = Config::RFConfig(GPIO_NUM_25, false);
+    config.rf        = Config::RFConfig(GPIO_NUM_25, false);
+    config.rf.skewUs = -50;
 
     Config::WiFiCredentials home(1, "HomeNet", "hunter22", WIFI_AUTH_WPA2_PSK);
     home.bssid = {0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc};
@@ -104,6 +105,7 @@ namespace ConfigTest {
   void AssertConfigEqual(const Full& expected, const Full& actual, bool withSensitiveData)
   {
     TEST_ASSERT_EQUAL_INT_MESSAGE(expected.rf.txPin, actual.rf.txPin, "rf.txPin");
+    TEST_ASSERT_EQUAL_INT(expected.rf.skewUs, actual.rf.skewUs);
     TEST_ASSERT_EQUAL_MESSAGE(expected.rf.keepAliveEnabled, actual.rf.keepAliveEnabled, "rf.keepAliveEnabled");
 
     TEST_ASSERT_EQUAL_STRING_MESSAGE(expected.wifi.accessPointSSID.c_str(), actual.wifi.accessPointSSID.c_str(), "wifi.accessPointSSID");

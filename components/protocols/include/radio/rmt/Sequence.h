@@ -4,7 +4,7 @@
 #include "enums/ShockerModelType.h"
 #include "OpenShock.h"
 
-#include <driver/rmt_types.h>
+#include "radio/rmt/PulseTiming.h"
 
 #include <cstdint>
 
@@ -30,6 +30,7 @@ namespace OpenShock::Rmt {
       , m_shockerId(other.m_shockerId)
       , m_shockerModel(other.m_shockerModel)
       , m_terminatorSent(other.m_terminatorSent)
+      , m_timing(other.m_timing)
     {
       other.reset();
     }
@@ -67,6 +68,7 @@ namespace OpenShock::Rmt {
       m_shockerId      = other.m_shockerId;
       m_shockerModel   = other.m_shockerModel;
       m_terminatorSent = other.m_terminatorSent;
+      m_timing         = other.m_timing;
 
       other.reset();
 
@@ -90,5 +92,6 @@ namespace OpenShock::Rmt {
     uint16_t m_shockerId;
     ShockerModelType m_shockerModel;
     bool m_terminatorSent;
+    PulseTiming m_timing {};
   };
 }  // namespace OpenShock::Rmt
