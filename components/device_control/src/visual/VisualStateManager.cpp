@@ -387,7 +387,7 @@ bool VisualStateManager::Init()
     if (!OpenShock::IsValidOutputPin(board.ledGpio)) {
       OS_LOGW(TAG, "Built-in LED pin %hhi is not usable on this board, leaving the LED disabled", board.ledGpio);
     } else {
-      s_monoLedDriver = std::make_unique<MonoLedDriver>(static_cast<gpio_num_t>(board.ledGpio));
+      s_monoLedDriver = std::make_unique<MonoLedDriver>(static_cast<gpio_num_t>(board.ledGpio), 255);
       if (!s_monoLedDriver->IsValid()) {
         OS_LOGE(TAG, "Failed to initialize built-in LED manager");
         return false;
@@ -400,12 +400,11 @@ bool VisualStateManager::Init()
     if (!OpenShock::IsValidOutputPin(board.ws2812bGpio)) {
       OS_LOGW(TAG, "RGB LED pin %hhi is not usable on this board, leaving the LED disabled", board.ws2812bGpio);
     } else {
-      s_rgbLedDriver = std::make_unique<RgbLedDriver>(static_cast<gpio_num_t>(board.ws2812bGpio));
+      s_rgbLedDriver = std::make_unique<RgbLedDriver>(static_cast<gpio_num_t>(board.ws2812bGpio), 20 * 257);
       if (!s_rgbLedDriver->IsValid()) {
         OS_LOGE(TAG, "Failed to initialize RGB LED manager");
         return false;
       }
-      s_rgbLedDriver->SetBrightness(20);
       ledActive = true;
     }
   }
