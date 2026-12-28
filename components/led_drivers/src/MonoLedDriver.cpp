@@ -22,9 +22,9 @@ const char* const TAG = "MonoLedDriver";
 
 using namespace OpenShock;
 
-MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin)
+MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin, uint8_t brightness)
   : m_gpioPin(GPIO_NUM_NC)
-  , m_brightness(255)
+  , m_brightness(brightness)
 {
   if (gpioPin == GPIO_NUM_NC) {
     OS_LOGE(TAG, "Pin is not set");
@@ -45,7 +45,10 @@ MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin)
     .deconfigure     = false,
   };
 
-  ledc_timer_config(&ledc_config);  // TODO: Error handling
+  if (ledc_timer_config(&ledc_config) != ESP_OK) {
+    OS_LOGE(TAG, "LED setup failed on GPIO %d", gpioPin);
+    return;
+  }
 
   // Inverted in the GPIO matrix, so duty 0 and the idle level of ledc_stop() mean "off" for either polarity.
   const bool activeLow = (Board::Get().flags & OPENSHOCK_BOARD_FLAG_LED_ACTIVE_LOW) != 0;
@@ -63,7 +66,10 @@ MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin)
     .deconfigure = false,
   };
 
-  ledc_channel_config(&ledc_channel);  // TODO: Error handling
+  if (ledc_channel_config(&ledc_channel) != ESP_OK) {
+    OS_LOGE(TAG, "LED setup failed on GPIO %d", gpioPin);
+    return;
+  }
 
   // FreeRTOS keeps 15 characters of a task name: short enough that a two-digit pin isn't cut off
   char name[configMAX_TASK_NAME_LEN];
@@ -80,13 +86,51 @@ MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin)
 MonoLedDriver::~MonoLedDriver()
 {
   // Before the LEDC channel goes away
+  if (!IsValid()) return;
   stopTask();
 
-  ledc_stop(OS_LEDC_SPEED, OS_LEDC_CHANNEL, 0);  // TODO: Error handling
+  ledc_stop(OS_LEDC_SPEED, OS_LEDC_CHANNEL, 0);       // TODO: Error handling
+  if (isAsleep()) {
+    ledc_timer_resume(OS_LEDC_SPEED, OS_LEDC_TIMER);  // Leave the timer as it was configured
+  }
 }
 
-void MonoLedDriver::apply(const State& state)
+bool MonoLedDriver::enterSleep()
 {
-  ledc_set_duty(OS_LEDC_SPEED, OS_LEDC_CHANNEL, state.level ? m_brightness.load() : 0);
-  ledc_update_duty(OS_LEDC_SPEED, OS_LEDC_CHANNEL);
+  // Output off and held low, then the timer's counter stopped: nothing toggles until exitSleep
+  esp_err_t err = ledc_stop(OS_LEDC_SPEED, OS_LEDC_CHANNEL, 0);
+  if (err != ESP_OK) {
+    OS_LOGW(TAG, "Failed to stop the LED output for sleep: %s", esp_err_to_name(err));
+    return false;
+  }
+  err = ledc_timer_pause(OS_LEDC_SPEED, OS_LEDC_TIMER);
+  if (err != ESP_OK) {
+    OS_LOGW(TAG, "Failed to pause the LED timer for sleep: %s", esp_err_to_name(err));
+    return false;
+  }
+  return true;
+}
+
+bool MonoLedDriver::exitSleep()
+{
+  // The output comes back with the next apply(): ledc_update_duty enables it again
+  esp_err_t err = ledc_timer_resume(OS_LEDC_SPEED, OS_LEDC_TIMER);
+  if (err != ESP_OK) {
+    OS_LOGW(TAG, "Failed to resume the LED timer after sleep: %s", esp_err_to_name(err));
+    return false;
+  }
+  return true;
+}
+
+bool MonoLedDriver::apply(const State& state)
+{
+  esp_err_t err = ledc_set_duty(OS_LEDC_SPEED, OS_LEDC_CHANNEL, state.level ? m_brightness.load() : 0);
+  if (err == ESP_OK) {
+    err = ledc_update_duty(OS_LEDC_SPEED, OS_LEDC_CHANNEL);
+  }
+  if (err != ESP_OK) {
+    OS_LOGW(TAG, "Failed to set the LED output: %s", esp_err_to_name(err));
+    return false;
+  }
+  return true;
 }
