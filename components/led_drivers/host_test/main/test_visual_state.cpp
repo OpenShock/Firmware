@@ -160,14 +160,22 @@ TEST_CASE("Asking for a preview again plays it from the start", "[led][visual]")
 TEST_CASE("The LED test gives way to an E-Stop and shows its step again once that clears", "[led][visual]")
 {
   init();
+  VisualStateManager::PreviewLedColor(1, 1, 0, 65535, 0, std::nullopt, LedSignal::Normal);
+  const int monoStarts              = FakeMono.starts;
   static std::atomic<bool> finished = false;
   TEST_ASSERT_EQUAL(pdPASS, xTaskCreate([](void*) {
     VisualStateManager::RunLedTest();
     finished = true;
     vTaskDelete(nullptr);
   }, "LedTest", 16384, nullptr, 1, nullptr));
+  // The mono sweep must not leave the previous RGB preview running.
+  for (int i = 0; i < 100 && FakeMono.starts == monoStarts; ++i) {
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  const bool rgbDarkDuringMono = FakeRgb.asleep;
+
   // Into the test's solid red, the first step with a one-state RGB pattern
-  for (int i = 0; i < 600 && !(FakeRgb.length == 1 && !FakeRgb.asleep); ++i) {
+  for (int i = 0; i < 600 && !(FakeRgb.length == 1 && !FakeRgb.asleep && FakeRgb.color[0] == 255); ++i) {
     vTaskDelay(pdMS_TO_TICKS(10));
   }
   const void* step = FakeRgb.pattern;
@@ -197,12 +205,18 @@ TEST_CASE("The LED test gives way to an E-Stop and shows its step again once tha
   TEST_ASSERT_EQUAL(65535, FakeRgb.brightness);
   TEST_ASSERT_TRUE(FakeMono.asleep);
 
+  // A real clearing pattern must keep its phase through the end of the diagnostic.
+  setEStop(EStopState::ActiveClearing);
+  const int criticalStarts = FakeRgb.starts;
   for (int i = 0; i < 400 && !finished; ++i) {
     vTaskDelay(pdMS_TO_TICKS(100));
   }
   TEST_ASSERT_TRUE(finished);
+  TEST_ASSERT_EQUAL(criticalStarts, FakeRgb.starts);
+  setEStop(EStopState::Idle);
   TEST_ASSERT_EQUAL(4100, FakeRgb.brightness);  // Back to the live state, at the brightness saved during the test
   TEST_ASSERT_TRUE(VisualStateManager::SetLedBrightness(LedType::Rgb, LedSignal::Normal, 4000));
+  TEST_ASSERT_TRUE(rgbDarkDuringMono);
 }
 
 TEST_CASE("The LED mode decides which states show, but not a preview", "[led][visual]")
@@ -304,6 +318,33 @@ TEST_CASE("An override ends by itself once its owner goes quiet", "[led][visual]
   TEST_ASSERT_EQUAL(VisualStateManager::kPatternPreviewMaxMs, VisualStateManager::GetLedStatus().display->timeoutMs);
   VisualStateManager::PreviewLedPattern(1, 5, LedPattern::CriticalError);
   TEST_ASSERT_EQUAL(VisualStateManager::kPatternPreviewMinMs, VisualStateManager::GetLedStatus().display->timeoutMs);
+}
+
+TEST_CASE("Clearing an E-Stop cannot revive a preview whose timer event is delayed", "[led][visual]")
+{
+  init();
+  setEStop(EStopState::Active);
+  VisualStateManager::PreviewLedColor(1, 5, 0, 65535, 0, std::nullopt, LedSignal::Normal);
+  Fake.now += VisualStateManager::kColorPreviewTimeoutMs * 1000;
+  setEStop(EStopState::Idle);
+  assertEnded(LedOverrideLayer::Display, LedOverrideEnd::Expired, 1, 5);
+  TEST_ASSERT_TRUE(VisualStateManager::GetLedStatus().showing == LedShowing::Live);
+  advanceMs(1);
+  TEST_ASSERT_FALSE(takeNotice().has_value());
+}
+
+TEST_CASE("A late timer event cannot extend the deadline for saving a draft", "[led][visual]")
+{
+  init();
+  const auto before = Config::TestLedConfig.Brightness(LedType::Rgb, LedSignal::Normal);
+  VisualStateManager::SetLedDraft(1, 10, draft(9000));
+  Fake.now += VisualStateManager::kDraftBrightnessTimeoutMs * 1000;
+  VisualStateManager::CommitLedDraft(1, 11);
+  assertEnded(LedOverrideLayer::Draft, LedOverrideEnd::Expired, 1, 10);
+  assertFailed(LedRequestError::NotHeld, 1, 11);
+  TEST_ASSERT_EQUAL(before, Config::TestLedConfig.Brightness(LedType::Rgb, LedSignal::Normal));
+  TEST_ASSERT_EQUAL(before, FakeRgb.brightness);
+  TEST_ASSERT_FALSE(Fake.timerArmed);
 }
 
 TEST_CASE("A draft is saved only when its owner says so, and survives a failed save", "[led][visual]")

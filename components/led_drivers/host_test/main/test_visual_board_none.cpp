@@ -12,6 +12,8 @@ TEST_CASE("A board without a status LED boots and turns every LED request down",
   BootedOn hub({.ledGpio = -1, .ws2812bGpio = -1});
   TEST_ASSERT_TRUE(Vsm::Init());
   TEST_ASSERT_FALSE(Vsm::HasAnyLed());
+  Vsm::RunLedTest();
+  TEST_ASSERT_TRUE(Fake.posts.empty());
 
   auto assertNoLed = [] {
     auto notice = Fake.takeNotice<Vsm::LedStatusNotice>();

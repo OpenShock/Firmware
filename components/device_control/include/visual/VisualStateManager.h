@@ -41,7 +41,7 @@ namespace OpenShock::VisualStateManager {
   void SetCriticalError();
   void SetScanningStarted();
 
-  /// Cycles through all LED patterns for visual verification. Blocks for ~20s. Ends every override, and turns new ones
+  /// Cycles through all LED patterns for visual verification. Blocks for up to ~30s. Ends every override, and turns new ones
   /// down until it is done.
   void RunLedTest();
 }  // namespace OpenShock::VisualStateManager

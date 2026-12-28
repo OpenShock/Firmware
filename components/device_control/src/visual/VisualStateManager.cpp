@@ -534,7 +534,7 @@ static void rearmOverrideTimerLocked()
 }
 
 namespace {
-  // Notices gathered under s_applyMutex, posted once it is released: a portal handler reads the status back
+  // Collect notices in transition order. Posting under s_applyMutex is nonblocking.
   struct PendingNotices {
     std::array<VisualStateManager::LedStatusNotice, 4> items;
     std::size_t count = 0;
@@ -591,6 +591,9 @@ static void updateLeds(F&& change)
   PendingNotices notices;
   {
     OpenShock::ScopedLock lock__(&s_applyMutex);
+    // The event loop may still have the timer notification queued. Honor the deadlines
+    // before accepting another request or restoring a preview after a critical state.
+    s_overrides.Expire(esp_timer_get_time(), [&notices](const VisualStateManager::LedOverrideEnded& ended) { notices.ended(ended); });
     change(notices);
     applyCurrentLocked();
 
@@ -617,11 +620,6 @@ static void handleOverrideTimer(void* arg)
   if (esp_event_post(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_LED_OVERRIDE_DUE, nullptr, 0, 0) != ESP_OK) {
     esp_timer_start_once(s_overrideTimer, 50'000);
   }
-}
-
-static void expireOverrides()
-{
-  updateLeds([](PendingNotices& notices) { s_overrides.Expire(esp_timer_get_time(), [&notices](const VisualStateManager::LedOverrideEnded& ended) { notices.ended(ended); }); });
 }
 
 static void handleEspWiFiEvent(void* event_handler_arg, esp_event_base_t event_base, int32_t event_id, void* event_data)
@@ -722,7 +720,7 @@ static void handleOpenShockEvent(void* event_handler_arg, esp_event_base_t event
       // WiFi state is tracked from the IDF WIFI_EVENT/IP_EVENT handlers above.
       return;
     case OPENSHOCK_EVENT_LED_OVERRIDE_DUE:
-      expireOverrides();
+      updateVisualState();
       return;
     case OPENSHOCK_EVENT_DEVICE_ACTIVITY:
     case OPENSHOCK_EVENT_LED_CONFIG_CHANGED:  // Posted from here
@@ -971,17 +969,15 @@ void VisualStateManager::CommitLedDraft(uint8_t owner, uint16_t seq)
 {
   uint32_t revision = 0;
   std::optional<LedDraftBrightness> draft;
-  {
-    OpenShock::ScopedLock lock__(&s_applyMutex);
-    if (s_overrides.IsHeldBy(LedOverrideLayer::Draft, owner)) {
-      revision = s_overrides.DraftRevision();
-      draft    = s_overrides.Draft();
+  updateLeds([&](PendingNotices& notices) {
+    if (!s_overrides.IsHeldBy(LedOverrideLayer::Draft, owner)) {
+      notices.failed(owner, seq, LedRequestError::NotHeld);
+      return;
     }
-  }
-  if (!draft.has_value()) {
-    ReportLedRequestFailed(owner, seq, LedRequestError::NotHeld);
-    return;
-  }
+    revision = s_overrides.DraftRevision();
+    draft    = s_overrides.Draft();
+  });
+  if (!draft.has_value()) return;
 
   // The draft stays applied while saving, so the LEDs don't flicker back to the old brightness in between
   bool saved = UpdateLedConfig([&](Config::LedConfig& led) {
@@ -1062,6 +1058,8 @@ void VisualStateManager::SetScanningStarted()
 
 void VisualStateManager::RunLedTest()
 {
+  if (!HasAnyLed()) return;
+
   // Take over the LEDs; critical state events still preempt the test.
   // Under s_applyMutex so an update already in flight finishes before the test starts. Overrides end, and new ones are
   // turned down until the test is done.
@@ -1099,7 +1097,10 @@ void VisualStateManager::RunLedTest()
   // --- Phase 1: Mono LED brightness sweep (tests LEDC PWM) ---
   if (s_monoLedDriver != nullptr) {
     OS_LOGI(TAG, "  [Mono] Brightness sweep up");
-    testStep([] { s_monoLedDriver->Sleep(); });
+    testStep([] {
+      s_monoLedDriver->Sleep();
+      if (s_rgbLedDriver != nullptr) s_rgbLedDriver->Sleep();
+    });
 
     static const MonoLedDriver::State solidOn[] = {
       {true, 100'000}
@@ -1231,12 +1232,11 @@ void VisualStateManager::RunLedTest()
     vTaskDelay(pdMS_TO_TICKS(step.durationMs));
   }
 
-  // Show the live state again (including anything that changed during the test, e.g. an E-Stop)
+  // Keep the pattern cache so an ongoing E-Stop continues without restarting its first step.
   OS_LOGI(TAG, "=== LED Test Complete, restoring state ===");
   updateLeds([](PendingNotices&) {
     s_ledTestActive.store(false);
     s_testStep      = nullptr;
     s_testPreempted = false;
-    s_applied.reset();
   });
 }
