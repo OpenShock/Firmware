@@ -35,6 +35,7 @@ using namespace OpenShock;
 struct RFTransmitter::Command {
   int64_t transmitEnd;
   uint32_t seq;
+  uint32_t estopCount;  // EStopManager::ActivationCount() when the command was issued
   ShockerModelType modelType;
   ShockerCommandType type;
   uint16_t shockerId;
@@ -96,7 +97,7 @@ RFTransmitter::~RFTransmitter()
   destroy();
 }
 
-bool RFTransmitter::SendCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs, bool overwriteExisting)
+bool RFTransmitter::SendCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs, bool overwriteExisting, uint32_t estopCount)
 {
   if (m_queueHandle == nullptr) {
     OS_LOGE(TAG, "[pin-%hhi] Queue is null", m_txPin);
@@ -126,6 +127,7 @@ bool RFTransmitter::SendCommand(ShockerModelType model, uint16_t shockerId, Shoc
   Command cmd = Command {
     .transmitEnd = OpenShock::millis() + durationMs,
     .seq         = m_nextSeq++,
+    .estopCount  = estopCount,
     .modelType   = model,
     .type        = type,
     .shockerId   = shockerId,
@@ -335,14 +337,7 @@ void RFTransmitter::writeNextFrame(std::vector<Rmt::Sequence>& sequences, std::s
   // Indexed, not an iterator: commands received between frames may push_back and reallocate the vector.
   Rmt::Sequence& seq = sequences[cursor];
 
-  int64_t now = OpenShock::millis();
-
-  // Re-check EStop per frame so no payload goes out after activation.
-  if (seq.transmitEnd() > now && OpenShock::EStopManager::IsEStopped()) {
-    seq.setTransmitEnd(now);
-  }
-
-  int64_t timeToLive = seq.transmitEnd() - now;
+  int64_t timeToLive = seq.transmitEnd() - OpenShock::millis();
 
   if (timeToLive > 0) {
     // Send the command
@@ -376,15 +371,34 @@ void RFTransmitter::TransmitTask()
 {
   OS_LOGD(TAG, "[pin-%hhi] RMT loop running on core %d", m_txPin, xPortGetCoreID());
 
-  bool wasEstopped     = false;
-  uint32_t rmtFailures = 0;  // Transmit failures in a row
-  std::size_t cursor   = 0;  // Next sequence to send a frame for
+  uint32_t estopCount  = EStopManager::ActivationCount();  // Every live sequence was issued under this count
+  uint32_t rmtFailures = 0;                                // Transmit failures in a row
+  std::size_t cursor   = 0;                                // Next sequence to send a frame for
   std::vector<Rmt::Sequence> sequences;
   // (shocker key, seq) of Stops taken from the front of the queue while older commands may still be behind them.
   // Cleared once the queue drains, so it stays as small as the number of distinct shockers stopped in one backlog.
   std::vector<std::pair<uint32_t, uint32_t>> stops;
   // On the task watchdog only while it has frames to send: idle, it blocks on its queue indefinitely
   TaskUtils::TaskWatchdog watchdog(false);
+
+  // Cuts every live sequence short if the E-Stop is active, or was at any time since the last call: it can come and go
+  // within one frame. Returns whether it is active now.
+  auto cancelIfEstopped = [&] {
+    const uint32_t count = EStopManager::ActivationCount();  // Before IsEStopped(), see ActivationCount()
+    const bool estopped  = EStopManager::IsEStopped();
+    if (estopped || count != estopCount) {
+      const int64_t now = OpenShock::millis();
+      for (auto& seq : sequences) {
+        seq.setTransmitEnd(std::min(seq.transmitEnd(), now));
+      }
+      estopCount = count;
+    }
+    return estopped;
+  };
+
+  // Once stop() is requested no further frames go out (the shocker stops on its own). Checked here as well as through
+  // the kill command stop() queues: with sequences left the loop doesn't block on the queue, and spinning until that
+  // command arrives could keep the task calling stop() from ever sending it.
   while (!m_task.stopRequested()) {
     if (sequences.empty()) {
       watchdog.unsubscribe();
@@ -392,11 +406,15 @@ void RFTransmitter::TransmitTask()
 
     // Receive commands
     Command cmd;
-    bool drained = true;
     while (xQueueReceive(m_queueHandle, &cmd, sequences.empty() ? portMAX_DELAY : 0) == pdTRUE) {
       // Destroy task if we receive destroy command
       if ((cmd.flags & kFlagDeleteTask) != 0 || m_task.stopRequested()) {
         return;
+      }
+
+      // Discard any command received while estopped, or issued before an EStop that has cleared since
+      if (cancelIfEstopped() || cmd.estopCount != estopCount) {
+        continue;
       }
 
       uint32_t key = shockerKey(cmd.modelType, cmd.shockerId);
@@ -410,21 +428,6 @@ void RFTransmitter::TransmitTask()
       } else if (stop != stops.end() && static_cast<int32_t>(cmd.seq - stop->second) < 0) {
         continue;  // Sent before a Stop that overtook it
       }
-
-      // Discard any command received while estopped
-      if (OpenShock::EStopManager::IsEStopped()) {
-        // Immediately break out to stop sequences; we can empty the queue later
-        if (!wasEstopped) {
-          drained = false;
-          break;
-        }
-
-        // Discard next item in queue
-        continue;
-      }
-
-      // EStop is clear when accepting a command; keep wasEstopped in sync so a re-trip is seen as a new edge.
-      wasEstopped = false;
 
       if ((cmd.flags & kFlagOverwrite) != 0) {
         // Replace the sequence if it already exists
@@ -441,38 +444,20 @@ void RFTransmitter::TransmitTask()
       }
     }
 
-    if (drained) {
-      stops.clear();
-    }
+    stops.clear();
 
-    // Terminate all remaining sequences
-    bool isEstopped = OpenShock::EStopManager::IsEStopped();
-    if (isEstopped != wasEstopped) {
-      wasEstopped = isEstopped;
-
-      if (isEstopped) {
-        // Set all sequences to transmit their terminators
-        int64_t now = OpenShock::millis();
-        for (auto seq = sequences.begin(); seq != sequences.end(); ++seq) {
-          seq->setTransmitEnd(now);
-        }
-      }
-    }
-
-    if (!sequences.empty()) {
-      watchdog.subscribe();
-    }
-    // Once stop() is requested no further frames go out (the shocker stops on its own); the task exits on the kill
-    // command stop() queues.
     if (!sequences.empty() && !m_task.stopRequested()) {
+      watchdog.subscribe();
       watchdog.feed();
-      // Recover before checking the E-Stop and the frame deadline.
+      // Creating a channel can block. Recover before checking the activation
+      // count and deciding whether this frame still has time to go out.
       if (m_rmtChannel == nullptr && rmtFailures < kMaxConsecutiveFailures) {
         restartChannel();
         if (m_task.stopRequested()) {
           return;
         }
       }
+      cancelIfEstopped();
       writeNextFrame(sequences, cursor, rmtFailures);
     }
   }

@@ -357,3 +357,32 @@ TEST_CASE("Access point resets restore the build defaults", "[config][roundtrip]
   TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_AP_PREFIX, Config::GetWiFiAccessPointSSID().c_str());
   TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_AP_PASSWORD, Config::GetWiFiAccessPointPassword().c_str());
 }
+
+TEST_CASE("Choosing an E-Stop pin alone doesn't enable the E-Stop on the next boot", "[config][roundtrip]")
+{
+  // The host-test board has no E-Stop pin, so the E-Stop is off by default
+  InitDefault();
+  TEST_ASSERT_TRUE(Config::SetEStopGpioPin(GPIO_NUM_13));
+  TEST_ASSERT_FALSE(Config::GetEStopEnabled());
+  Reload();
+  TEST_ASSERT_EQUAL_INT(GPIO_NUM_13, Config::GetEStopGpioPin());
+  TEST_ASSERT_FALSE(Config::GetEStopEnabled());
+
+  InitDefault();
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"estop":{"enabled":false,"gpioPin":13}})"));
+  Reload();
+  TEST_ASSERT_EQUAL_INT(GPIO_NUM_13, Config::GetEStopGpioPin());
+  TEST_ASSERT_FALSE(Config::GetEStopEnabled());
+
+  // A store from before the two were written together: the missing key is the board's default
+  WipeStore();
+  {
+    auto estop = Config::Nvs::Handle::OpenForWrite(Keys::kPartitionCfg, "estop");
+    TEST_ASSERT_TRUE(estop.has_value());
+    TEST_ASSERT_TRUE(estop->SetI8("gpio", 13));
+    TEST_ASSERT_TRUE(estop->Commit());
+  }
+  Reload();
+  TEST_ASSERT_EQUAL_INT(GPIO_NUM_13, Config::GetEStopGpioPin());
+  TEST_ASSERT_FALSE(Config::GetEStopEnabled());
+}

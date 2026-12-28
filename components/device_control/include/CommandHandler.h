@@ -22,4 +22,6 @@ namespace OpenShock::CommandHandler {
   bool SetKeepAliveEnabled(bool enabled);
 
   bool HandleCommand(ShockerModelType shockerModel, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs);
+  // All members of an incoming list share the activation count captured at dispatch.
+  bool HandleCommand(ShockerModelType shockerModel, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs, uint32_t estopCount);
 }  // namespace OpenShock::CommandHandler

@@ -370,7 +370,7 @@ TEST_CASE("EStop latching: disengaging clears after the debounce", "[device_cont
   assertState(EStopState::Idle, rig);
 }
 
-TEST_CASE("EStop latching: rearm grace applies after clearing", "[device_control][estop][latching]")
+TEST_CASE("EStop latching: engaging again right after clearing activates at once", "[device_control][estop][latching]")
 {
   Rig rig(true);
   rig.sample(kPressed);
@@ -378,9 +378,6 @@ TEST_CASE("EStop latching: rearm grace applies after clearing", "[device_control
   assertState(EStopState::Idle, rig);
 
   rig.sample(kPressed);
-  assertState(EStopState::Idle, rig);  // inside the grace window
-
-  rig.hold(kPressed, EStopStateMachine::kRearmGraceTime);
   assertState(EStopState::Active, rig);
 }
 
@@ -397,10 +394,45 @@ TEST_CASE("EStop latching: a software trigger needs the switch cycled to clear",
   assertState(EStopState::Active, rig);
 
   // Engage, then disengage.
-  rig.sample(kPressed);
+  rig.feed(kPressed, EStopStateMachine::kCheckCount);
   assertState(EStopState::Active, rig);
-  rig.feed(kReleased, EStopStateMachine::kCheckCount);
+  rig.feed(kReleased, EStopStateMachine::kCheckCount - 1);
+  assertState(EStopState::Active, rig);
+  rig.sample(kReleased);
   assertState(EStopState::Idle, rig);
+}
+
+TEST_CASE("EStop latching: noise can't clear a software trigger", "[device_control][estop][latching]")
+{
+  Rig rig(true);
+  rig.hold(kReleased, 100);
+  rig.machine.Trigger(rig.now);
+
+  rig.sample(kPressed);
+  rig.hold(kReleased, 1000);
+  assertState(EStopState::Active, rig);
+
+  // One sample short of a debounced engage, and lows that never form a run
+  rig.feed(kPressed, EStopStateMachine::kCheckCount - 1);
+  rig.hold(kReleased, 1000);
+  assertState(EStopState::Active, rig);
+  for (int i = 0; i < 100; i++) {
+    rig.sample(kPressed);
+    rig.sample(kReleased);
+  }
+  rig.hold(kReleased, 1000);
+  assertState(EStopState::Active, rig);
+}
+
+TEST_CASE("EStop latching: a software trigger just after a release is not cleared by older samples", "[device_control][estop][latching]")
+{
+  Rig rig(true);
+  rig.hold(kPressed, 1000);
+  rig.feed(kReleased, 3);  // Released, but still inside the debounce window
+  rig.machine.Trigger(rig.now);
+
+  rig.hold(kReleased, 10'000);
+  assertState(EStopState::Active, rig);
 }
 
 TEST_CASE("EStop latching: a software trigger while engaged clears on disengage", "[device_control][estop][latching]")
