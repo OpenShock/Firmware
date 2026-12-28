@@ -97,6 +97,7 @@ static esp_netif_t* s_staNetif = nullptr;
 static std::atomic<WiFiState> s_wifiState {WiFiState::Disconnected};
 static std::atomic<uint8_t> s_connectedCredentialsID = 0;
 static std::atomic<uint8_t> s_preferredCredentialsID = 0;
+static WiFiManager::Detail::RadioControl s_radio;
 static OpenShock::SimpleMutex s_networksMutex;
 static std::vector<WiFiNetwork> s_wifiNetworks;
 
@@ -423,6 +424,16 @@ static void evWiFiDisconnected(const wifi_event_sta_disconnected_t& info)
     }
   }
 }
+// The driver was stopped (SetRadioEnabled(false), or a restart). It does not promise a STA_DISCONNECTED for the link
+// that goes down with it, so drop the connection state here; a no-op when that event did come first.
+static void evWiFiStaStopped()
+{
+  if (s_wifiState.exchange(WiFiState::Disconnected, std::memory_order_relaxed) == WiFiState::Disconnected) {
+    return;
+  }
+  s_connectedCredentialsID.store(0, std::memory_order_relaxed);
+  postWiFiState(OPENSHOCK_WIFI_STATE_DISCONNECTED, kPostWaitFromEventLoop);
+}
 
 static void wifiEventHandler(void* /*arg*/, esp_event_base_t /*base*/, int32_t id, void* data)
 {
@@ -432,6 +443,9 @@ static void wifiEventHandler(void* /*arg*/, esp_event_base_t /*base*/, int32_t i
       break;
     case WIFI_EVENT_STA_DISCONNECTED:
       evWiFiDisconnected(*static_cast<const wifi_event_sta_disconnected_t*>(data));
+      break;
+    case WIFI_EVENT_STA_STOP:
+      evWiFiStaStopped();
       break;
     default:
       break;
@@ -618,17 +632,49 @@ static void updatePowerSave(TickType_t& lastActivity, bool& awake)
   }
 }
 
+// Only this task starts or stops the driver after Init(). Retry deferred or failed requests on the next pass.
+static void applyRadioState()
+{
+  const auto status = s_radio.status();
+  const bool wanted = status.enabled;
+  if (!status.pending || !s_radio.beginChange(wanted)) {
+    return;
+  }
+
+  // Publish Stopping before checking for a portal. This also prevents OTA from taking a hold.
+  if (!wanted && AppHooks::CaptivePortalIsRunning()) {
+    s_radio.confirm(true);
+    return;
+  }
+
+  const esp_err_t err = wanted ? esp_wifi_start() : esp_wifi_stop();
+  if (err != ESP_OK) {
+    s_radio.confirm(!wanted);
+    OS_LOGE(TAG, "Failed to %s WiFi: %s", wanted ? "start" : "stop", esp_err_to_name(err));
+    return;
+  }
+
+  s_radio.confirm(wanted);
+  OS_LOGI(TAG, "WiFi %s", wanted ? "started" : "stopped");
+}
+
 static void wifimanagerUpdateTask(void*)
 {
   int64_t lastScanRequest = 0;
   TickType_t lastActivity = 0;
   bool awake              = false;
   while (true) {
-    updatePowerSave(lastActivity, awake);
+    if (s_radio.status().running) {
+      updatePowerSave(lastActivity, awake);
+    }
 
     WiFiScanManager::ProcessEvents();
 
-    if (s_wifiState.load(std::memory_order_relaxed) == WiFiState::Disconnected && !WiFiScanManager::IsScanning()) {
+    applyRadioState();
+
+    // Gated on the request as well as the driver: no new connection or scan once the radio was asked off
+    const auto radio = s_radio.status();
+    if (radio.enabled && radio.running && s_wifiState.load(std::memory_order_relaxed) == WiFiState::Disconnected && !WiFiScanManager::IsScanning()) {
       if (!tryConnect()) {
         int64_t now = OpenShock::millis();
         if (lastScanRequest == 0 || now - lastScanRequest > CONFIG_OPENSHOCK_WIFI_AUTOSCAN_INTERVAL_MS) {  // Auto-scan at boot and then periodically
@@ -709,6 +755,7 @@ bool WiFiManager::Init()
     return false;
   }
 
+  s_radio.confirm(true);
   esp_netif_set_hostname(s_staNetif, hostname.c_str());
 
   TaskHandle_t updateTask = nullptr;
@@ -849,6 +896,44 @@ bool WiFiManager::Connect(const char* ssid)
 void WiFiManager::Disconnect()
 {
   esp_wifi_disconnect();
+}
+
+WiFiManager::RadioStatus WiFiManager::GetRadioStatus()
+{
+  return s_radio.status();
+}
+
+bool WiFiManager::CanStartPortal()
+{
+  return s_radio.canStartPortal();
+}
+
+bool WiFiManager::IsRadioEnabled()
+{
+  return s_radio.enabled();
+}
+
+WiFiManager::RadioHold::RadioHold()
+  : m_acquired(s_radio.tryHold())
+{
+}
+
+WiFiManager::RadioHold::~RadioHold()
+{
+  if (m_acquired) {
+    s_radio.release();
+    wakeUpdateTask();
+  }
+}
+
+void WiFiManager::SetRadioEnabled(bool enabled)
+{
+  if (!s_radio.request(enabled)) {
+    return;
+  }
+
+  OS_LOGI(TAG, "WiFi radio requested %s", enabled ? "on" : "off");
+  wakeUpdateTask();  // It starts or stops the driver
 }
 
 bool WiFiManager::IsConnected()
