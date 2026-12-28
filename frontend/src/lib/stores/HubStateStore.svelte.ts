@@ -59,9 +59,18 @@ export class HubStateStore {
     return saved.filter((ssid) => !scannedSavedSSIDs.has(ssid));
   });
 
+  // Whether the hub's Ready message arrived on the current connection. While false, everything else here is what the
+  // hub last said, not what it is now. Set by WebSocketClient.
+  connected = $state(false);
+  // The hub is there, but its firmware speaks another protocol version than this page
+  incompatible = $state(false);
+  handshakeRefused = $state(false);
+
   accountLinked = $state(false);
   hasPredefinedPins = $state(false);
   config = $state<Config | null>(null);
+  // Counts Ready messages, including reconnects that reuse a socket slot.
+  connectionEpoch = $state(0);
   gpioValidInputs = $state<Int8Array>(new Int8Array());
   gpioValidOutputs = $state<Int8Array>(new Int8Array());
 
@@ -110,6 +119,11 @@ export class HubStateStore {
   }
 
   removeWifiNetwork(bssid: string) {
+    // Scans can miss the network the hub is connected to; keep listing it until it disconnects
+    if (bssid === this.wifiConnectedBSSID && this.wifiNetworks.has(bssid)) {
+      this.#connectionOnlyBSSIDs.add(bssid);
+      return;
+    }
     this.#connectionOnlyBSSIDs.delete(bssid);
     this.wifiNetworks.delete(bssid);
   }

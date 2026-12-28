@@ -1,3 +1,6 @@
+// First: the modules below use what this fills in while they load
+import './lib/browserFallbacks';
+
 import { mount } from 'svelte';
 import './app.css';
 import App from './App.svelte';
