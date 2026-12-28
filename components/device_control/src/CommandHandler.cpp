@@ -253,6 +253,7 @@ static bool s_initialized = false;
 
 bool CommandHandler::Init()
 {
+  ScopedLock pinLock(&PinOwnership::Lock());
   if (s_initialized) {
     OS_LOGW(TAG, "RF Transmitter and EStopManager are already initialized?");
     return true;
@@ -266,10 +267,10 @@ bool CommandHandler::Init()
     internalSetKeepAliveEnabled(true);
   }
 
-  ScopedLock pinLock(&PinOwnership::Lock());
-
-  gpio_num_t txPin = rfConfig.txPin;
-  if (OpenShock::IsValidOutputPin(txPin) && PinOwnership::IsReservedForRf(txPin)) {
+  const auto pins   = PinOwnership::ReadLocked();
+  gpio_num_t txPin  = rfConfig.txPin;
+  const auto status = pins.Check(PinOwnership::Role::RfTx, txPin);
+  if (status != PinOwnership::Status::Invalid && status != PinOwnership::Status::Available) {
     // Kept in config rather than replaced: the board's default may not be where the transmitter is wired, and commands
     // would then report success while nothing goes out. Ok() is false until a free pin is set.
     OS_LOGE(TAG, "Configured RF TX pin (%hhi) is also the E-Stop or an LED pin, RF stays off until a free pin is set", txPin);
@@ -278,9 +279,9 @@ bool CommandHandler::Init()
 
   // Without a usable pin, or a config that can be saved, RF stays off but setup goes on: failing it would restart the hub
   // forever, before anyone gets to fix the pin through the portal or the serial console.
-  if (!OpenShock::IsValidOutputPin(txPin)) {
+  if (status == PinOwnership::Status::Invalid) {
     const int8_t boardTxPin = Board::Get().rfTxGpio;
-    if (!OpenShock::IsValidOutputPin(boardTxPin) || PinOwnership::IsReservedForRf(static_cast<gpio_num_t>(boardTxPin))) {
+    if (pins.Check(PinOwnership::Role::RfTx, static_cast<gpio_num_t>(boardTxPin)) != PinOwnership::Status::Available) {
       OS_LOGE(TAG, "Configured RF TX pin (%hhi) is invalid, and default pin (%hhi) is invalid or in use, RF stays off until a pin is set", txPin, boardTxPin);
 
       // So the unusable pin no longer counts as taken by RF (PinOwnership)
@@ -315,23 +316,17 @@ bool CommandHandler::Ok()
 
 SetGPIOResultCode CommandHandler::SetRfTxPin(gpio_num_t txPin)
 {
-  if (!OpenShock::IsValidOutputPin(txPin)) {
+  ScopedLock pinLock(&PinOwnership::Lock());
+  const auto pins   = PinOwnership::ReadLocked();
+  const auto status = pins.Check(PinOwnership::Role::RfTx, txPin);
+  if (status == PinOwnership::Status::Invalid) {
     return SetGPIOResultCode::InvalidPin;
   }
-
-  // Held throughout so concurrent changes can't leave config and the live pin disagreeing, or give the E-Stop this pin
-  ScopedLock pinLock(&PinOwnership::Lock());
-
-  // Driving the E-Stop input as the RF output would defeat the kill switch.
-  if (PinOwnership::IsReservedForRf(txPin)) {
+  if (status != PinOwnership::Status::Available) {
     return SetGPIOResultCode::PinInUse;
   }
 
-  gpio_num_t oldPin = static_cast<gpio_num_t>(OPENSHOCK_GPIO_INVALID);
-  if (auto current = GetTransmitter(); current != nullptr) {
-    oldPin = current->GetTxPin();
-  }
-
+  const gpio_num_t oldPin = GetLiveRfTxPin();
   if (oldPin != txPin || !Ok()) {  // Setting the same pin again rebuilds a broken transmitter
     // Free the old RMT channel first: two live channels can exhaust TX channels on smaller chips.
     if (!DestroyTransmitter()) {
@@ -343,7 +338,7 @@ SetGPIOResultCode CommandHandler::SetRfTxPin(gpio_num_t txPin)
       OS_LOGE(TAG, "Failed to initialize RF transmitter");
 
       // Keep RF working on the previous pin rather than leaving it down
-      if (OpenShock::IsValidOutputPin(oldPin) && !TryCreateTransmitter(oldPin)) {
+      if (pins.Check(PinOwnership::Role::RfTx, oldPin) == PinOwnership::Status::Available && !TryCreateTransmitter(oldPin)) {
         OS_LOGE(TAG, "Failed to restore RF transmitter on previous pin %hhi", oldPin);
       }
 
@@ -376,14 +371,16 @@ bool CommandHandler::SetKeepAliveEnabled(bool enabled)
   return true;
 }
 
-gpio_num_t CommandHandler::GetRfTxPin()
+gpio_num_t CommandHandler::GetLiveRfTxPin()
 {
   auto transmitter = GetTransmitter();
-  if (transmitter != nullptr) {
-    return transmitter->GetTxPin();
-  }
+  return transmitter ? transmitter->GetTxPin() : GPIO_NUM_NC;
+}
 
-  return Config::GetRFConfigTxPin();
+gpio_num_t CommandHandler::GetRfTxPin()
+{
+  const auto pin = GetLiveRfTxPin();
+  return pin == GPIO_NUM_NC ? Config::GetRFConfigTxPin() : pin;
 }
 
 bool CommandHandler::HandleCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs)

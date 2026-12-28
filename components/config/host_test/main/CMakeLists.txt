@@ -19,6 +19,7 @@ idf_component_register(
                "${_components}/config/src/Store.cpp"
                # Each module's section
                "${_components}/device_control/src/radio/RFConfig.cpp"
+               "${_components}/chipset/src/PinPolicy.cpp"
                "${_components}/device_control/src/estop/EStopConfig.cpp"
                "${_components}/core/src/wifi/WiFiConfig.cpp"
                "${_components}/core/src/wifi/WiFiCredentials.cpp"

@@ -17,6 +17,7 @@ namespace OpenShock::CommandHandler {
   bool Ok();
 
   gpio_num_t GetRfTxPin();
+  gpio_num_t GetLiveRfTxPin();
   SetGPIOResultCode SetRfTxPin(gpio_num_t txPin);
 
   bool SetKeepAliveEnabled(bool enabled);

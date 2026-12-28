@@ -69,11 +69,32 @@ static void resetEStop()
   static bool initialized = false;
 
   HostFake::Reset();
+  // The real manager outlives the fake store, including a latched stop
+  // that needs its original input to restart and clear.
+  HostFake::EStopCfg.gpioPin  = PinOwnership::Read().liveEStop;
   HostFake::EStopCfg.latching = true;  // Reset() put the config back to defaults
   HostFake::RfConfig.txPin    = kRfPin;
   if (!initialized) {
     initialized = true;
-    TEST_ASSERT_TRUE(RealEStopManager::Init());
+    // Simulate legacy NVS assigning an enabled safety input to a fixed LED.
+    auto& board                = const_cast<BoardDescriptor&>(Board::Get());
+    const auto oldLed          = board.ledGpio;
+    board.ledGpio              = kLedPin;
+    HostFake::EStopCfg.enabled = true;
+    HostFake::EStopCfg.gpioPin = kLedPin;
+    const bool started         = RealEStopManager::Init();
+    board.ledGpio              = oldLed;
+    TEST_ASSERT_TRUE(started);
+    TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());
+    TEST_ASSERT_TRUE(HostFake::ConfiguredPins.empty());
+    TEST_ASSERT_FALSE(RealEStopManager::SetEStopEnabled(false));
+    TEST_ASSERT_TRUE(RealEStopManager::SetEStopPin(kPin));
+    TEST_ASSERT_NOT_NULL(estopTask());
+    TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());
+    sampleRuns({
+      {1, 1}
+    });
+    TEST_ASSERT_FALSE(RealEStopManager::IsEStopped());
   }
 
   if (RealEStopManager::IsEStopped()) {
@@ -317,6 +338,64 @@ TEST_CASE("RF and E-Stop pin changes hold the same lock while saving", "[device_
   TEST_ASSERT_EQUAL(3, locked);
 }
 
+TEST_CASE("RF protects live and pending E-Stop assignments and rejects truncated GPIO numbers", "[device_control][pins]")
+{
+  resetEStop();
+  HostFake::EStopCfg.gpioPin = kOtherPin;
+  TEST_ASSERT_EQUAL(SetGPIOResultCode::PinInUse, CommandHandler::SetRfTxPin(kPin));
+  TEST_ASSERT_EQUAL(SetGPIOResultCode::PinInUse, CommandHandler::SetRfTxPin(kOtherPin));
+  TEST_ASSERT_EQUAL(SetGPIOResultCode::InvalidPin, CommandHandler::SetRfTxPin(static_cast<gpio_num_t>(260)));
+  TEST_ASSERT_FALSE(RealEStopManager::SetEStopPin(static_cast<gpio_num_t>(270)));
+  TEST_ASSERT_TRUE(HostFake::ConfiguredPins.empty());
+}
+
+TEST_CASE("Advertised choices exclude both owners' reservations and keep the caller's own pins", "[device_control][pins]")
+{
+  using namespace PinOwnership;
+  const Snapshot pins {kRfPin, kPin, kLedPin, kOtherPin};
+  const auto inputs  = pins.AvailablePins(Role::EStop);
+  const auto outputs = pins.AvailablePins(Role::RfTx);
+  auto has           = [](const auto& list, int pin) {
+    return std::find(list.begin(), list.end(), pin) != list.end();
+  };
+  TEST_ASSERT_FALSE(has(inputs, kRfPin));
+  TEST_ASSERT_FALSE(has(inputs, kLedPin));
+  TEST_ASSERT_FALSE(has(inputs, 34));
+  TEST_ASSERT_TRUE(has(inputs, kPin));
+  TEST_ASSERT_FALSE(has(outputs, kPin));
+  TEST_ASSERT_FALSE(has(outputs, kOtherPin));
+  TEST_ASSERT_TRUE(has(outputs, kRfPin));
+}
+
+TEST_CASE("Boot prioritizes the safety input over saved RF but never takes a live output", "[device_control][pins]")
+{
+  using namespace PinOwnership;
+  Snapshot pins {kPin, kPin, GPIO_NUM_NC, GPIO_NUM_NC};
+  TEST_ASSERT_EQUAL(Status::Available, pins.CheckEStopAtBoot());
+  TEST_ASSERT_EQUAL(Status::EStop, pins.Check(Role::RfTx, kPin));
+  pins.liveRf = kPin;
+  TEST_ASSERT_EQUAL(Status::RfTx, pins.CheckEStopAtBoot());
+}
+
+TEST_CASE("Fixed LED assignments cannot drive another owner's wiring", "[device_control][pins]")
+{
+  using namespace PinOwnership;
+  auto& board       = const_cast<BoardDescriptor&>(Board::Get());
+  const auto oldRgb = board.ws2812bGpio;
+  board.ws2812bGpio = kLedPin;
+  Snapshot pins {kRfPin, kLedPin, GPIO_NUM_NC, GPIO_NUM_NC};
+  const auto conflict  = pins.Check(Role::RgbLed, kLedPin);
+  const auto stop      = pins.CheckEStopAtBoot();
+  pins.savedEStop      = kPin;
+  const auto available = pins.Check(Role::RgbLed, kLedPin);
+  const auto rf        = pins.Check(Role::RfTx, kLedPin);
+  board.ws2812bGpio    = oldRgb;
+  TEST_ASSERT_EQUAL(Status::EStop, conflict);
+  TEST_ASSERT_EQUAL(Status::RgbLed, stop);
+  TEST_ASSERT_EQUAL(Status::Available, available);
+  TEST_ASSERT_EQUAL(Status::RgbLed, rf);
+}
+
 TEST_CASE("E-Stop pressed during a pin save keeps the original input", "[device_control][estop][manager]")
 {
   resetEStop();
@@ -333,6 +412,7 @@ TEST_CASE("E-Stop pressed during a pin save keeps the original input", "[device_
   TEST_ASSERT_NOT_NULL(estopTask());
   TEST_ASSERT_TRUE(contains(HostFake::ReleasedPins, kOtherPin));
   TEST_ASSERT_FALSE(contains(HostFake::ReleasedPins, kPin));
+  TEST_ASSERT_EQUAL(kPin, PinOwnership::Read().liveEStop);
 }
 
 TEST_CASE("A trip cleared during a pin save still cancels the move", "[device_control][estop][manager]")
@@ -348,4 +428,5 @@ TEST_CASE("A trip cleared during a pin save still cancels the move", "[device_co
   TEST_ASSERT_FALSE(RealEStopManager::SetEStopPin(kOtherPin));
   TEST_ASSERT_FALSE(RealEStopManager::IsEStopped());
   TEST_ASSERT_EQUAL(kPin, HostFake::EStopCfg.gpioPin);
+  TEST_ASSERT_EQUAL(kPin, PinOwnership::Read().liveEStop);
 }

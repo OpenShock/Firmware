@@ -11,6 +11,7 @@ const char* const TAG = "EStopManager";
 #include "events/Events.h"
 #include "Logging.h"
 #include "PinOwnership.h"
+#include "PinOwnershipInternal.h"
 #include "SimpleMutex.h"
 #include "Temporal.h"
 #include "util/ManagedTask.h"
@@ -45,6 +46,13 @@ static std::atomic<uint32_t> s_estopActivations = 0;
 static std::atomic<bool> s_externallyTriggered = false;
 
 static bool s_estopInitialized = false;
+// A conflicting boot assignment must inhibit RF until a working input replaces it.
+static std::atomic<bool> s_inputFault = false;
+
+gpio_num_t PinOwnership::LiveEStopLocked()
+{
+  return s_estopPin;
+}
 
 // The last state listeners were told about. Outlives the task, so an event that could not be posted is retried by the
 // next one. Owned by the manager task while it runs, guarded by s_estopMutex otherwise.
@@ -83,6 +91,7 @@ static void estopmgr_latchWithoutTask();
 static void estopmgr_managerTask(gpio_num_t estopPin, bool latching)
 {
   EStopStateMachine machine(latching);
+  bool recovering = s_inputFault.load();
 
   // Carry over an E-Stop latched while no task was running (software trigger); it must be cleared with the button.
   int64_t latchedAt = s_estopActivatedAt.load(std::memory_order_relaxed);
@@ -124,6 +133,12 @@ static void estopmgr_managerTask(gpio_num_t estopPin, bool latching)
     } else {
       s_estopActivatedAt.store(0);
       s_estopActive.store(false);
+    }
+
+    // Keep RF inhibited until the replacement input has actually been sampled.
+    if (recovering) {
+      s_inputFault.store(false);
+      recovering = false;
     }
 
     // Cleared only once the activation is mirrored, so IsEStopped() never sees neither
@@ -175,8 +190,8 @@ static bool estopmgr_configurePin(gpio_num_t pin)
 // Requires PinOwnership::Lock().
 static void estopmgr_releasePin(gpio_num_t pin)
 {
-  // An imported config can put the E-Stop on an LED pin; leave that pin to the LED
-  if (pin == GPIO_NUM_NC || PinOwnership::IsReservedForEStop(pin)) {
+  // Only called for a pin we configured while holding the ownership lock.
+  if (pin == GPIO_NUM_NC) {
     return;
   }
 
@@ -184,12 +199,6 @@ static void estopmgr_releasePin(gpio_num_t pin)
   if (err != ESP_OK) {
     OS_LOGE(TAG, "Failed to reset old EStop pin: %s", esp_err_to_name(err));
   }
-}
-
-// The input relies on the internal pull-up. Input-only pins (ESP32 GPIO34-39) have none, and gpio_config only logs that.
-static bool estopmgr_hasPullUp(gpio_num_t pin)
-{
-  return GPIO_IS_VALID_OUTPUT_GPIO(pin);
 }
 
 // Requires s_estopMutex, and s_estopPin to be set and configured.
@@ -229,15 +238,14 @@ static void estopmgr_taskStop()
 
 bool EStopManager::Init()
 {
+  OpenShock::ScopedLock pinLock(&PinOwnership::Lock());
+  OpenShock::ScopedLock lock__(&s_estopMutex);
   if (s_estopInitialized) {
     return true;
   }
   s_estopInitialized = true;
 
   const Config::EStopConfig cfg = OpenShock::Config::GetEStopConfig();
-
-  OpenShock::ScopedLock pinLock(&PinOwnership::Lock());
-  OpenShock::ScopedLock lock__(&s_estopMutex);
 
   // Set regardless of enabled, so a later SetEStopEnabled(true) starts the task with the right switch type.
   s_estopLatching = cfg.latching;
@@ -246,12 +254,15 @@ bool EStopManager::Init()
     return true;
   }
 
-  // Only logged: failing setup would leave a hub with an imported bad pin restarting forever, and an input-only pin may
-  // well have an external pull-up. RF stays off a pin the E-Stop is configured on (CommandHandler::Init).
-  if (PinOwnership::IsReservedForEStop(cfg.gpioPin)) {
-    OS_LOGE(TAG, "EStop pin %hhi is also the RF TX or an LED pin", static_cast<int8_t>(cfg.gpioPin));
+  const auto status = PinOwnership::ReadLocked().CheckEStopAtBoot();
+  if (status != PinOwnership::Status::Available && status != PinOwnership::Status::NoPullUp) {
+    OS_LOGE(TAG, "EStop pin %d unavailable, blocking RF until the input is repaired", cfg.gpioPin);
+    s_inputFault.store(true);
+    s_estopActivations.fetch_add(1);
+    estopmgr_publishState(EStopState::Active);
+    return true;
   }
-  if (!estopmgr_hasPullUp(cfg.gpioPin)) {
+  if (status == PinOwnership::Status::NoPullUp) {
     OS_LOGW(TAG, "EStop pin %hhi has no internal pull-up and needs an external one", static_cast<int8_t>(cfg.gpioPin));
   }
 
@@ -280,20 +291,17 @@ static void estopmgr_restoreTask()
 
 static bool estopmgr_enable()
 {
+  const auto pins = PinOwnership::ReadLocked();
+  if (pins.Check(PinOwnership::Role::EStop, pins.savedEStop) != PinOwnership::Status::Available || (s_estopPin != GPIO_NUM_NC && s_estopPin != pins.savedEStop)) {
+    OS_LOGW(TAG, "EStop assignment unavailable, set a free pin before enabling");
+    return false;
+  }
   if (s_estopTask.running()) {
     return Config::SetEStopEnabled(true);  // Saved even so: an earlier save may have failed
   }
 
   if (s_estopPin == GPIO_NUM_NC) {
-    gpio_num_t pin = Config::GetEStopGpioPin();
-    if (pin == GPIO_NUM_NC) {
-      OS_LOGW(TAG, "No valid pin is defined, refusing to enable EStop");
-      return false;
-    }
-    if (PinOwnership::IsReservedForEStop(pin)) {
-      OS_LOGE(TAG, "EStop pin %hhi is also the RF TX or an LED pin, refusing to enable EStop", static_cast<int8_t>(pin));
-      return false;
-    }
+    const gpio_num_t pin = pins.savedEStop;
     if (!estopmgr_configurePin(pin)) {
       return false;
     }
@@ -362,23 +370,12 @@ bool EStopManager::SetEStopPin(gpio_num_t pin)
   OpenShock::ScopedLock pinLock(&PinOwnership::Lock());
   OpenShock::ScopedLock lock__(&s_estopMutex);
 
-  if (s_estopPin == pin && pin != GPIO_NUM_NC) {
+  if (PinOwnership::ReadLocked().Check(PinOwnership::Role::EStop, pin) != PinOwnership::Status::Available) {
+    OS_LOGW(TAG, "EStop pin %d unavailable", pin);
+    return false;
+  }
+  if (s_estopPin == pin) {
     return Config::SetEStopGpioPin(pin);  // Saved even so: an earlier save may have failed
-  }
-
-  if (!OpenShock::IsValidInputPin(pin)) {
-    OS_LOGE(TAG, "Invalid EStop pin: %hhi", static_cast<int8_t>(pin));
-    return false;
-  }
-
-  if (PinOwnership::IsReservedForEStop(pin)) {
-    OS_LOGE(TAG, "Refusing EStop pin %hhi, it is the RF TX or an LED pin", static_cast<int8_t>(pin));
-    return false;
-  }
-
-  if (!estopmgr_hasPullUp(pin) && pin != Board::Get().estopGpio) {
-    OS_LOGE(TAG, "Refusing EStop pin %hhi, it has no internal pull-up", static_cast<int8_t>(pin));
-    return false;
   }
 
   const auto activations = ActivationCount();
@@ -404,7 +401,7 @@ bool EStopManager::SetEStopPin(gpio_num_t pin)
   const bool wasRunning   = s_estopTask.running();
 
   // The old input can trip during persistence or the last sample. Keep
-  // monitoring it until cleared.
+  // monitoring it until cleared. A boot wiring fault alone permits repair.
   estopmgr_taskStop();
   const auto rollback = [&] {
     s_estopPin = oldPin;
@@ -422,7 +419,7 @@ bool EStopManager::SetEStopPin(gpio_num_t pin)
     return rollback();
   }
   s_estopPin = pin;
-  if (wasRunning && !estopmgr_taskStart()) {
+  if ((wasRunning || s_inputFault.load()) && !estopmgr_taskStart()) {
     return rollback();
   }
 
@@ -491,7 +488,7 @@ bool EStopManager::SetEStopLatching(bool latching)
 bool EStopManager::IsEStopped()
 {
   // The trigger first: the task clears it only after setting s_estopActive, so the other order could miss both
-  return s_externallyTriggered.load() || s_estopActive.load();
+  return s_inputFault.load() || s_externallyTriggered.load() || s_estopActive.load();
 }
 
 uint32_t EStopManager::ActivationCount()

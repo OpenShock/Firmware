@@ -5,13 +5,13 @@
 const char* const TAG = "VisualStateManager";
 
 #include "BoardDescriptor.h"
-#include "Chipset.h"
 #include "enums/GatewayClientState.h"
 #include "estop/EStopState.h"
 #include "events/Events.h"
 #include "led_drivers/MonoLedDriver.h"
 #include "led_drivers/RgbLedDriver.h"
 #include "Logging.h"
+#include "PinOwnership.h"
 #include "SimpleMutex.h"
 
 #include <esp_netif.h>
@@ -379,12 +379,12 @@ bool VisualStateManager::Init()
   bool ledActive = false;
 
   const BoardDescriptor& board = Board::Get();
+  const auto pins              = PinOwnership::Read();
 
-  // The pins come from the stamped descriptor, so they are data, not something the build checked. A pin this
-  // chip cannot drive leaves that LED off rather than failing Init: that would restart-loop a normal boot and
-  // roll back an OTA boot over an indicator. ValidateBoardDescriptor() has already logged the specifics.
+  // Fixed pins stay reserved even if a conflicting legacy assignment prevents
+  // the LED starting. Never toggle a line that may be wired to the safety input.
   if (board.ledGpio != GPIO_NUM_NC) {
-    if (!OpenShock::IsValidOutputPin(board.ledGpio)) {
+    if (pins.Check(PinOwnership::Role::MonoLed, static_cast<gpio_num_t>(board.ledGpio)) != PinOwnership::Status::Available) {
       OS_LOGW(TAG, "Built-in LED pin %hhi is not usable on this board, leaving the LED disabled", board.ledGpio);
     } else {
       s_monoLedDriver = std::make_unique<MonoLedDriver>(static_cast<gpio_num_t>(board.ledGpio));
@@ -397,7 +397,7 @@ bool VisualStateManager::Init()
   }
 
   if (board.ws2812bGpio != GPIO_NUM_NC) {
-    if (!OpenShock::IsValidOutputPin(board.ws2812bGpio)) {
+    if (pins.Check(PinOwnership::Role::RgbLed, static_cast<gpio_num_t>(board.ws2812bGpio)) != PinOwnership::Status::Available) {
       OS_LOGW(TAG, "RGB LED pin %hhi is not usable on this board, leaving the LED disabled", board.ws2812bGpio);
     } else {
       s_rgbLedDriver = std::make_unique<RgbLedDriver>(static_cast<gpio_num_t>(board.ws2812bGpio));
