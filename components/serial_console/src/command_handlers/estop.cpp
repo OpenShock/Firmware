@@ -20,7 +20,7 @@ static void handleEStopEnabledCommand(std::string_view arg, bool isAutomated)
   }
 
   if (!OpenShock::EStopManager::SetEStopEnabled(*enabled)) {
-    SERPR_ERROR("Failed to set EStop enabled (refused while the EStop is active)");
+    SERPR_ERROR("Failed to set EStop enabled (needs a valid pin not used by the RF TX or an LED, can't be disabled while the EStop is active, or saving failed)");
     return;
   }
 
@@ -41,7 +41,7 @@ static void handleEStopPinCommand(std::string_view arg, bool isAutomated)
   }
 
   if (!OpenShock::EStopManager::SetEStopPin(*estopPin)) {
-    SERPR_ERROR("Failed to set EStop pin (invalid pin, or refused while the EStop is active)");
+    SERPR_ERROR("Failed to set EStop pin (invalid, used by the RF TX or an LED, or without an internal pull-up; EStop is active; or saving failed)");
     return;
   }
 

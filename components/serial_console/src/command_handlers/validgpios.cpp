@@ -1,17 +1,25 @@
 #include "serial_console/command_handlers/common.h"
 
 #include "Chipset.h"
+#include "PinOwnership.h"
 
 #include <string>
 
 static void handleValidGpiosCommand(std::string_view arg, bool isAutomated)
 {
-  if (!arg.empty()) {
-    SERPR_ERROR("Invalid argument (too many arguments)");
-    return;
-  }
-
+  using namespace OpenShock::PinOwnership;
   auto pins = OpenShock::GetValidGPIOPins();
+  if (!arg.empty()) {
+    if (arg != "rf" && arg != "estop") {
+      SERPR_ERROR("Expected rf or estop");
+      return;
+    }
+    const auto role   = arg == "rf" ? Role::RfTx : Role::EStop;
+    const auto owners = Read();
+    for (std::size_t i = 0; i < pins.size(); ++i) {
+      pins[i] = owners.Check(role, static_cast<gpio_num_t>(i)) == Status::Available;
+    }
+  }
 
   std::string buffer;
   buffer.reserve(pins.count() * 4);
@@ -34,7 +42,9 @@ OpenShock::SerialCmds::CommandGroup OpenShock::SerialCmds::CommandHandlers::Vali
 {
   auto group = OpenShock::SerialCmds::CommandGroup("validgpios");
 
-  group.addCommand("List all valid GPIO pins", handleValidGpiosCommand);
+  group.addCommand("List all chip and board capable GPIO pins", handleValidGpiosCommand);
+  auto& available = group.addCommand("List GPIO pins available for a specific function", handleValidGpiosCommand);
+  available.addArgument("role", "rf or estop", "rf");
 
   return group;
 }

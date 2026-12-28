@@ -50,6 +50,7 @@ namespace OpenShock::Config {
     const char* name;                         // member name of the section in the jsonconfig document, e.g. "rf"
     uint8_t order;                            // position in that document; unique across sections
     std::span<const char* const> namespaces;  // the NVS namespaces it owns (erased by a reset)
+    bool (*validateStaged)() = nullptr;       // Cross-section checks after parsing, before any writes
   };
 
   class SectionBase {
@@ -193,6 +194,9 @@ namespace OpenShock::Config {
       m_staged.emplace(std::move(staged));
       return true;
     }
+
+    // Only for validateStaged callbacks, under the store write lock.
+    const T& Staged() const { return *m_staged; }
 
     bool CommitStaged() override
     {

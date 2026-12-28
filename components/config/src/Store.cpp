@@ -47,6 +47,14 @@ static bool applyDocument(JSON::JsonView root)
 
   bool ok = true;
   for (auto* section = Config::SectionBase::First(); section != nullptr; section = section->Next()) {
+    const auto validate = section->Info().validateStaged;
+    if (validate && !validate()) {
+      OS_LOGE(TAG, "Conflicting settings in the %s config", section->Info().name);
+      ok = false;
+      break;
+    }
+  }
+  for (auto* section = Config::SectionBase::First(); section != nullptr; section = section->Next()) {
     if (!ok) {
       section->DiscardStaged();
       continue;

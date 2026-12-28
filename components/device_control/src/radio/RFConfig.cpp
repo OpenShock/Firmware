@@ -4,6 +4,7 @@
 
 const char* const TAG = "Config::RFConfig";
 
+#include "../PinOwnershipInternal.h"
 #include "BoardDescriptor.h"
 #include "config/Nvs.h"
 #include "config/Parse.h"
@@ -19,6 +20,11 @@ static constexpr const char* kKeyKeepAlive = "keepalive";
 
 static constexpr const char* kNamespaces[] = {kNamespace};
 static Section<RFConfig> s_section({.name = "rf", .order = 0, .namespaces = kNamespaces});
+
+gpio_num_t OpenShock::PinOwnership::StagedRfPin()
+{
+  return s_section.Staged().txPin;
+}
 
 RFConfig::RFConfig()
   : txPin(static_cast<gpio_num_t>(Board::Get().rfTxGpio))

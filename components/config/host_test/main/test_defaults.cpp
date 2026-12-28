@@ -322,3 +322,24 @@ TEST_CASE("A stored access point SSID with '|' falls back to the default", "[con
   TEST_ASSERT_FALSE(Config::SetWiFiAccessPointSSID("My\tHub"));
   TEST_ASSERT_TRUE(AccessPoint::IsValidSSID("Caf\xC3\xA9 Hub"));
 }
+
+TEST_CASE("JSON validates both pin assignments before saving any section", "[config]")
+{
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":4},"estop":{"gpioPin":13}})"));
+  TEST_ASSERT_FALSE(Config::SaveFromJSON(R"({"rf":{"txPin":14},"estop":{"gpioPin":14,"enabled":false}})"));
+  TEST_ASSERT_EQUAL_INT(4, Config::GetRFConfigTxPin());
+  TEST_ASSERT_EQUAL_INT(13, Config::GetEStopGpioPin());
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"rf":{"txPin":13},"estop":{"gpioPin":4}})"));
+  TEST_ASSERT_EQUAL_INT(13, Config::GetRFConfigTxPin());
+  TEST_ASSERT_EQUAL_INT(4, Config::GetEStopGpioPin());
+}
+
+TEST_CASE("JSON restores existing input-only E-Stop wiring with an external pull-up", "[config]")
+{
+  TEST_ASSERT_TRUE(Config::SetEStopConfig(Config::EStopConfig(true, GPIO_NUM_34)));
+  TEST_ASSERT_EQUAL(34, Config::GetEStopGpioPin());
+  TEST_ASSERT_TRUE(Config::GetEStopEnabled());
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(Config::GetAsJSON(true)));
+  TEST_ASSERT_EQUAL(34, Config::GetEStopGpioPin());
+  TEST_ASSERT_TRUE(Config::GetEStopEnabled());
+}

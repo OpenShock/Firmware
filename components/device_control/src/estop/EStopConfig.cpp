@@ -4,11 +4,13 @@
 
 const char* const TAG = "Config::EStopConfig";
 
+#include "../PinOwnershipInternal.h"
 #include "BoardDescriptor.h"
 #include "Chipset.h"
 #include "config/Nvs.h"
 #include "config/Parse.h"
 #include "Logging.h"
+#include "PinPolicy.h"
 
 #include "json/Json.h"
 
@@ -20,7 +22,24 @@ static constexpr const char* kKeyGpio     = "gpio";
 static constexpr const char* kKeyLatching = "latching";
 
 static constexpr const char* kNamespaces[] = {kNamespace};
-static Section<EStopConfig> s_section({.name = "estop", .order = 6, .namespaces = kNamespaces});
+static bool validatePins();
+static Section<EStopConfig> s_section({.name = "estop", .order = 6, .namespaces = kNamespaces, .validateStaged = validatePins});
+
+static bool validatePins()
+{
+  using namespace OpenShock::PinOwnership;
+  // The document replaces both assignments on restart. Check the pair together
+  // so a swap is legal, without consulting (or locking) the running drivers.
+  const Snapshot pins {StagedRfPin(), s_section.Staged().gpioPin, GPIO_NUM_NC, GPIO_NUM_NC};
+  // Existing input-only wiring can have an external pull-up. Restore it
+  // under the same conditions as boot, while still rejecting collisions.
+  const auto stop = pins.Check(Role::EStop, pins.savedEStop);
+  if ((pins.savedRf != GPIO_NUM_NC && pins.Check(Role::RfTx, pins.savedRf) != Status::Available) || (pins.savedEStop != GPIO_NUM_NC && stop != Status::Available && stop != Status::NoPullUp)) {
+    OS_LOGE(TAG, "Invalid GPIO assignments for RF TX (%d) and E-Stop (%d)", pins.savedRf, pins.savedEStop);
+    return false;
+  }
+  return true;
+}
 
 // The board's default switch type (OPENSHOCK_ESTOP_LATCHING in boards/<board>.defaults, stamped into the descriptor).
 static bool defaultLatching()
