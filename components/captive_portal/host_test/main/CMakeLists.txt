@@ -5,9 +5,12 @@ set(_components ../../..)
 idf_component_register(
   SRCS         "test_main.cpp"
                "fake_httpd.cpp"
+               "test_manager_policy.cpp"
                "test_origin.cpp"
+               "test_portal_close.cpp"
                "test_websocket.cpp"
                "${_components}/captive_portal/src/captiveportal/HttpUtils.cpp"
+               "${_components}/captive_portal/src/captiveportal/PortalCloseHandler.cpp"
                "${_components}/captive_portal/src/captiveportal/WebSocketEndpoint.cpp"
                "${_components}/common/src/Convert.cpp"
                "${_components}/common/src/SimpleMutex.cpp"
