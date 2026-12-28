@@ -59,6 +59,8 @@ TEST_CASE("Default values come from Kconfig and the board descriptor", "[config]
   TEST_ASSERT_EQUAL_INT(OPENSHOCK_ESTOP_PIN, config.estop.gpioPin);
   TEST_ASSERT_FALSE(config.estop.enabled);
   TEST_ASSERT_FALSE(config.estop.latching);  // OPENSHOCK_ESTOP_LATCHING is 0 on the host-test board
+  TEST_ASSERT_FALSE(config.lan.apiKeyEnabled);
+  TEST_ASSERT_TRUE(config.lan.apiKey.empty());
 }
 
 TEST_CASE("An empty store reads as the defaults and Init writes nothing", "[config][defaults]")
@@ -321,4 +323,16 @@ TEST_CASE("A stored access point SSID with '|' falls back to the default", "[con
   TEST_ASSERT_FALSE(Config::SetWiFiAccessPointSSID("My\r\nHub"));
   TEST_ASSERT_FALSE(Config::SetWiFiAccessPointSSID("My\tHub"));
   TEST_ASSERT_TRUE(AccessPoint::IsValidSSID("Caf\xC3\xA9 Hub"));
+}
+
+TEST_CASE("A partial LAN key write leaves the LAN API off", "[config][defaults]")
+{
+  WipeStore();
+  {
+    auto lan = Open(Keys::Ns::kLan);
+    TEST_ASSERT_TRUE(lan.SetU8(Keys::Lan::kKeyEnabled, 1));  // the power went before api_key was written
+    TEST_ASSERT_TRUE(lan.Commit());
+  }
+  Reload();
+  TEST_ASSERT_FALSE(Config::GetLanConfig().apiKeyEnabled);
 }

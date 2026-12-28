@@ -23,6 +23,7 @@ idf_component_register(
                "${_components}/core/src/wifi/WiFiConfig.cpp"
                "${_components}/core/src/wifi/WiFiCredentials.cpp"
                "${_components}/core/src/BackendConfig.cpp"
+               "${_components}/core/src/LanConfig.cpp"
                "${_components}/core/src/OtaUpdateConfig.cpp"
                "${_components}/captive_portal/src/captiveportal/CaptivePortalConfig.cpp"
                "${_components}/serial_console/src/SerialInputConfig.cpp"
@@ -34,7 +35,7 @@ idf_component_register(
   INCLUDE_DIRS "."
                "${_components}/config/include"                 # config/*.h
                "${_components}/device_control/include"         # radio/RFConfig.h, estop/EStopConfig.h
-               "${_components}/core/include"                   # wifi/WiFiConfig.h, BackendConfig.h, OtaUpdateConfig.h
+               "${_components}/core/include"                   # wifi/WiFiConfig.h, BackendConfig.h, OtaUpdateConfig.h, LanConfig.h
                "${_components}/captive_portal/include"         # captiveportal/CaptivePortalConfig.h
                "${_components}/serial_console/include"         # serial_console/SerialInputConfig.h
                "${_components}/chipset/include"                # Chipset.h
