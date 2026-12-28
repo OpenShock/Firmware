@@ -93,15 +93,14 @@ namespace OpenShock::CaptivePortal {
     std::vector<uint8_t> m_rxBuf;
 
     struct WsSend {
-      uint32_t session;  // kBroadcast for every client
+      uint32_t session;                                            // kBroadcast for every client
       bool binary;
-      uint8_t handled;   // Bit per client slot that is done with this message, so an interrupted broadcast can resume
+      uint32_t delivered[CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS] {};  // Last session served in each reusable slot
       std::vector<uint8_t> data;
     };
     static constexpr uint32_t kBroadcast = 0;
-    static_assert(CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS <= 8, "WsSend::handled has a bit per client");
 
-    bool deliver(WsSend& send);  // False when it stopped at a client that failed, with others possibly left
+    bool deliver(WsSend& send, TickType_t start);  // False if a later drain should resume this send
 
     // Sends waiting for the httpd task. httpd's own work mailbox is only a few slots deep (and shared with its
     // control messages), so it carries at most one pending drain request ("doorbell") instead of one per message.

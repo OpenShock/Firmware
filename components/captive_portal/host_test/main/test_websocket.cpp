@@ -3,6 +3,7 @@
 #include "captiveportal/WebSocketEndpoint.h"
 #include "fake_httpd.h"
 
+#include <freertos/task.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -96,6 +97,56 @@ TEST_CASE("A stalled client costs one send and no healthy client misses a messag
   FakeHttpd::RunAllWork();
   TEST_ASSERT_EQUAL_STRING(expected.c_str(), FakeHttpd::Sessions[9].sent.c_str());
   TEST_ASSERT_EQUAL_STRING(expected.c_str(), FakeHttpd::Sessions[11].sent.c_str());
+}
+
+TEST_CASE("A broadcast stops between recipients when shutdown starts", "[portal][ws]")
+{
+  auto endpoint = makeEndpoint();
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(9));
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(10));
+  FakeHttpd::Sessions[9].afterSend = [&endpoint] {
+    endpoint->beginStop();
+  };
+  TEST_ASSERT_TRUE(broadcast(*endpoint, 'A'));
+  FakeHttpd::RunAllWork();
+  TEST_ASSERT_EQUAL_STRING("RNA", FakeHttpd::Sessions[9].sent.c_str());
+  TEST_ASSERT_EQUAL_STRING("RN", FakeHttpd::Sessions[10].sent.c_str());
+}
+
+TEST_CASE("A slow successful send yields and resumes before the next message", "[portal][ws]")
+{
+  auto endpoint = makeEndpoint();
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(9));
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(10));
+  FakeHttpd::Sessions[9].afterSend = [] {
+    vTaskDelay(pdMS_TO_TICKS(300));
+  };
+  TEST_ASSERT_TRUE(broadcast(*endpoint, 'A'));
+  TEST_ASSERT_TRUE(broadcast(*endpoint, 'B'));
+  TEST_ASSERT_TRUE(FakeHttpd::RunWork());
+  FakeHttpd::Sessions[9].afterSend = nullptr;
+  TEST_ASSERT_EQUAL_STRING("RNA", FakeHttpd::Sessions[9].sent.c_str());
+  TEST_ASSERT_EQUAL_STRING("RN", FakeHttpd::Sessions[10].sent.c_str());
+  FakeHttpd::RunAllWork();
+  TEST_ASSERT_EQUAL_STRING("RNAB", FakeHttpd::Sessions[9].sent.c_str());
+  TEST_ASSERT_EQUAL_STRING("RNAB", FakeHttpd::Sessions[10].sent.c_str());
+}
+
+TEST_CASE("A replacement session in a previously served slot receives a resumed broadcast", "[portal][ws]")
+{
+  auto endpoint = makeEndpoint();
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(9));
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(10));
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(11));
+  FakeHttpd::Sessions[10].stalled = true;
+  TEST_ASSERT_TRUE(broadcast(*endpoint, 'A'));
+  TEST_ASSERT_TRUE(FakeHttpd::RunWork());
+  TEST_ASSERT_EQUAL_STRING("RNA", FakeHttpd::Sessions[9].sent.c_str());
+  FakeHttpd::Close(9);
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(9));
+  FakeHttpd::RunAllWork();
+  TEST_ASSERT_EQUAL_STRING("RNA", FakeHttpd::Sessions[9].sent.c_str());
+  TEST_ASSERT_EQUAL_STRING("RNA", FakeHttpd::Sessions[11].sent.c_str());
 }
 
 TEST_CASE("A close httpd had no room for is retried, and the client is not sent to meanwhile", "[portal][ws]")

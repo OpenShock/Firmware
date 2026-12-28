@@ -446,7 +446,7 @@ bool CaptivePortal::WebSocketEndpoint::queueSend(uint32_t session, bool binary, 
       OS_LOGW(TAG, "WebSocket send queue full, dropping message");
       return false;
     }
-    m_sendQueue.push_back(WsSend {.session = session, .binary = binary, .handled = 0, .data = std::vector<uint8_t>(data.begin(), data.end())});
+    m_sendQueue.push_back(WsSend {.session = session, .binary = binary, .data = std::vector<uint8_t>(data.begin(), data.end())});
   }
 
   scheduleDrain();
@@ -517,8 +517,8 @@ void CaptivePortal::WebSocketEndpoint::drainSends()
       m_sendQueue.pop_front();
     }
 
-    if (!deliver(send)) {
-      // That client cost a full send timeout: let httpd close it and see to anything else before the rest get theirs
+    if (!deliver(send, start)) {
+      // Yield to httpd without letting later messages overtake this broadcast.
       ScopedLock lock__(&m_sendMutex);
       m_sendQueue.push_front(std::move(send));
       break;
@@ -542,7 +542,7 @@ void CaptivePortal::WebSocketEndpoint::drainSends()
   scheduleDrain();
 }
 
-bool CaptivePortal::WebSocketEndpoint::deliver(WsSend& send)
+bool CaptivePortal::WebSocketEndpoint::deliver(WsSend& send, TickType_t start)
 {
   httpd_ws_frame_t frame = {};
   frame.final            = true;
@@ -551,20 +551,23 @@ bool CaptivePortal::WebSocketEndpoint::deliver(WsSend& send)
   frame.len              = send.data.size();
 
   for (uint8_t i = 0; i < CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS; ++i) {
-    const uint8_t bit = static_cast<uint8_t>(1u << i);
-    if ((send.handled & bit) != 0) {
-      continue;
+    if (m_stopping.load()) {
+      return true;  // Discard the rest of this message during shutdown.
     }
-    send.handled |= bit;
+    if (xTaskGetTickCount() - start >= pdMS_TO_TICKS(kDrainBudgetMs)) {
+      return false;
+    }
 
     int fd;
+    uint32_t session;
     {
       ScopedLock lock__(&m_clientsMutex);
       const WsClient& client = m_clients[i];
-      if (!client.used || client.dead || (send.session != kBroadcast && client.session != send.session)) {
+      if (!client.used || client.dead || send.delivered[i] == client.session || (send.session != kBroadcast && client.session != send.session)) {
         continue;
       }
-      fd = client.fd;
+      fd      = client.fd;
+      session = client.session;
     }
     // Clients come and go on this task only, so the fd is still this client's
     if (httpd_ws_get_fd_info(m_server, fd) != HTTPD_WS_CLIENT_WEBSOCKET) {
@@ -583,6 +586,7 @@ bool CaptivePortal::WebSocketEndpoint::deliver(WsSend& send)
       return false;
     }
 
+    send.delivered[i] = session;
     // httpd only counts inbound requests as activity, so a push-only WebSocket would look idle to the LRU purge.
     httpd_sess_update_lru_counter(m_server, fd);
   }
