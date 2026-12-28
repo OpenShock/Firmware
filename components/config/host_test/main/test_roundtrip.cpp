@@ -92,6 +92,25 @@ TEST_CASE("Whole-section setters round trip through the store", "[config][roundt
   AssertConfigEqual(sample, Snapshot());
 }
 
+TEST_CASE("LED JSON preserves 16-bit limits and defaults omitted fields after a restart", "[config][roundtrip][json]")
+{
+  InitWith(MakeSampleConfig());
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"led":{"mode":"off","monoNormalBrightness":65535,"rgbCriticalBrightness":0}})"));
+  const std::string json = Config::GetAsJSON(true);
+  TEST_ASSERT_NOT_EQUAL(std::string::npos, json.find(R"("led":)"));
+
+  // Drop the NVS cache before reinitializing the registry from emulated flash.
+  TEST_ASSERT_EQUAL(ESP_OK, nvs_flash_deinit_partition(Keys::kPartitionCfg));
+  Reload();
+  const auto led = Config::GetLedConfig();
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(LedMode::Off), static_cast<int>(led.mode));
+  TEST_ASSERT_EQUAL_UINT16(65535, led.monoNormalBrightness);
+  TEST_ASSERT_EQUAL_UINT16(0, led.rgbCriticalBrightness);
+  TEST_ASSERT_EQUAL_UINT16(CONFIG_OPENSHOCK_LED_MONO_CRITICAL_BRIGHTNESS, led.monoCriticalBrightness);
+  TEST_ASSERT_EQUAL_UINT16(CONFIG_OPENSHOCK_LED_RGB_NORMAL_BRIGHTNESS, led.rgbNormalBrightness);
+  TEST_ASSERT_EQUAL_STRING(json.c_str(), Config::GetAsJSON(true).c_str());
+}
+
 TEST_CASE("An unknown LED mode from a caller is reset to the default", "[config][roundtrip]")
 {
   InitDefault();
@@ -382,6 +401,19 @@ TEST_CASE("Access point setters refuse what WPA2 can't use", "[config][roundtrip
   TEST_ASSERT_TRUE(Config::GetWiFiAccessPointPassword().empty());
 }
 
+TEST_CASE("Access point resets restore the build defaults", "[config][roundtrip]")
+{
+  InitDefault();
+
+  TEST_ASSERT_TRUE(Config::SetWiFiAccessPointSSID("MyHubAP"));
+  TEST_ASSERT_TRUE(Config::SetWiFiAccessPointPassword("ap-s3cret!"));
+  TEST_ASSERT_TRUE(Config::ResetWiFiAccessPointSSID());
+  TEST_ASSERT_TRUE(Config::ResetWiFiAccessPointPassword());
+  Reload();
+  TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_AP_PREFIX, Config::GetWiFiAccessPointSSID().c_str());
+  TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_AP_PASSWORD, Config::GetWiFiAccessPointPassword().c_str());
+}
+
 TEST_CASE("The access point's name and password are saved together or not at all", "[config][roundtrip]")
 {
   InitDefault();
@@ -408,17 +440,4 @@ TEST_CASE("The access point's name and password are saved together or not at all
   TEST_ASSERT_TRUE(Config::SetWiFiAccessPoint(std::nullopt, ""));
   TEST_ASSERT_EQUAL_STRING("MyHubAP", Config::GetWiFiAccessPointSSID().c_str());
   TEST_ASSERT_TRUE(Config::GetWiFiAccessPointPassword().empty());
-}
-
-TEST_CASE("Access point resets restore the build defaults", "[config][roundtrip]")
-{
-  InitDefault();
-
-  TEST_ASSERT_TRUE(Config::SetWiFiAccessPointSSID("MyHubAP"));
-  TEST_ASSERT_TRUE(Config::SetWiFiAccessPointPassword("ap-s3cret!"));
-  TEST_ASSERT_TRUE(Config::ResetWiFiAccessPointSSID());
-  TEST_ASSERT_TRUE(Config::ResetWiFiAccessPointPassword());
-  Reload();
-  TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_AP_PREFIX, Config::GetWiFiAccessPointSSID().c_str());
-  TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_AP_PASSWORD, Config::GetWiFiAccessPointPassword().c_str());
 }

@@ -84,12 +84,25 @@ bool LedConfig::FromJSON(JSON::JsonView json)
     return false;
   }
 
-  monoCriticalBrightness = json["monoCriticalBrightness"].tryGetU16().value_or(kDefaultMonoCritBright);
-  monoNormalBrightness   = json["monoNormalBrightness"].tryGetU16().value_or(kDefaultMonoNormBright);
-  rgbCriticalBrightness  = json["rgbCriticalBrightness"].tryGetU16().value_or(kDefaultRgbCritBright);
-  rgbNormalBrightness    = json["rgbNormalBrightness"].tryGetU16().value_or(kDefaultRgbNormBright);
+  // An older export can omit a field. A present but invalid value must not silently
+  // replace the stored brightness with the build default.
+  const auto readBrightness = [json](const char* key, uint16_t& out, uint16_t fallback) {
+    const auto field = json[key];
+    if (!field.valid()) {
+      out = fallback;
+      return true;
+    }
+    const auto value = field.tryGetU16();
+    if (!value) {
+      OS_LOGE(TAG, "Invalid LED brightness for %s, expected an integer from 0 to 65535", key);
+      return false;
+    }
+    out = *value;
+    return true;
+  };
 
-  return true;
+  return readBrightness("monoCriticalBrightness", monoCriticalBrightness, kDefaultMonoCritBright) && readBrightness("monoNormalBrightness", monoNormalBrightness, kDefaultMonoNormBright)
+      && readBrightness("rgbCriticalBrightness", rgbCriticalBrightness, kDefaultRgbCritBright) && readBrightness("rgbNormalBrightness", rgbNormalBrightness, kDefaultRgbNormBright);
 }
 
 void LedConfig::ToJSON(json_gen_str_t* gen, const char* name, bool withSensitiveData) const
@@ -113,7 +126,7 @@ bool LedConfig::LoadNvs(const char* partition)
 
   uint8_t storedMode = std::to_underlying(kDefaultMode);
   bool ok            = Nvs::Load(*handle, kKeyMode, storedMode, storedMode) && Nvs::Load(*handle, kKeyMonoCrit, monoCriticalBrightness, kDefaultMonoCritBright) && Nvs::Load(*handle, kKeyMonoNorm, monoNormalBrightness, kDefaultMonoNormBright)
-         && Nvs::Load(*handle, kKeyRgbCrit, rgbCriticalBrightness, kDefaultRgbCritBright) && Nvs::Load(*handle, kKeyRgbNorm, rgbNormalBrightness, kDefaultRgbNormBright);
+                    && Nvs::Load(*handle, kKeyRgbCrit, rgbCriticalBrightness, kDefaultRgbCritBright) && Nvs::Load(*handle, kKeyRgbNorm, rgbNormalBrightness, kDefaultRgbNormBright);
   if (!ok) {
     return false;
   }
