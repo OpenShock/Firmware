@@ -52,22 +52,15 @@ RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
   , m_queueHandle(nullptr)
   , m_nextSeq(0)
   , m_rmtChannel(nullptr)
+  , m_channelOk(false)
   , m_rmtEncoder(nullptr)
   , m_task(TAG, "RFTransmitter task")
 {
   OS_LOGD(TAG, "[pin-%hhi] Creating RFTransmitter", m_txPin);
 
-  // 1 MHz resolution => 1 us tick (RF protocol timings are in microseconds).
-  rmt_tx_channel_config_t channelConfig = {
-    .gpio_num          = gpioPin,
-    .clk_src           = RMT_CLK_SRC_DEFAULT,
-    .resolution_hz     = 1'000'000,
-    .mem_block_symbols = SOC_RMT_MEM_WORDS_PER_CHANNEL,  // exactly 1 memory block
-    .trans_queue_depth = 4,
-  };
-  esp_err_t err = rmt_new_tx_channel(&channelConfig, &m_rmtChannel);
+  esp_err_t err = openChannel();
   if (err != ESP_OK) {
-    OS_LOGE(TAG, "[pin-%hhi] Failed to create RMT TX channel: %s", m_txPin, esp_err_to_name(err));
+    OS_LOGE(TAG, "[pin-%hhi] Failed to open RMT TX channel: %s", m_txPin, esp_err_to_name(err));
     destroy();
     return;
   }
@@ -76,13 +69,6 @@ RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
   err                                     = rmt_new_copy_encoder(&encoderConfig, &m_rmtEncoder);
   if (err != ESP_OK) {
     OS_LOGE(TAG, "[pin-%hhi] Failed to create RMT copy encoder: %s", m_txPin, esp_err_to_name(err));
-    destroy();
-    return;
-  }
-
-  err = rmt_enable(m_rmtChannel);
-  if (err != ESP_OK) {
-    OS_LOGE(TAG, "[pin-%hhi] Failed to enable RMT channel: %s", m_txPin, esp_err_to_name(err));
     destroy();
     return;
   }
@@ -197,14 +183,71 @@ void RFTransmitter::destroy()
     vQueueDelete(m_queueHandle);
     m_queueHandle = nullptr;
   }
-  if (m_rmtChannel != nullptr) {
-    rmt_disable(m_rmtChannel);
-    rmt_del_channel(m_rmtChannel);
-    m_rmtChannel = nullptr;
-  }
+  closeChannel();
   if (m_rmtEncoder != nullptr) {
     rmt_del_encoder(m_rmtEncoder);
     m_rmtEncoder = nullptr;
+  }
+}
+
+esp_err_t RFTransmitter::openChannel()
+{
+  // 1 MHz resolution => 1 us tick (RF protocol timings are in microseconds).
+  rmt_tx_channel_config_t channelConfig = {
+    .gpio_num          = m_txPin,
+    .clk_src           = RMT_CLK_SRC_DEFAULT,
+    .resolution_hz     = 1'000'000,
+    .mem_block_symbols = SOC_RMT_MEM_WORDS_PER_CHANNEL,  // exactly 1 memory block
+    .trans_queue_depth = 4,
+  };
+
+  esp_err_t err = rmt_new_tx_channel(&channelConfig, &m_rmtChannel);
+  if (err != ESP_OK) {
+    m_rmtChannel = nullptr;
+    return err;
+  }
+
+  err = rmt_enable(m_rmtChannel);
+  if (err != ESP_OK) {
+    closeChannel();
+    return err;
+  }
+
+  m_channelOk.store(true, std::memory_order_relaxed);
+  return ESP_OK;
+}
+
+void RFTransmitter::closeChannel()
+{
+  m_channelOk.store(false, std::memory_order_relaxed);
+  if (m_rmtChannel == nullptr) {
+    return;
+  }
+
+  rmt_disable(m_rmtChannel);  // Fails harmlessly on a channel that isn't enabled
+  esp_err_t err = rmt_del_channel(m_rmtChannel);
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "[pin-%hhi] Failed to delete RMT channel: %s", m_txPin, esp_err_to_name(err));
+  }
+  m_rmtChannel = nullptr;
+}
+
+// Aborts whatever is in flight and leaves a channel that works, or none (ok() is then false).
+void RFTransmitter::restartChannel()
+{
+  if (m_rmtChannel != nullptr) {
+    rmt_disable(m_rmtChannel);
+    esp_err_t err = rmt_enable(m_rmtChannel);
+    if (err == ESP_OK) {
+      return;
+    }
+    OS_LOGE(TAG, "[pin-%hhi] Failed to re-enable RMT channel, rebuilding it: %s", m_txPin, esp_err_to_name(err));
+    closeChannel();
+  }
+
+  esp_err_t err = openChannel();
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "[pin-%hhi] Failed to rebuild RMT channel: %s", m_txPin, esp_err_to_name(err));
   }
 }
 
@@ -241,14 +284,14 @@ static bool modifySequence(std::vector<Rmt::Sequence>& sequences, ShockerModelTy
 // Returns false if the frame didn't go out. A failing rmt_transmit returns at once, so on failure this blocks for a
 // growing back-off: the task runs above the network tasks and would otherwise spin, starving its core and flooding the
 // log. `failures` counts failures in a row and is reset by a success.
-static bool transmitSymbols(rmt_channel_handle_t channel, rmt_encoder_handle_t encoder, const rmt_symbol_word_t* symbols, size_t count, uint32_t& failures)
+bool RFTransmitter::transmitSymbols(const rmt_symbol_word_t* symbols, std::size_t count, uint32_t& failures)
 {
   rmt_transmit_config_t txConfig = {};
   txConfig.flags.eot_level       = 0;
 
-  esp_err_t err = rmt_transmit(channel, encoder, symbols, count * sizeof(rmt_symbol_word_t), &txConfig);
+  esp_err_t err = m_rmtChannel == nullptr ? ESP_ERR_INVALID_STATE : rmt_transmit(m_rmtChannel, m_rmtEncoder, symbols, count * sizeof(rmt_symbol_word_t), &txConfig);
   if (err == ESP_OK) {
-    err = rmt_tx_wait_all_done(channel, kRmtTimeoutMs);  // Blocks by itself, so no back-off needed on its failure
+    err = rmt_tx_wait_all_done(m_rmtChannel, kRmtTimeoutMs);  // Blocks by itself, so no back-off needed on its failure
     if (err == ESP_OK) {
       failures = 0;
       return true;
@@ -257,9 +300,8 @@ static bool transmitSymbols(rmt_channel_handle_t channel, rmt_encoder_handle_t e
       OS_LOGE(TAG, "rmt_tx_wait_all_done failed: %s", esp_err_to_name(err));
     }
     // The frame may still be in flight, reading `symbols`, which the caller is free to rewrite or free once this
-    // returns. Disabling the channel aborts it; enable it again for the next frame.
-    rmt_disable(channel);
-    rmt_enable(channel);
+    // returns. Restarting the channel aborts it.
+    restartChannel();
     return false;
   }
 
@@ -274,11 +316,12 @@ static bool transmitSymbols(rmt_channel_handle_t channel, rmt_encoder_handle_t e
 // Sends one frame for the sequence at `cursor` (its payload, or its terminator once it expired) and advances the cursor
 // round-robin. One frame per call lets the task check its queue between frames instead of between whole rounds, so a
 // new command or Stop waits at most one frame rather than a frame per active shocker.
-static void writeNextFrame(rmt_channel_handle_t channel, rmt_encoder_handle_t encoder, std::vector<Rmt::Sequence>& sequences, std::size_t& cursor, uint32_t& failures)
+void RFTransmitter::writeNextFrame(std::vector<Rmt::Sequence>& sequences, std::size_t& cursor, uint32_t& failures)
 {
   if (failures >= kMaxConsecutiveFailures) {
-    // Nothing is getting out; dropping them beats retrying forever. New commands get a fresh run.
+    // Nothing is getting out; dropping them beats retrying forever. New commands get a fresh run on a restarted channel.
     OS_LOGE(TAG, "RMT keeps failing, dropping %zu pending sequences", sequences.size());
+    restartChannel();
     sequences.clear();
     failures = 0;
     cursor   = 0;
@@ -303,7 +346,7 @@ static void writeNextFrame(rmt_channel_handle_t channel, rmt_encoder_handle_t en
 
   if (timeToLive > 0) {
     // Send the command
-    transmitSymbols(channel, encoder, seq.payload(), seq.size(), failures);
+    transmitSymbols(seq.payload(), seq.size(), failures);
     ++cursor;
     return;
   }
@@ -323,7 +366,7 @@ static void writeNextFrame(rmt_channel_handle_t channel, rmt_encoder_handle_t en
 
   // Send the termination sequence to stop the shocker. Only a terminator that went out counts: after a failure it is
   // retried on its next turn, and kMaxConsecutiveFailures bounds the retries.
-  if (transmitSymbols(channel, encoder, seq.terminator(), seq.size(), failures)) {
+  if (transmitSymbols(seq.terminator(), seq.size(), failures)) {
     seq.markTerminatorSent();
   }
   ++cursor;
@@ -342,7 +385,7 @@ void RFTransmitter::TransmitTask()
   std::vector<std::pair<uint32_t, uint32_t>> stops;
   // On the task watchdog only while it has frames to send: idle, it blocks on its queue indefinitely
   TaskUtils::TaskWatchdog watchdog(false);
-  while (true) {
+  while (!m_task.stopRequested()) {
     if (sequences.empty()) {
       watchdog.unsubscribe();
     }
@@ -352,7 +395,7 @@ void RFTransmitter::TransmitTask()
     bool drained = true;
     while (xQueueReceive(m_queueHandle, &cmd, sequences.empty() ? portMAX_DELAY : 0) == pdTRUE) {
       // Destroy task if we receive destroy command
-      if ((cmd.flags & kFlagDeleteTask) != 0) {
+      if ((cmd.flags & kFlagDeleteTask) != 0 || m_task.stopRequested()) {
         return;
       }
 
@@ -423,7 +466,14 @@ void RFTransmitter::TransmitTask()
     // command stop() queues.
     if (!sequences.empty() && !m_task.stopRequested()) {
       watchdog.feed();
-      writeNextFrame(m_rmtChannel, m_rmtEncoder, sequences, cursor, rmtFailures);
+      // Recover before checking the E-Stop and the frame deadline.
+      if (m_rmtChannel == nullptr && rmtFailures < kMaxConsecutiveFailures) {
+        restartChannel();
+        if (m_task.stopRequested()) {
+          return;
+        }
+      }
+      writeNextFrame(sequences, cursor, rmtFailures);
     }
   }
 }

@@ -12,6 +12,8 @@ idf_component_register(
                "test_estop_state_machine.cpp"
                "test_rf_transmitter.cpp"
                "test_command_handler.cpp"
+               "test_command_handler_init.cpp"
+               "fresh_command_handler.cpp"  # CommandHandler.cpp again, renamed, so its Init() can run more than once
                "../../src/CommandHandler.cpp"
                "../../src/radio/RFTransmitter.cpp"
                "../../../common/src/SimpleMutex.cpp"
