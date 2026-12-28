@@ -4,6 +4,6 @@ kind: fixed
 Wait for current hub settings before enabling portal controls
 
 ## Release Note
-Portal reconnects and LED controls
+Setup controls wait for the hub to reconnect
 
-The portal shows when the hub goes offline and asks for a reload when the page and firmware speak different protocol versions. Brightness changes can be saved again after an LED test. Returning a slider to its saved position clears the edit.
+The portal disables controls until it receives current settings from the hub. It explains how to reconnect, when to reload after an update, and what to do if the hub cannot close the portal after setup.

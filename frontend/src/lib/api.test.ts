@@ -54,6 +54,19 @@ it('does not retry when the portal is set to stay open', async () => {
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
+it('limits each close attempt even if the hub never replies', async () => {
+  fetchMock.mockImplementation(
+    (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('Timed out')));
+      })
+  );
+  const result = closePortal();
+  await vi.advanceTimersByTimeAsync(17_000);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(await result).toBe('unreachable');
+});
+
 it('retries closing the portal and tells why it failed', async () => {
   const run = async () => {
     const result = closePortal();

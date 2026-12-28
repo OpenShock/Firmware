@@ -20,8 +20,10 @@ function memoryStorage(): Storage {
 function isUsable(name: 'localStorage' | 'sessionStorage'): boolean {
   try {
     const probe = '__storage_probe__';
-    window[name].setItem(probe, probe);
-    window[name].removeItem(probe);
+    const storage = window[name];
+    const existing = storage.getItem(probe);
+    storage.setItem(probe, existing ?? probe);
+    if (existing === null) storage.removeItem(probe);
     return true;
   } catch {
     return false; // Blocked, missing (null) or full

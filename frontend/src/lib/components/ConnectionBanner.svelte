@@ -12,15 +12,19 @@
 
 <!-- Always present, so screen readers announce what appears in it -->
 <div role="status" class="sticky bottom-0 z-40 mt-auto">
-  {#if hubState.incompatible}
+  {#if hubState.incompatible || hubState.handshakeRefused}
     <div
       class="border-warning/30 bg-background flex flex-wrap items-center justify-center gap-3 border-t p-3"
     >
       <TriangleAlert class="text-warning h-5 w-5 shrink-0" />
       <p class="max-w-xl min-w-0 flex-1 text-sm">
-        <strong>This page and the hub's firmware don't match.</strong>
-        The hub was probably updated while the page was open: reload it. If this comes back, close other
-        tabs with this portal, and finish or repeat the firmware update.
+        {#if hubState.incompatible}
+          <strong>This page and the hub's firmware don't match.</strong>
+          Reload the page to use the current firmware.
+        {:else}
+          <strong>The hub is reachable but the connection failed.</strong>
+          Close other portal tabs. If the hub was updated, reload this page.
+        {/if}
       </p>
       <Button size="sm" onclick={onReload}>Reload</Button>
     </div>

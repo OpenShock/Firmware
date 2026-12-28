@@ -64,6 +64,7 @@ export class HubStateStore {
   connected = $state(false);
   // The hub is there, but its firmware speaks another protocol version than this page
   incompatible = $state(false);
+  handshakeRefused = $state(false);
 
   accountLinked = $state(false);
   hasPredefinedPins = $state(false);

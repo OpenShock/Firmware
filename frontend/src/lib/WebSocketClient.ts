@@ -128,20 +128,20 @@ export class WebSocketClient {
     }, READY_TIMEOUT_MS);
   }
   public Disconnect() {
+    if (this.ConnectionState === ConnectionState.DISCONNECTING) return;
     this.#autoReconnect = false;
+    this.#refusals = 0;
     this.clearTimers();
 
-    const connectionState = this.ConnectionState;
-    if (
-      connectionState === ConnectionState.DISCONNECTED ||
-      connectionState === ConnectionState.DISCONNECTING
-    ) {
-      return;
-    }
+    if (this.ConnectionState === ConnectionState.DISCONNECTED) return;
     this.ConnectionState = ConnectionState.DISCONNECTING;
 
     if (this.#socket) {
       try {
+        // Only the close event may finish shutdown. Ignore queued Ready frames and errors.
+        this.#socket.onopen = null;
+        this.#socket.onmessage = null;
+        this.#socket.onerror = null;
         this.#socket.close();
         this.#abortTimer = setTimeout(() => {
           this.#abortTimer = null;
@@ -210,13 +210,13 @@ export class WebSocketClient {
     }
 
     this.#opened = true;
+    hubState.handshakeRefused = false;
     this.#refusals = 0;
 
     // Browsers fail the handshake themselves when the hub doesn't pick the subprotocol; this is for any that don't
     if (this.#socket.protocol !== WS_SUBPROTOCOL) this.MarkIncompatible();
 
-    // Not connected yet: a hub whose client table is full completes the handshake too, then closes. Only the Ready
-    // message ends an outage, or every such attempt would restart the backoff.
+    // Only Ready ends an outage, so a dropped connection cannot restart the backoff.
   }
 
   /** For the message handler: the hub's Ready message was applied. */
@@ -242,6 +242,11 @@ export class WebSocketClient {
   }
 
   private handleClose(ev: CloseEvent) {
+    if (!this.#autoReconnect) {
+      this.clearTimers();
+      this.AbortWebSocket();
+      return;
+    }
     if (ev.wasClean) {
       console.log('[WS] Received disconnect: ', ev.reason);
       this.ReconnectIfWanted();
@@ -274,7 +279,8 @@ export class WebSocketClient {
     this.#checkingReachable = false;
     // A handshake went through, or Disconnect() was called, in the meantime
     if (this.#refusals === 0 || !this.#autoReconnect) return;
-    hubState.incompatible = reachable;
+    // HTTP reachability cannot distinguish a full client table from a protocol mismatch.
+    hubState.handshakeRefused = reachable;
   }
 
   private observeBrowser() {

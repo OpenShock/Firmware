@@ -149,6 +149,34 @@ describe('readiness', () => {
     expect(client.Send('x')).toBe(true);
   });
 
+  it('ignores late Ready during an intentional disconnect', async () => {
+    client.Connect();
+    FakeWebSocket.last.open();
+    const epoch = hubState.connectionEpoch;
+    client.Disconnect();
+    client.Disconnect();
+    FakeWebSocket.last.receive(readyMessage());
+    expect(hubState.connectionEpoch).toBe(epoch);
+    expect(hubState.connected).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(client.ConnectionState).toBe(ConnectionState.DISCONNECTED);
+    expect(FakeWebSocket.all).toHaveLength(1);
+  });
+
+  it('does not report an outage when an intentional close fails', () => {
+    connectReady();
+    client.Disconnect();
+    FakeWebSocket.last.fail();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(client.ConnectionState).toBe(ConnectionState.DISCONNECTED);
+  });
+
+  it('clears old pin choices when the next Ready omits them', () => {
+    hubState.gpioValidInputs = new Int8Array([34]);
+    connectReady();
+    expect(hubState.gpioValidInputs).toHaveLength(0);
+  });
+
   it('gives up on a hub that never gets ready', async () => {
     client.Connect();
     FakeWebSocket.last.open();
@@ -197,7 +225,7 @@ describe('backoff', () => {
 });
 
 describe('protocol mismatch', () => {
-  it('is reported when the hub answers HTTP but refuses the handshake', async () => {
+  it('distinguishes repeated refusals from a confirmed version mismatch', async () => {
     fetchMock.mockImplementation(async () => new Response('{}'));
     client.Connect();
     FakeWebSocket.last.fail();
@@ -206,9 +234,11 @@ describe('protocol mismatch', () => {
 
     FakeWebSocket.last.fail();
     await nextAttempt();
-    expect(hubState.incompatible).toBe(true);
+    expect(hubState.handshakeRefused).toBe(true);
+    expect(hubState.incompatible).toBe(false);
 
     FakeWebSocket.last.open();
+    expect(hubState.handshakeRefused).toBe(false);
     FakeWebSocket.last.receive(readyMessage());
     expect(hubState.incompatible).toBe(false);
   });

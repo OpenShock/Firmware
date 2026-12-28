@@ -52,6 +52,16 @@ describe('storage', () => {
     colorScheme.dispose();
   });
 
+  it('preserves an existing value under the storage probe key', async () => {
+    localStorage.setItem('__storage_probe__', 'existing');
+    try {
+      await import('./browserFallbacks.js');
+      expect(localStorage.getItem('__storage_probe__')).toBe('existing');
+    } finally {
+      localStorage.removeItem('__storage_probe__');
+    }
+  });
+
   it('leaves working storage alone', async () => {
     const before = window.localStorage;
     await import('./browserFallbacks.js');

@@ -1,6 +1,7 @@
 import { getApiBaseUrl } from '#lib/utils/localRedirect.js';
 
 const ATTEMPTS = 3;
+const ATTEMPT_TIMEOUT_MS = 5000;
 const RETRY_DELAY_MS = 1000;
 
 /**
@@ -26,8 +27,13 @@ export async function closePortal(): Promise<ClosePortalResult> {
   let result: ClosePortalResult = 'unreachable';
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
     try {
-      const res = await fetch(getApiBaseUrl() + '/api/portal/close', { method: 'POST' });
+      const res = await fetch(getApiBaseUrl() + '/api/portal/close', {
+        method: 'POST',
+        signal: controller.signal,
+      });
       if (res.ok) return 'closing';
       // Retried too: the transmitter is briefly gone while its pin is being changed
       const code = await errorCode(res);
@@ -35,6 +41,8 @@ export async function closePortal(): Promise<ClosePortalResult> {
       result = code === 'RfUnavailable' ? 'rf-unavailable' : 'refused';
     } catch {
       result = 'unreachable';
+    } finally {
+      clearTimeout(timeout);
     }
   }
   return result;

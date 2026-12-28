@@ -33,30 +33,24 @@ PayloadHandlers[HubToLocalMessagePayload.ReadyMessage] = (cli, msg) => {
   const gpioValidInputs = payload.gpioValidInputsArray();
   const gpioValidOutputs = payload.gpioValidOutputsArray();
 
-  // A (re)connect starts from a clean slate: the hub re-sends its full network list after Ready, and anything
-  // that changed while the socket was down would otherwise linger.
-  hubState.clearWifiNetworks();
-  hubState.wifiScanStatus = null;
-
   const connectedWifi = payload.connectedWifi();
   const connectedSSID = connectedWifi?.ssid();
   const connectedBSSID = connectedWifi?.bssid();
-  hubState.setConnectedWifiNetwork(
+  const network =
     connectedWifi && connectedSSID && connectedBSSID
       ? mapWifiNetwork(connectedWifi, connectedSSID, connectedBSSID)
-      : null
-  );
-  hubState.accountLinked = payload.accountLinked();
+      : null;
+  const accountLinked = payload.accountLinked();
+
+  // Ready replaces the previous connection's snapshot, including empty GPIO lists.
+  hubState.clearWifiNetworks();
+  hubState.wifiScanStatus = null;
+  hubState.setConnectedWifiNetwork(network);
+  hubState.accountLinked = accountLinked;
   hubState.config = config;
+  hubState.gpioValidInputs = gpioValidInputs ?? new Int8Array();
+  hubState.gpioValidOutputs = gpioValidOutputs ?? new Int8Array();
   hubState.connectionEpoch++;
-
-  if (gpioValidInputs) {
-    hubState.gpioValidInputs = gpioValidInputs;
-  }
-
-  if (gpioValidOutputs) {
-    hubState.gpioValidOutputs = gpioValidOutputs;
-  }
 
   cli.MarkReady();
 
