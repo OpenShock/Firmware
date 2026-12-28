@@ -165,6 +165,7 @@ TEST_CASE("A close httpd had no room for is retried, and the client is not sent 
   FakeHttpd::WorkCapacity = 8;
   endpoint->retryDrain();
   FakeHttpd::RunAllWork();
+  TEST_ASSERT_EQUAL(1, FakeHttpd::Released.size());
   TEST_ASSERT_EQUAL(0, FakeHttpd::Sessions.size());
   endpoint->retryDrain();
   TEST_ASSERT_EQUAL(0, FakeHttpd::PendingWork());
@@ -210,6 +211,7 @@ TEST_CASE("A client that can't be greeted is closed and gives its slot back", "[
   auto endpoint = makeEndpoint();
   TEST_ASSERT_FALSE(FakeHttpd::Connect(10, true));
   TEST_ASSERT_FALSE(endpoint->hasClients());
+  TEST_ASSERT_EQUAL(1, FakeHttpd::Released.size());
 }
 
 TEST_CASE("A queued reply does not reach the next client on the same fd and slot", "[portal][ws]")
