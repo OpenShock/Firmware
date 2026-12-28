@@ -2,9 +2,9 @@
 
 #include "serialization/WSLocal.h"
 
-#include "Chipset.h"
 #include "estop/EStopConfig.h"
 #include "OtaUpdateConfig.h"
+#include "PinOwnership.h"
 #include "radio/RFConfig.h"
 #include "util/HexUtils.h"
 #include "wifi/AccessPoint.h"
@@ -113,10 +113,11 @@ bool Local::SerializeReadyMessage(const WiFiNetwork* connectedNetwork, bool acco
     fbsNetwork = createWiFiNetwork(builder, *connectedNetwork);
   }
 
-  auto inputPins       = OpenShock::GetValidInputPinsVector();
+  const auto pins      = OpenShock::PinOwnership::Read();
+  auto inputPins       = pins.AvailablePins(OpenShock::PinOwnership::Role::EStop);
   auto inputPinsOffset = builder.CreateVector(inputPins);
 
-  auto outputPins       = OpenShock::GetValidOutputPinsVector();
+  auto outputPins       = pins.AvailablePins(OpenShock::PinOwnership::Role::RfTx);
   auto outputPinsOffset = builder.CreateVector(outputPins);
 
   // Only what the portal shows. The whole config has no wire form, and secrets never go into this message.

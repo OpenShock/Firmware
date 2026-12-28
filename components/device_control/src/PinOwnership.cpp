@@ -2,32 +2,51 @@
 
 #include "PinOwnership.h"
 
-#include "BoardDescriptor.h"
 #include "CommandHandler.h"
 #include "estop/EStopConfig.h"
+#include "PinPolicy.h"
 #include "radio/RFConfig.h"
 
 using namespace OpenShock;
 
 static SimpleMutex s_pinMutex = {};
 
-static bool isLedPin(gpio_num_t pin)
-{
-  const auto& board = Board::Get();
-  return pin == board.ledGpio || pin == board.ws2812bGpio;
-}
-
 SimpleMutex& PinOwnership::Lock()
 {
   return s_pinMutex;
 }
 
-bool PinOwnership::IsReservedForRf(gpio_num_t pin)
+PinOwnership::Snapshot PinOwnership::ReadLocked()
 {
-  return pin != GPIO_NUM_NC && (isLedPin(pin) || pin == Config::GetEStopGpioPin());
+  return {Config::GetRFConfigTxPin(), Config::GetEStopGpioPin(), CommandHandler::GetLiveRfTxPin(), LiveEStopLocked()};
 }
 
-bool PinOwnership::IsReservedForEStop(gpio_num_t pin)
+PinOwnership::Snapshot PinOwnership::Read()
 {
-  return pin != GPIO_NUM_NC && (isLedPin(pin) || pin == CommandHandler::GetRfTxPin() || pin == Config::GetRFConfigTxPin());
+  ScopedLock lock(&Lock());
+  return ReadLocked();
+}
+
+PinOwnership::Status PinOwnership::Snapshot::Check(Role role, gpio_num_t pin) const
+{
+  return CheckPin(*this, role, pin);
+}
+
+PinOwnership::Status PinOwnership::Snapshot::CheckEStopAtBoot() const
+{
+  auto boot    = *this;
+  boot.savedRf = GPIO_NUM_NC;
+  return boot.Check(Role::EStop, savedEStop);
+}
+
+std::vector<int8_t> PinOwnership::Snapshot::AvailablePins(Role role) const
+{
+  std::vector<int8_t> pins;
+  pins.reserve(GPIO_NUM_MAX);
+  for (int8_t pin = 0; pin < GPIO_NUM_MAX; ++pin) {
+    if (Check(role, static_cast<gpio_num_t>(pin)) == Status::Available) {
+      pins.push_back(pin);
+    }
+  }
+  return pins;
 }

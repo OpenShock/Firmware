@@ -11,7 +11,7 @@ using namespace OpenShock;
 namespace {
   const gpio_num_t kInputOnlyPin = static_cast<gpio_num_t>(34);
   const gpio_num_t kDefaultPin   = static_cast<gpio_num_t>(25);
-  const gpio_num_t kFreePin      = static_cast<gpio_num_t>(13);
+  const gpio_num_t kFreePin      = static_cast<gpio_num_t>(26);  // 13 and 14 belong to the real E-Stop fixture
 
   // A hub about to boot, with this board default and saved pin
   struct Hub {
@@ -120,4 +120,14 @@ TEST_CASE("Init still fails when the transmitter can't be created", "[device_con
   Hub hub(kDefaultPin, kDefaultPin);
   HostFake::FailRmtChannel = true;
   TEST_ASSERT_FALSE(FreshCommandHandler::Init());
+}
+
+TEST_CASE("An outstanding sender prevents releasing the RF pin", "[device_control][command][init]")
+{
+  Hub hub(GPIO_NUM_4, GPIO_NUM_4);
+  TEST_ASSERT_TRUE(FreshCommandHandler::Init());
+  TEST_ASSERT_EQUAL(SetGPIOResultCode::InternalError, FreshCommandHandler::MoveWhileSending(GPIO_NUM_25));
+  TEST_ASSERT_TRUE(FreshCommandHandler::Ok());
+  TEST_ASSERT_EQUAL(GPIO_NUM_4, HostFake::RfConfig.txPin);
+  TEST_ASSERT_EQUAL(SetGPIOResultCode::Success, FreshCommandHandler::SetRfTxPin(GPIO_NUM_25));
 }

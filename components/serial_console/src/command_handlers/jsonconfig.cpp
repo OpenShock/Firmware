@@ -1,6 +1,7 @@
 #include "serial_console/command_handlers/common.h"
 
 #include "config/Store.h"
+#include "PinOwnership.h"
 
 static void handleJsonConfigCommand(std::string_view arg, bool isAutomated)
 {
@@ -12,7 +13,12 @@ static void handleJsonConfigCommand(std::string_view arg, bool isAutomated)
     return;
   }
 
-  OpenShock::SerialCmds::ReportSavedAndRestart(OpenShock::Config::SaveFromJSON(arg));
+  bool saved;
+  {
+    OpenShock::ScopedLock lock(&OpenShock::PinOwnership::Lock());
+    saved = OpenShock::Config::SaveFromJSON(arg);
+  }
+  OpenShock::SerialCmds::ReportSavedAndRestart(saved);
 }
 
 OpenShock::SerialCmds::CommandGroup OpenShock::SerialCmds::CommandHandlers::JsonConfigHandler()

@@ -11,3 +11,9 @@ void OpenShock::FreshCommandHandler::SimulateRestart()
   DestroyTransmitter();
   s_initialized = false;
 }
+
+OpenShock::SetGPIOResultCode OpenShock::FreshCommandHandler::MoveWhileSending(gpio_num_t pin)
+{
+  auto sender = GetTransmitter();
+  return SetRfTxPin(pin);
+}

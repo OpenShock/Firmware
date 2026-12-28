@@ -12,6 +12,7 @@
 namespace OpenShock::FreshCommandHandler {
   [[nodiscard]] bool Init();
   bool Ok();
+  SetGPIOResultCode MoveWhileSending(gpio_num_t pin);
   SetGPIOResultCode SetRfTxPin(gpio_num_t txPin);
   bool HandleCommand(ShockerModelType shockerModel, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs);
 
