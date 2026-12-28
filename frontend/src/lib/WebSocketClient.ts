@@ -12,6 +12,12 @@ export enum ConnectionState {
 
 export type ConnectionStateChangeHandler = (state: ConnectionState) => void;
 
+/**
+ * Names the message layout. It changes whenever that breaks, so that a page left open across a firmware update (or a
+ * rollback) is refused instead of misreading the other version's messages. Must match WebSocketEndpoint.cpp.
+ */
+export const WS_SUBPROTOCOL = 'flatbuffers.v2';
+
 const RECONNECT_DELAY_MIN_MS = 200;
 const RECONNECT_DELAY_MAX_MS = 5000;
 
@@ -70,7 +76,7 @@ export class WebSocketClient {
     }
 
     // The firmware serves /ws from the same HTTP server as the page (port 80).
-    this.#socket = new WebSocket(`ws://${hostname}/ws`, 'flatbuffers');
+    this.#socket = new WebSocket(`ws://${hostname}/ws`, WS_SUBPROTOCOL);
     this.#socket.binaryType = 'arraybuffer';
     this.#socket.onopen = this.handleOpen.bind(this);
     this.#socket.onclose = this.handleClose.bind(this);
