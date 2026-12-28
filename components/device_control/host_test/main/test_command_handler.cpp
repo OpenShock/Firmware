@@ -447,6 +447,36 @@ TEST_CASE("CommandHandler doesn't wait for a full keep-alive queue", "[device_co
   HostFake::RunTask(transmitTask(), kBudget);
 }
 
+TEST_CASE("CommandHandler keep-alive forgets shockers after an e-stop it never saw", "[device_control][command][keepalive][estop]")
+{
+  resetCommandHandler();
+  QueueHandle_t rfQueue = HostFake::NewestQueue();
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(true));
+  TaskHandle_t keepAlive = HostFake::FindTask("KeepAliveTask");
+
+  TEST_ASSERT_TRUE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 10, 100));
+  HostFake::RunTask(transmitTask(), kBudget);
+  HostFake::EStopped = true;
+  HostFake::EStopped = false;
+  TEST_ASSERT_FALSE(runKeepAliveUntil(keepAlive, rfQueue, HostFake::Now + 2 * kKeepAliveMs));
+
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
+}
+
+TEST_CASE("CommandHandler keep-alive stays as it was when saving fails", "[device_control][command][keepalive]")
+{
+  resetCommandHandler();
+
+  HostFake::FailKeepAliveSave = true;
+  TEST_ASSERT_FALSE(CommandHandler::SetKeepAliveEnabled(true));
+  TEST_ASSERT_NULL(HostFake::FindTask("KeepAliveTask"));
+  HostFake::FailKeepAliveSave = false;
+
+  HostFake::FailTaskCreate = true;
+  TEST_ASSERT_FALSE(CommandHandler::SetKeepAliveEnabled(true));
+  TEST_ASSERT_FALSE(HostFake::RfConfig.keepAliveEnabled);
+}
+
 TEST_CASE("CommandHandler keep-alive doesn't cut into a command it was never told about", "[device_control][command][keepalive]")
 {
   resetCommandHandler();
@@ -475,4 +505,15 @@ TEST_CASE("CommandHandler keep-alive doesn't cut into a command it was never tol
   }
 
   TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
+}
+
+TEST_CASE("CommandHandler rejects a stale batch even after the E-Stop clears", "[device_control][command]")
+{
+  resetCommandHandler();
+  const auto before  = HostFake::EStopped.count();
+  HostFake::EStopped = true;
+  HostFake::EStopped = false;
+  TEST_ASSERT_FALSE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 20, 300, before));
+  TEST_ASSERT_TRUE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 20, 300, HostFake::EStopped.count()));
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
 }

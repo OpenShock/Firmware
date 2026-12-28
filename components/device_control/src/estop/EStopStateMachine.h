@@ -16,7 +16,8 @@ namespace OpenShock {
   ///
   ///        Latching mode (latching == true), for a switch that mechanically stays engaged (e.g. twist-to-release mushroom button):
   ///          Idle -> engage -> Active -> disengage -> Idle
-  ///          A software triggered (or restored) E-Stop is cleared by cycling the switch: engage, then disengage.
+  ///          A software triggered (or restored) E-Stop is cleared by cycling the switch: engage, then disengage. Only a
+  ///          full debounce of engaged samples taken after the trigger counts as engaging, so noise can't clear it.
   class EStopStateMachine {
   public:
     static constexpr int64_t kHoldToClearTime = 5000;
@@ -26,7 +27,8 @@ namespace OpenShock {
     static_assert(kCheckCount >= 1 && kCheckCount <= 16, "the debounce history holds 16 samples");
     static constexpr uint16_t kCheckMask = 0xFFFF >> ((sizeof(uint16_t) * 8) - kCheckCount);                                                                // Mask to check only last kCheckCount bits within history
 
-    // Grace period after deactivation (prevents immediate re-trigger on release bounce/EMI)
+    // Momentary mode: grace period after deactivation (prevents immediate re-trigger on release bounce/EMI). Latching
+    // mode has none: a switch pushed back in must work at once, and a bounce there clears itself on release.
     static constexpr int64_t kRearmGraceTime = 250;  // tune as needed
 
     explicit EStopStateMachine(bool latching = false) noexcept
@@ -48,6 +50,7 @@ namespace OpenShock {
       m_state         = EStopState::Active;
       m_rearmBlocked  = false;
       m_switchEngaged = false;
+      m_engagedCount  = 0;
 
       // Do not modify history/lastBtnState here; rely on physical button state
       // on subsequent samples.
@@ -64,6 +67,12 @@ namespace OpenShock {
       bool btnState    = (m_history & kCheckMask) != kCheckMask;  // true == pressed
       bool pressedEdge = (btnState && !m_lastBtnState);
       m_lastBtnState   = btnState;
+
+      if (level != 0) {
+        m_engagedCount = 0;
+      } else if (m_engagedCount < kCheckCount) {
+        ++m_engagedCount;
+      }
 
       switch (m_state) {
         case EStopState::Idle:
@@ -88,9 +97,9 @@ namespace OpenShock {
 
         case EStopState::Active:
           if (m_latching) {
-            if (btnState) {
+            if (m_engagedCount >= kCheckCount) {
               m_switchEngaged = true;
-            } else if (m_switchEngaged) {  // switch disengaged -> clear E-Stop
+            } else if (!btnState && m_switchEngaged) {  // switch disengaged -> clear E-Stop
               clear(now);
             }
             break;
@@ -127,7 +136,7 @@ namespace OpenShock {
       m_activatedAt = 0;
 
       // Start grace period to prevent immediate re-trigger.
-      m_rearmBlocked = true;
+      m_rearmBlocked = !m_latching;
       m_rearmAt      = now + kRearmGraceTime;
     }
 
@@ -147,7 +156,9 @@ namespace OpenShock {
     // Debounced button state: true == pressed, false == released
     bool m_lastBtnState = false;
 
-    // Latching mode: whether the switch has been seen engaged since the E-Stop became active
+    // Latching mode: whether the switch has been seen engaged since the E-Stop became active (or was last triggered)
     bool m_switchEngaged = false;
+    // Pressed samples in a row since the last trigger, capped at kCheckCount
+    uint32_t m_engagedCount = 0;
   };
 }  // namespace OpenShock

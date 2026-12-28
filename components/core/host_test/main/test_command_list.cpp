@@ -1,7 +1,8 @@
-// Shocker command lists as they arrive on the gateway and local websockets: a list runs whole, or not at all.
+// Shocker command lists as they arrive on the gateway and local websockets: oversize lists are rejected before dispatch.
 #include "unity.h"
 
 #include "CommandHandler.h"
+#include "estop/EStopManager.h"
 #include "message_handlers/impl/WSGateway.h"
 #include "message_handlers/WebSocket.h"
 #include "serialization/_fbs/GatewayToHubMessage_generated.h"
@@ -25,8 +26,26 @@ static const std::size_t kMaxCommands = CONFIG_OPENSHOCK_RF_QUEUE_SIZE;
 
 static std::vector<uint16_t> s_handledIds;
 
-bool CommandHandler::HandleCommand(ShockerModelType, uint16_t shockerId, ShockerCommandType, uint8_t, uint16_t)
+static uint32_t s_activations    = 0;
+static bool s_tripDuringDispatch = false;
+
+uint32_t EStopManager::ActivationCount()
 {
+  return s_activations;
+}
+bool EStopManager::IsEStopped()
+{
+  return false;
+}
+
+bool CommandHandler::HandleCommand(ShockerModelType, uint16_t shockerId, ShockerCommandType, uint8_t, uint16_t, uint32_t estopCount)
+{
+  if (estopCount != s_activations) {
+    return false;
+  }
+  if (s_tripDuringDispatch) {
+    ++s_activations;
+  }
   s_handledIds.push_back(shockerId);
   return true;
 }
@@ -107,4 +126,16 @@ TEST_CASE("Gateway command lists over the limit run nothing", "[core][command_li
 TEST_CASE("Local command lists over the limit run nothing", "[core][command_list]")
 {
   checkLimit(sendLocal);
+}
+
+TEST_CASE("A short E-Stop cancels the remainder of both local and gateway command lists", "[core][command_list]")
+{
+  for (auto send : {sendGateway, sendLocal}) {
+    s_tripDuringDispatch = true;
+    send(3, false);
+    s_tripDuringDispatch = false;
+    TEST_ASSERT_EQUAL(1, s_handledIds.size());
+    send(3, false);
+    TEST_ASSERT_EQUAL(3, s_handledIds.size());
+  }
 }

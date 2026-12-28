@@ -2,6 +2,7 @@
 
 #include "enums/ShockerCommandType.h"
 #include "enums/ShockerModelType.h"
+#include "estop/EStopManager.h"
 #include "OpenShock.h"
 #include "util/ManagedTask.h"
 
@@ -36,7 +37,9 @@ namespace OpenShock {
 
     /// @param overwriteExisting Replace what the shocker is being sent. False drops the command instead if there is
     ///                          anything, including the terminators of the last one (keep-alives).
-    bool SendCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs, bool overwriteExisting = true);
+    /// @param estopCount EStopManager::ActivationCount() from before the caller checked that the E-Stop is clear. The
+    ///                   command is dropped if the E-Stop activates after that, however briefly.
+    bool SendCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs, bool overwriteExisting = true, uint32_t estopCount = EStopManager::ActivationCount());
     void ClearPendingCommands();
 
   private:
