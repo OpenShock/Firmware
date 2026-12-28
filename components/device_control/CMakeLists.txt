@@ -9,6 +9,9 @@ FILE(GLOB_RECURSE device_control_sources
   ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 
 idf_component_register(
+  # Config sections register through static constructors, including on boards where
+  # no driver directly calls their accessors.
+  WHOLE_ARCHIVE
   SRCS          ${device_control_sources}
   INCLUDE_DIRS  "include"
   REQUIRES      common esp_hal_gpio esp_driver_rmt freertos   # public headers (enums, gpio_types, rmt_tx/encoder, TaskHandle/QueueHandle)
