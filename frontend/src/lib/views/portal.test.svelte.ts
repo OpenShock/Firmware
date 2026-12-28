@@ -32,6 +32,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
       requireManualApproval: false,
     },
     accessPoint: { ssid: null, defaultSsid: 'OpenShock-AA', protection: 'default' },
+    led: null,
     savedSSIDs: [],
     ...overrides,
   };

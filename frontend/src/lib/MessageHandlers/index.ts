@@ -2,10 +2,14 @@ import { AccountLinkStatusEvent } from '#lib/_fbs/open-shock/serialization/local
 import { ErrorMessage } from '#lib/_fbs/open-shock/serialization/local/error-message.js';
 import { HubToLocalMessagePayload } from '#lib/_fbs/open-shock/serialization/local/hub-to-local-message-payload.js';
 import { HubToLocalMessage } from '#lib/_fbs/open-shock/serialization/local/hub-to-local-message.js';
+import { LedSettingsChangedEvent } from '#lib/_fbs/open-shock/serialization/local/led-settings-changed-event.js';
+import { LedStatusEvent } from '#lib/_fbs/open-shock/serialization/local/led-status-event.js';
 import { ReadyMessage } from '#lib/_fbs/open-shock/serialization/local/ready-message.js';
 import { WifiGotIpEvent } from '#lib/_fbs/open-shock/serialization/local/wifi-got-ip-event.js';
 import { WifiScanStatusMessage } from '#lib/_fbs/open-shock/serialization/local/wifi-scan-status-message.js';
-import { mapConfig } from '#lib/mappers/ConfigMapper.js';
+import { dispatchLedNotice } from '#lib/ledControl.js';
+import { mapConfig, mapLedConfig } from '#lib/mappers/ConfigMapper.js';
+import { mapLedNotice, mapLedStatus } from '#lib/mappers/LedStatusMapper.js';
 import { hubState } from '#lib/stores/index.js';
 import { describeError } from '#lib/utils/errorMessages.js';
 import type { WebSocketClient } from '#lib/WebSocketClient.js';
@@ -41,6 +45,9 @@ PayloadHandlers[HubToLocalMessagePayload.ReadyMessage] = (cli, msg) => {
       ? mapWifiNetwork(connectedWifi, connectedSSID, connectedBSSID)
       : null;
   const accountLinked = payload.accountLinked();
+  const clientId = payload.clientId();
+  const ledStatus = payload.ledStatus();
+  const initialLedStatus = ledStatus ? mapLedStatus(ledStatus) : null;
 
   // Ready replaces the previous connection's snapshot, including empty GPIO lists.
   hubState.clearWifiNetworks();
@@ -50,6 +57,8 @@ PayloadHandlers[HubToLocalMessagePayload.ReadyMessage] = (cli, msg) => {
   hubState.config = config;
   hubState.gpioValidInputs = gpioValidInputs ?? new Int8Array();
   hubState.gpioValidOutputs = gpioValidOutputs ?? new Int8Array();
+  hubState.clientId = clientId;
+  hubState.ledStatus = initialLedStatus;
   hubState.connectionEpoch++;
 
   cli.MarkReady();
@@ -92,6 +101,27 @@ PayloadHandlers[HubToLocalMessagePayload.AccountLinkStatusEvent] = (cli, msg) =>
   msg.payload(payload);
 
   hubState.accountLinked = payload.linked();
+};
+
+// A change from anywhere, this client included: the hub's settings as saved
+PayloadHandlers[HubToLocalMessagePayload.LedSettingsChangedEvent] = (cli, msg) => {
+  const payload = new LedSettingsChangedEvent();
+  msg.payload(payload);
+
+  const led = payload.led();
+  if (led && hubState.config) hubState.config.led = mapLedConfig(led);
+};
+
+// What the LEDs show changed, an override ended, or an LED request failed; from any client
+PayloadHandlers[HubToLocalMessagePayload.LedStatusEvent] = (cli, msg) => {
+  const payload = new LedStatusEvent();
+  msg.payload(payload);
+
+  const status = payload.status();
+  if (status) hubState.ledStatus = mapLedStatus(status);
+
+  const notice = mapLedNotice(payload);
+  if (notice) dispatchLedNotice(notice);
 };
 
 export function WebSocketMessageBinaryHandler(cli: WebSocketClient, data: ArrayBuffer) {
