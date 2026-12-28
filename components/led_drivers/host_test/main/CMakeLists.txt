@@ -6,6 +6,7 @@ idf_component_register(
   SRCS         "test_main.cpp"
                "test_pattern_player.cpp"
                "test_visual_state.cpp"
+               "test_visual_preemption.cpp"
                "test_visual_board_rgb.cpp"  # VisualStateManager again, on boards with one LED or none
                "test_visual_board_mono.cpp"
                "test_visual_board_none.cpp"

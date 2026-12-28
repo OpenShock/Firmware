@@ -5,6 +5,7 @@
 #include "led_drivers/PatternPlayer.h"
 
 #include <atomic>
+#include <optional>
 
 using namespace OpenShock;
 
@@ -16,7 +17,7 @@ namespace {
 
   class TestPlayer : public PatternPlayer<TestState> {
   public:
-    TestPlayer() { TEST_ASSERT_TRUE(startTask("TestPlayer", 8192)); }
+    bool start() { return startTask("TestPlayer", 8192); }
     ~TestPlayer() override { stopTask(); }
 
     std::atomic<int> shown       = 0;
@@ -52,14 +53,30 @@ namespace {
     }
   };
 
+  // Unity can leave the test body via longjmp. Its task needs stable storage until tearDown.
+  std::optional<TestPlayer> activePlayer;
+
+  TestPlayer& startPlayer()
+  {
+    TEST_ASSERT_FALSE(activePlayer.has_value());
+    auto& player = activePlayer.emplace();
+    TEST_ASSERT_TRUE(player.start());
+    return player;
+  }
+
   constexpr TestState kSolid[] = {
     {7, 100'000}
   };
 }  // namespace
 
+extern "C" void tearDown(void)
+{
+  activePlayer.reset();
+}
+
 TEST_CASE("A state that did not reach the LED is shown again", "[led][player]")
 {
-  TestPlayer player;
+  auto& player       = startPlayer();
   player.failApplies = 2;
   player.SetPattern(kSolid);
   vTaskDelay(pdMS_TO_TICKS(400));
@@ -69,7 +86,7 @@ TEST_CASE("A state that did not reach the LED is shown again", "[led][player]")
 
 TEST_CASE("Hardware that does not wake is tried again before a pattern plays", "[led][player]")
 {
-  TestPlayer player;
+  auto& player = startPlayer();
   player.Sleep();
   vTaskDelay(pdMS_TO_TICKS(50));
   TEST_ASSERT_EQUAL(1, player.sleeps);
@@ -83,7 +100,7 @@ TEST_CASE("Hardware that does not wake is tried again before a pattern plays", "
 
 TEST_CASE("A failing LED does not hold up a new pattern or the shutdown", "[led][player]")
 {
-  TestPlayer player;
+  auto& player       = startPlayer();
   player.failApplies = 1'000;
   player.SetPattern(kSolid);
   vTaskDelay(pdMS_TO_TICKS(20));

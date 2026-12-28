@@ -148,6 +148,23 @@ TEST_CASE("A settings change the event queue had no room for is posted later", "
   TEST_ASSERT_TRUE(VisualStateManager::SetLedMode(LedMode::All));
 }
 
+TEST_CASE("A full notice backlog drains before a recovered queue receives the completion", "[led][visual]")
+{
+  init();
+  VisualStateManager::PreviewLedPattern(1, 1, LedPattern::Connected);
+  Fake.failPosts = true;
+  for (uint16_t seq = 1; seq <= 16; ++seq) {
+    VisualStateManager::ReportLedRequestFailed(2, seq, LedRequestError::NotHeld);
+  }
+  Fake.failPosts = false;
+  VisualStateManager::StopLedOverride(1, 2, LedOverrideLayer::Display);
+  for (uint16_t seq = 1; seq <= 16; ++seq) {
+    assertFailed(LedRequestError::NotHeld, 2, seq);
+  }
+  assertEnded(LedOverrideLayer::Display, LedOverrideEnd::Stopped, 1, 2);
+  TEST_ASSERT_FALSE(Fake.timerArmed);
+}
+
 TEST_CASE("Asking for a preview again plays it from the start", "[led][visual]")
 {
   init();

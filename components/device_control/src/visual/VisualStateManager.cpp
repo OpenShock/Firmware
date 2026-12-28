@@ -444,6 +444,13 @@ static void applyColorPreview(const VisualStateManager::LedDisplayContent& previ
 // Caller holds s_applyMutex
 static void writeTestStepLocked()
 {
+  // Either the diagnostic task or the Idle event can get here first. Clear both
+  // outputs once before a single-LED step replaces a critical pattern.
+  if (s_testPreempted) {
+    if (s_monoLedDriver != nullptr) s_monoLedDriver->Sleep();
+    if (s_rgbLedDriver != nullptr) s_rgbLedDriver->Sleep();
+    s_testPreempted = false;
+  }
   s_applied.reset();  // The step writes to the drivers itself, or restarts its pattern
   s_testStep();
 }
@@ -461,9 +468,6 @@ static void applyCurrentLocked()
     // The test owns the LEDs; the live state is applied when it finishes. Until its next step, up to 4 s away, a
     // critical state that just cleared would otherwise stay on them.
     if (s_testPreempted && s_testStep) {
-      s_testPreempted = false;
-      if (s_monoLedDriver != nullptr) s_monoLedDriver->Sleep();
-      if (s_rgbLedDriver != nullptr) s_rgbLedDriver->Sleep();  // The step may only write to one of them
       writeTestStepLocked();
     }
     return;
@@ -562,19 +566,25 @@ static void postNoticesLocked(const PendingNotices& notices)
 {
   static std::array<VisualStateManager::LedStatusNotice, 16> backlog;
   static size_t count = 0;
+  auto post           = [](const VisualStateManager::LedStatusNotice& notice) {
+    return esp_event_post(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_LED_STATUS_CHANGED, &notice, sizeof(notice), 0) == ESP_OK;
+  };
+
+  // Reclaim space before accepting new notices. Never bypass an older blocked notice.
+  size_t sent = 0;
+  while (sent < count && post(backlog[sent])) ++sent;
+  if (sent) {
+    for (size_t i = sent; i < count; ++i) backlog[i - sent] = backlog[i];
+    count -= sent;
+  }
   for (size_t i = 0; i < notices.count; ++i) {
+    if (count == 0 && post(notices.items[i])) continue;
     if (count == backlog.size()) {
       s_postedStatus.reset();
       OS_LOGW(TAG, "LED notification queue full");
       break;
     }
     backlog[count++] = notices.items[i];
-  }
-  size_t sent = 0;
-  while (sent < count && esp_event_post(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_LED_STATUS_CHANGED, &backlog[sent], sizeof(backlog[sent]), 0) == ESP_OK) ++sent;
-  if (sent) {
-    for (size_t i = sent; i < count; ++i) backlog[i - sent] = backlog[i];
-    count -= sent;
   }
   if (s_configNoticeOwed && esp_event_post(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_LED_CONFIG_CHANGED, nullptr, 0, 0) == ESP_OK) {
     s_configNoticeOwed = false;
@@ -1056,6 +1066,20 @@ void VisualStateManager::SetScanningStarted()
   }
 }
 
+// Never hold the apply mutex while sleeping. A real critical state owns the
+// drivers even if it arrives halfway through a diagnostic sweep.
+// It is replayed when that state clears, from another task, so a step captures by value only.
+static void testStep(auto write)
+{
+  OpenShock::ScopedLock lock__(&s_applyMutex);
+  s_testStep = write;
+  if (isCriticalPattern(patternForFlags(s_stateFlags.load()))) {
+    s_testPreempted = true;
+    return;
+  }
+  writeTestStepLocked();
+}
+
 void VisualStateManager::RunLedTest()
 {
   if (!HasAnyLed()) return;
@@ -1079,20 +1103,6 @@ void VisualStateManager::RunLedTest()
   }
 
   OS_LOGI(TAG, "=== LED Test Started ===");
-
-  // Never hold the apply mutex while sleeping. A real critical state owns the
-  // drivers even if it arrives halfway through a diagnostic sweep.
-  // It is replayed when that state clears, from another task, so a step captures by value only.
-  auto testStep = [](auto write) {
-    OpenShock::ScopedLock lock__(&s_applyMutex);
-    s_testStep = write;
-    if (isCriticalPattern(patternForFlags(s_stateFlags.load()))) {
-      s_testPreempted = true;
-      return;
-    }
-    s_testPreempted = false;
-    writeTestStepLocked();
-  };
 
   // --- Phase 1: Mono LED brightness sweep (tests LEDC PWM) ---
   if (s_monoLedDriver != nullptr) {
