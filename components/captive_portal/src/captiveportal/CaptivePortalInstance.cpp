@@ -70,9 +70,15 @@ bool CaptivePortal::CaptivePortalInstance::startHttpServer()
   // Shorter than the default 10 s: one stalled or sleeping client blocks the single httpd task for this long.
   config.recv_wait_timeout = CONFIG_OPENSHOCK_PORTAL_HTTPD_TIMEOUT_S;
   config.send_wait_timeout = CONFIG_OPENSHOCK_PORTAL_HTTPD_TIMEOUT_S;
-  config.uri_match_fn      = httpd_uri_match_wildcard;
-  config.open_fn           = onSessionOpen;
-  config.if_name           = &apInterface;  // only read during httpd_start
+  // A client that walks out of range never says goodbye, and with nothing being sent TCP would not notice: it would hold
+  // its websocket slot, and with that the portal open. Gone after about 30 s without an answer.
+  config.keep_alive_enable   = true;
+  config.keep_alive_idle     = 15;
+  config.keep_alive_interval = 5;
+  config.keep_alive_count    = 3;
+  config.uri_match_fn        = httpd_uri_match_wildcard;
+  config.open_fn             = onSessionOpen;
+  config.if_name             = &apInterface;  // only read during httpd_start
   // Same core as the WiFi/lwIP tasks, away from the E-Stop and RF tasks on core 1
   config.core_id = 0;
 
@@ -104,6 +110,9 @@ CaptivePortal::CaptivePortalInstance::CaptivePortalInstance()
 
 CaptivePortal::CaptivePortalInstance::~CaptivePortalInstance()
 {
+  // First, so a drain in progress ends while the DNS server is stopping
+  m_webSocket.beginStop();
+
   m_dnsServer.stop();
 
   // No account link can still be answering on this server: its job holds a reference, so this only runs after it.
