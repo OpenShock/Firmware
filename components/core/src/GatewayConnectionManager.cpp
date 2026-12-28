@@ -10,6 +10,7 @@ const char* const TAG = "GatewayConnectionManager";
 #include "GatewayClient.h"
 #include "http/JsonAPI.h"
 #include "Logging.h"
+#include "network/NetworkManager.h"
 #include "serialization/WSLocal.h"
 #include "Temporal.h"
 
@@ -17,7 +18,6 @@ const char* const TAG = "GatewayConnectionManager";
 #include "StringHelpers.h"
 #include "util/Backoff.h"
 #include "util/RetiredList.h"
-#include "wifi/WiFiManager.h"
 
 #include <esp_system.h>
 
@@ -83,19 +83,21 @@ static void DestroyClient()
   }
 }
 
-static void handleWiFiStateChanged(void* arg, esp_event_base_t base, int32_t id, void* data)
+// Network events cover WiFi and Ethernet: DOWN only fires once no interface has an IP left.
+static void handleNetworkEvent(void* arg, esp_event_base_t base, int32_t id, void* data)
 {
   (void)arg;
   (void)base;
-  (void)id;
+  (void)data;
 
-  switch (*static_cast<OpenShockWiFiState*>(data)) {
-    case OPENSHOCK_WIFI_STATE_GOT_IP:
+  switch (id) {
+    case OPENSHOCK_EVENT_NETWORK_UP:
+    case OPENSHOCK_EVENT_NETWORK_GOT_IP:
       s_flags.fetch_or(FLAG_HAS_IP, std::memory_order_relaxed);
       OS_LOGD(TAG, "Got IP address");
       break;
-    case OPENSHOCK_WIFI_STATE_DISCONNECTED:
-      // Linked is about the token, not the connection; keep it so the UI doesn't show the hub unlinked on WiFi loss
+    case OPENSHOCK_EVENT_NETWORK_DOWN:
+      // Linked is about the token, not the connection; keep it so the UI doesn't show the hub unlinked on network loss
       s_flags.fetch_and(static_cast<uint8_t>(~FLAG_HAS_IP), std::memory_order_relaxed);
       DestroyClient();
       OS_LOGD(TAG, "Lost IP address");
@@ -133,10 +135,12 @@ namespace JsonAPI = OpenShock::Serialization::JsonAPI;
 
 bool GatewayConnectionManager::Init()
 {
-  esp_err_t err = esp_event_handler_register(OPENSHOCK_EVENTS, OPENSHOCK_EVENT_WIFI_STATE_CHANGED, handleWiFiStateChanged, nullptr);
-  if (err != ESP_OK) {
-    OS_LOGE(TAG, "Failed to register WiFi state event handler: %s", esp_err_to_name(err));
-    return false;
+  for (int32_t eventId : {OPENSHOCK_EVENT_NETWORK_UP, OPENSHOCK_EVENT_NETWORK_GOT_IP, OPENSHOCK_EVENT_NETWORK_DOWN}) {
+    esp_err_t err = esp_event_handler_register(OPENSHOCK_EVENTS, eventId, handleNetworkEvent, nullptr);
+    if (err != ESP_OK) {
+      OS_LOGE(TAG, "Failed to register network event handler: %s", esp_err_to_name(err));
+      return false;
+    }
   }
 
   return true;
@@ -404,22 +408,24 @@ static void InitializeClient()
   Serialization::Local::SerializeAccountLinkStatusEvent(true, AppHooks::CaptivePortalBroadcastMessageBIN);
 }
 
-// The WiFi state events are edges posted to the default loop with a short timeout, so one can be dropped when its
-// queue is full. Reconcile with the actual WiFi state every tick so a lost edge can't strand the connection.
+// Events can be dropped when the queue is full. A change of route also needs a fresh socket.
 static void reconcileConnectivity()
 {
-  bool hasIp = (s_flags.load(std::memory_order_relaxed) & FLAG_HAS_IP) != 0;
-  if (hasIp && !WiFiManager::IsConnected()) {
-    OS_LOGW(TAG, "Missed a WiFi disconnect, dropping the gateway connection");
-    s_flags.fetch_and(static_cast<uint8_t>(~FLAG_HAS_IP), std::memory_order_relaxed);
-    DestroyClient();
-  } else if (!hasIp) {
-    char ip[16];
-    if (WiFiManager::GetIPAddress(ip) && strcmp(ip, "0.0.0.0") != 0) {
-      OS_LOGW(TAG, "Missed a got-IP event, recovering");
-      s_flags.fetch_or(FLAG_HAS_IP, std::memory_order_relaxed);
+  static auto previous = NetworkManager::Interface::None;
+  const auto active    = NetworkManager::GetActive();
+  const bool hadIp     = (s_flags.load(std::memory_order_relaxed) & FLAG_HAS_IP) != 0;
+  if (active == NetworkManager::Interface::None) {
+    if (hadIp) {
+      s_flags.fetch_and(static_cast<uint8_t>(~FLAG_HAS_IP), std::memory_order_relaxed);
+      DestroyClient();
     }
+  } else {
+    if (previous != NetworkManager::Interface::None && previous != active) {
+      DestroyClient();
+    }
+    s_flags.fetch_or(FLAG_HAS_IP, std::memory_order_relaxed);
   }
+  previous = active;
 }
 
 void GatewayConnectionManager::RequestRestart()
@@ -436,6 +442,7 @@ void GatewayConnectionManager::Update()
   }
 
   s_retiredClients.reap();
+  NetworkManager::Update();
   reconcileConnectivity();
 
   if (s_retryResetRequested.exchange(false)) {

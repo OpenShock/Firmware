@@ -10,9 +10,12 @@ const char* const TAG = "CaptivePortal";
 #include "BackendConfig.h"
 #include "captiveportal/CaptivePortalConfig.h"
 #include "captiveportal/CaptivePortalInstance.h"
+#include "captiveportal/WiredGrace.h"
 #include "CommandHandler.h"
+#include "ethernet/EthernetManager.h"
 #include "GatewayConnectionManager.h"
 #include "Logging.h"
+#include "network/NetworkManager.h"
 #include "Temporal.h"
 #include "wifi/AccessPoint.h"
 #include "wifi/WiFiConfig.h"
@@ -55,6 +58,9 @@ struct ManagerState {
   bool forceCloseAckOwed  = false;  // ForceClose() is waiting for s_forceCloseDone
   int64_t startupGraceEnd = 0;      // esp_timer time until which the portal must not open; 0 = no grace period
   int64_t autoCloseAt     = 0;      // esp_timer time at which an idle portal closes; 0 = not armed
+#if CONFIG_ETH_USE_ESP32_EMAC
+  CaptivePortal::WiredGrace wired;  // Whether Ethernet counts as this hub's network
+#endif
 };
 
 static constexpr int64_t kStartupGracePeriodUs = CONFIG_OPENSHOCK_PORTAL_STARTUP_GRACE_MS * 1000LL;
@@ -100,9 +106,16 @@ static void sendCommand(uint32_t command)
   }
 }
 
-static bool isDeviceFullyConfigured()
+#if CONFIG_ETH_USE_ESP32_EMAC
+static bool updateWiredGrace(ManagerState& state, int64_t now)
 {
-  return Config::HasWiFiCredentials() && Config::HasBackendAuthToken();
+  return state.wired.update(EthernetManager::IsStarted(), NetworkManager::IsEthernetConnected(), now, kStartupGracePeriodUs);
+}
+#endif
+
+static bool isDeviceFullyConfigured(bool wiredUsable)
+{
+  return (Config::HasWiFiCredentials() || wiredUsable) && Config::HasBackendAuthToken();
 }
 
 static std::shared_ptr<CaptivePortalInstance> GetInstance()
@@ -370,6 +383,13 @@ static void applyCommands(ManagerState& state, uint32_t commands)
 // manager task, never on the esp_timer task, whose 3.5KB stack would overflow.
 static void captiveportal_tick(ManagerState& state)
 {
+#if CONFIG_ETH_USE_ESP32_EMAC
+  // Time the outage even while the portal cannot open.
+  const bool wiredUsable = updateWiredGrace(state, esp_timer_get_time());
+#else
+  constexpr bool wiredUsable = false;
+#endif
+
   // Destroy instances an earlier stop had to leave behind once their last other holder lets go.
   bool allDestroyed = s_retiredInstances.reap();
 
@@ -434,7 +454,7 @@ static void captiveportal_tick(ManagerState& state)
 
   // Open portal if not running and device needs setup. Not while a retired instance still holds the www
   // image and ports 80/53: the new one would fail to start and flap the AP on every tick.
-  if (!running && allDestroyed && (state.alwaysEnabled || !CommandHandler::Ok() || !isDeviceFullyConfigured())) {
+  if (!running && allDestroyed && (state.alwaysEnabled || !CommandHandler::Ok() || !isDeviceFullyConfigured(wiredUsable))) {
     captiveportal_start();
   }
 }
@@ -470,8 +490,14 @@ bool CaptivePortal::Init()
   s_alwaysEnabled             = alwaysEnabled;
 
   // If device is already fully configured, set a startup grace period before opening portal
-  if (isDeviceFullyConfigured()) {
-    initialState->startupGraceEnd = esp_timer_get_time() + kStartupGracePeriodUs;
+  const int64_t now = esp_timer_get_time();
+#if CONFIG_ETH_USE_ESP32_EMAC
+  const bool wiredUsable = updateWiredGrace(*initialState, now);
+#else
+  constexpr bool wiredUsable = false;
+#endif
+  if (isDeviceFullyConfigured(wiredUsable)) {
+    initialState->startupGraceEnd = now + kStartupGracePeriodUs;
     OS_LOGI(TAG, "Device fully configured, startup grace period of %d ms before opening portal", CONFIG_OPENSHOCK_PORTAL_STARTUP_GRACE_MS);
   }
 

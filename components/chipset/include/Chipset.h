@@ -193,11 +193,50 @@
 // OPENSHOCK_GPIO_BYPASS line of boards/<board>.defaults), so one build serves every
 // board on the chip. The pins are still unsafe; the board just wires them up anyway.
 
+/// Pins the internal EMAC's RMII interface uses: the data pins are fixed in silicon, the clock pin by EthernetManager.
+/// Only taken on boards with an Ethernet PHY (BoardDescriptor::ethPhy); see IsEthernetGPIO.
+#pragma region Ethernet Reserved Pins
+
+#ifdef OPENSHOCK_FW_CHIP_ESP32
+// GPIO19 TXD0, GPIO21 TX_EN, GPIO22 TXD1, GPIO25 RXD0, GPIO26 RXD1, GPIO27 CRS_DV.
+// GPIO17 RMII clock out (kRmiiClockOutGpio in EthernetManager.cpp; keep the two in step).
+#define CHIP_HAS_EMAC            (true)
+#define CHIP_EMAC_RMII_GPIO(pin) ((pin) == GPIO_NUM_19 || (pin) == GPIO_NUM_21 || (pin) == GPIO_NUM_22 || (pin) == GPIO_NUM_25 || (pin) == GPIO_NUM_26 || (pin) == GPIO_NUM_27 || (pin) == GPIO_NUM_17)
+// The SPI flash bus. No board may wire anything else to it.
+#define CHIP_ETH_FLASH_GPIO(pin) ((pin) >= GPIO_NUM_6 && (pin) <= GPIO_NUM_11)
+#else
+#define CHIP_HAS_EMAC            (false)
+#define CHIP_EMAC_RMII_GPIO(pin) (false)
+#define CHIP_ETH_FLASH_GPIO(pin) (false)
+#endif
+
+#pragma endregion
+
 namespace OpenShock {
   /// @brief Whether the chip itself reserves this pin (strapping, flash, UART0, USB); see the table above.
   constexpr bool IsChipUnsafeGPIO(int8_t pin)
   {
     return CHIP_UNSAFE_GPIO(pin);
+  }
+
+  /// @brief Whether the board's Ethernet PHY uses this pin: the EMAC's RMII pins (clock included) plus the
+  ///        board's MDC, MDIO and PHY power pins. Not bypassable: when wired to a PHY, nothing else may use them.
+  inline bool IsEthernetGPIO(int8_t pin)
+  {
+    const BoardDescriptor& board = Board::Get();
+    if (pin < 0 || board.ethPhy == OPENSHOCK_BOARD_ETH_PHY_NONE) {
+      return false;
+    }
+
+    return CHIP_EMAC_RMII_GPIO(pin) || pin == board.ethMdcGpio || pin == board.ethMdioGpio || pin == board.ethPowerGpio;
+  }
+
+  /// @brief Whether a PHY's MDC, MDIO or power pin can be wired here: a pin that can drive an output and that neither
+  ///        the RMII interface nor the SPI flash uses. Strapping pins are allowed, unlike in IsValidGPIOPin(): the PHY
+  ///        wiring is fixed on the board, not something the user picks.
+  constexpr bool IsValidEthernetPhyPin(int8_t pin)
+  {
+    return CHIP_HAS_EMAC && GPIO_IS_VALID_OUTPUT_GPIO(pin) && !CHIP_EMAC_RMII_GPIO(pin) && !CHIP_ETH_FLASH_GPIO(pin);
   }
 
   // Not constexpr: the board's bypass list comes from the descriptor stamped into the image.
@@ -212,6 +251,10 @@ namespace OpenShock {
     }
 
     if (!GPIO_IS_VALID_GPIO(pin)) {
+      return false;
+    }
+
+    if (IsEthernetGPIO(pin)) {
       return false;
     }
 
@@ -281,7 +324,9 @@ namespace OpenShock {
   }
 
   /// @brief Checks the running board descriptor against this chip: the chip label matches the build, and every pin
-  /// the board declares is either -1 or usable on this chip (given the board's bypasses). Logs each problem.
+  /// the board declares is either -1 or usable on this chip (given the board's bypasses) and used only once. A board
+  /// with an Ethernet PHY must also have a supported type and address, MDC and MDIO pins, and a chip with an EMAC.
+  /// Logs each problem.
   ///
   /// Replaces the compile-time static_asserts of the per-board builds. A bad pin is not fatal: every consumer
   /// validates its pin again and falls back to "no pin", so the hub still boots into the captive portal.

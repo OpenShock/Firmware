@@ -44,6 +44,15 @@
       }
     },
     {
+      "name": "EST-PoE-32",
+      "displayName": "EST-PoE-32",
+      "generator": "Ninja",
+      "binaryDir": "build/EST-PoE-32",
+      "cacheVariables": {
+        "OPENSHOCK_BOARD": "EST-PoE-32"
+      }
+    },
+    {
       "name": "NodeMCU-32S",
       "displayName": "NodeMCU-32S",
       "generator": "Ninja",
@@ -173,6 +182,10 @@
     {
       "name": "ESP32-S3-SuperMini",
       "configurePreset": "ESP32-S3-SuperMini"
+    },
+    {
+      "name": "EST-PoE-32",
+      "configurePreset": "EST-PoE-32"
     },
     {
       "name": "NodeMCU-32S",

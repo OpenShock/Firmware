@@ -1,0 +1,25 @@
+# EST-PoE-32: ESP32-WROOM-32E + LAN8720 + PoE 802.3at, same pin layout as the Olimex ESP32-PoE.
+# https://shop.everythingsmart.io/products/est-poe-32-esp32-poe-development-board
+# Board-specific deltas only; shared config lives in sdkconfig.defaults.
+
+CONFIG_IDF_TARGET="esp32"
+# The module has 8 MB, but OpenShock uses the 4 MB OTA layout for now.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Set CONFIG_ETH_USE_ESP32_EMAC=n for a WiFi-only build. Keep the physical PHY pins reserved.
+CONFIG_ETH_USE_ESP32_EMAC=y
+# Restore the preferred interface's DNS servers on failover.
+CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF=y
+
+# Stamped hardware pins. RMII uses the ESP32 clock output on GPIO17.
+OPENSHOCK_LED_GPIO=2
+OPENSHOCK_RF_TX_GPIO=32
+OPENSHOCK_ESTOP_PIN=33
+OPENSHOCK_ETHERNET_LAN8720=y
+OPENSHOCK_ETH_PHY_ADDR=0
+OPENSHOCK_ETH_PHY_POWER_GPIO=12
+OPENSHOCK_ETH_MDC_GPIO=23
+OPENSHOCK_ETH_MDIO_GPIO=18
+# Chip-unsafe pins (strapping / flash / UART, see Chipset.h) this board wires up anyway. Still unsafe;
+# listed so the firmware accepts them for this board only.
+OPENSHOCK_GPIO_BYPASS=2

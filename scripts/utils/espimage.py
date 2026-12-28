@@ -44,12 +44,16 @@ APP_DESC_LEN = 256
 # Mirrors OpenShock::BoardDescriptor (components/common/include/BoardDescriptor.h):
 #   u32 magic, u16 schema_version, u16 length, char board[48], char chip[16],
 #   i8 rf_tx_gpio, i8 estop_gpio, i8 led_gpio, i8 ws2812b_gpio,
-#   u32 flags, u64 gpio_bypass_mask, u8 reserved[164], u32 crc32 (of the first 252 bytes)
+#   u32 flags, u64 gpio_bypass_mask,
+#   u8 eth_phy, i8 eth_phy_addr, i8 eth_power_gpio, i8 eth_mdc_gpio, i8 eth_mdio_gpio,
+#   u8 reserved[159], u32 crc32 (of the first 252 bytes)
+# The eth_* fields came out of `reserved` without a schema bump: eth_phy 0 means no Ethernet, which is what every
+# descriptor stamped before them reads as, and firmware that predates them ignores those bytes.
 DESC_OFFSET = APP_DESC_OFFSET + APP_DESC_LEN  # 0x120
 DESC_MAGIC = 0x4442534F  # 'OSBD' as little-endian bytes
 DESC_SCHEMA_VERSION = 1
 DESC_LEN = 256
-DESC_FORMAT = '<IHH48s16sbbbbIQ164sI'
+DESC_FORMAT = '<IHH48s16sbbbbIQBbbbb159sI'
 DESC_CRC_LEN = DESC_LEN - 4
 DESC_BOARD_LEN = 48
 DESC_CHIP_LEN = 16
@@ -73,6 +77,11 @@ class Descriptor:
     ws2812b_gpio: int
     flags: int
     gpio_bypass_mask: int
+    eth_phy: int = 0
+    eth_phy_addr: int = 0
+    eth_power_gpio: int = 0
+    eth_mdc_gpio: int = 0
+    eth_mdio_gpio: int = 0
     schema_version: int = DESC_SCHEMA_VERSION
 
     def pack(self) -> bytes:
@@ -96,6 +105,11 @@ class Descriptor:
             self.ws2812b_gpio,
             self.flags,
             self.gpio_bypass_mask,
+            self.eth_phy,
+            self.eth_phy_addr,
+            self.eth_power_gpio,
+            self.eth_mdc_gpio,
+            self.eth_mdio_gpio,
             b'',
             0,
         )
@@ -108,9 +122,26 @@ def unpack_descriptor(data: bytes) -> Descriptor:
     if len(data) < DESC_LEN:
         raise DescriptorError(f'need {DESC_LEN} bytes, got {len(data)}')
     data = bytes(data[:DESC_LEN])
-    magic, schema, length, board, chip, rf, estop, led, ws, flags, bypass, _reserved, crc = struct.unpack(
-        DESC_FORMAT, data
-    )
+    (
+        magic,
+        schema,
+        length,
+        board,
+        chip,
+        rf,
+        estop,
+        led,
+        ws,
+        flags,
+        bypass,
+        eth_phy,
+        eth_addr,
+        eth_power,
+        eth_mdc,
+        eth_mdio,
+        _reserved,
+        crc,
+    ) = struct.unpack(DESC_FORMAT, data)
     if magic != DESC_MAGIC:
         raise DescriptorError(f'bad magic 0x{magic:08X}')
     if length != DESC_LEN:
@@ -128,6 +159,11 @@ def unpack_descriptor(data: bytes) -> Descriptor:
         ws2812b_gpio=ws,
         flags=flags,
         gpio_bypass_mask=bypass,
+        eth_phy=eth_phy,
+        eth_phy_addr=eth_addr,
+        eth_power_gpio=eth_power,
+        eth_mdc_gpio=eth_mdc,
+        eth_mdio_gpio=eth_mdio,
         schema_version=schema,
     )
 

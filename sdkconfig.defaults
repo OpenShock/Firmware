@@ -87,6 +87,10 @@ CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 # websocket sockets; the default of 10 would make httpd_start fail.
 CONFIG_LWIP_MAX_SOCKETS=16
 
+# Only wired boards opt into the ESP32 MAC. No board uses an SPI Ethernet adapter.
+CONFIG_ETH_USE_ESP32_EMAC=n
+CONFIG_ETH_USE_SPI_ETHERNET=n
+
 # The receive window caps a download at one window per round trip, and while an OTA erases a 64 KB flash block the
 # sender stalls once the window is full (the download and the flash writes share one task). The 5760-byte default
 # allows ~190 KB/s at 30 ms RTT; 16 KB lets the network keep going through an erase. A window is a promise, not an

@@ -1,7 +1,7 @@
 """Tests for the build-variant grouping in scripts/utils/boards.py: which boards one compile can serve."""
 
 import pytest
-from support import write_fragment
+from support import ROOT, write_fragment
 
 from utils import boards
 
@@ -69,6 +69,17 @@ def test_s3_console_split_is_a_variant_split():
     assert variant_of('OpenShock-Core-V2') == variant_of('Wemos-Lolin-S3-Mini')
     assert variant_of('OpenShock-Core-V1') == variant_of('Wemos-Lolin-S3')
     assert variant_of('OpenShock-Core-V2') != variant_of('OpenShock-Core-V1')
+
+
+def test_only_wired_boards_build_the_ethernet_driver():
+    shared = boards.kconfig_lines(ROOT / 'sdkconfig.defaults')
+    assert 'CONFIG_ETH_USE_ESP32_EMAC=n' in shared
+    assert 'CONFIG_ETH_USE_SPI_ETHERNET=n' in shared
+    assert variant_of('EST-PoE-32') != variant_of('NodeMCU-32S')
+    for name in boards.all_boards():
+        fragment = boards.board_fragment(name)
+        wired = boards.read_board_fragment(fragment).eth_phy != boards.ETH_PHY_NONE
+        assert ('CONFIG_ETH_USE_ESP32_EMAC=y' in boards.variant_kconfig(fragment)) == wired, name
 
 
 def test_variant_fragment_compiles_at_the_variant_flash_size():
