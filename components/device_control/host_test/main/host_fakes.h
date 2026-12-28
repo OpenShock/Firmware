@@ -35,6 +35,13 @@ namespace HostFake {
   };
 
   extern TickType_t LastQueueSendTimeout;
+  extern bool FailPinSave;
+  extern bool FailRmtEnable;
+  extern bool RmtTimeout;
+  extern int LiveRmtChannels;
+  extern std::function<void()> OnStopTask;
+  extern std::function<void()> OnConfigSave;
+  extern std::function<void()> OnRmtEnable;
   extern int64_t Now;                       // OpenShock::millis() (esp_timer_get_time() / 1000)
   extern bool EStopped;                     // EStopManager::IsEStopped()
   extern int64_t RmtFrameMs;                // Fake clock advance per transmitted frame

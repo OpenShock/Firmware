@@ -70,10 +70,17 @@ namespace HostFake {
   int64_t Now                     = 1'000'000;
   TickType_t LastQueueSendTimeout = 0;
   bool EStopped                   = false;
-  int64_t RmtFrameMs              = 10;
-  bool FailRmtChannel             = false;
-  bool FailRmtTransmit            = false;
-  int TaskDelays                  = 0;
+  bool FailPinSave                = false;
+  bool FailRmtEnable              = false;
+  bool RmtTimeout                 = false;
+  int LiveRmtChannels             = 0;
+  std::function<void()> OnStopTask;
+  std::function<void()> OnConfigSave;
+  std::function<void()> OnRmtEnable;
+  int64_t RmtFrameMs   = 10;
+  bool FailRmtChannel  = false;
+  bool FailRmtTransmit = false;
+  int TaskDelays       = 0;
   std::vector<Transmission> Transmissions;
   std::function<void()> OnIdle;
   std::function<void()> OnTransmit;
@@ -85,12 +92,19 @@ namespace HostFake {
 
   static std::vector<FakeQueue*> s_liveQueues;  // Queues only; mutexes are not counted
   static std::vector<std::unique_ptr<FakeTask>> s_tasks;
-  static FakeTask* s_runningTask = nullptr;     // Set while RunTask() runs a task body
-  static int s_idleBudget        = 0;           // Only consulted while s_runningTask is set
+  // Per thread, so a test can stop a task from a second thread while RunTask() runs it
+  static thread_local FakeTask* s_runningTask = nullptr;  // Set while RunTask() runs a task body
+  static thread_local int s_idleBudget        = 0;        // Only consulted while s_runningTask is set
 
   void Reset()
   {
     EStopped        = false;
+    FailPinSave     = false;
+    FailRmtEnable   = false;
+    RmtTimeout      = false;
+    OnStopTask      = nullptr;
+    OnConfigSave    = nullptr;
+    OnRmtEnable     = nullptr;
     EStopCfg        = {.enabled = false, .gpioPin = GPIO_NUM_NC};
     RmtFrameMs      = 10;
     FailRmtChannel  = false;
@@ -306,10 +320,19 @@ static esp_err_t fakeRmtNewTxChannel(const rmt_tx_channel_config_t* config, rmt_
   }
 
   *ret_chan = new rmt_channel_t {.pin = config->gpio_num};
+  ++LiveRmtChannels;
   return ESP_OK;
 }
 
-static esp_err_t fakeRmtEnableDisable(rmt_channel_handle_t, int)
+static esp_err_t fakeRmtEnable(rmt_channel_handle_t, int)
+{
+  if (OnRmtEnable) {
+    OnRmtEnable();
+  }
+  return FailRmtEnable ? ESP_FAIL : ESP_OK;
+}
+
+static esp_err_t fakeRmtDisable(rmt_channel_handle_t, int)
 {
   return ESP_OK;
 }
@@ -317,6 +340,7 @@ static esp_err_t fakeRmtEnableDisable(rmt_channel_handle_t, int)
 static esp_err_t fakeRmtDelChannel(rmt_channel_handle_t channel, int)
 {
   delete channel;
+  --LiveRmtChannels;
   return ESP_OK;
 }
 
@@ -355,6 +379,10 @@ static esp_err_t fakeRmtTransmit(rmt_channel_handle_t, rmt_encoder_handle_t, con
 
 static esp_err_t fakeRmtTxWaitAllDone(rmt_channel_handle_t, int, int)
 {
+  if (RmtTimeout) {
+    Now += 100;
+    return ESP_ERR_TIMEOUT;
+  }
   Now += RmtFrameMs;
   return ESP_OK;
 }
@@ -398,8 +426,8 @@ __attribute__((constructor(101))) static void installMockCallbacks()
   esp_timer_get_time_Stub(fakeTimerGetTime);
 
   rmt_new_tx_channel_Stub(fakeRmtNewTxChannel);
-  rmt_enable_Stub(fakeRmtEnableDisable);
-  rmt_disable_Stub(fakeRmtEnableDisable);
+  rmt_enable_Stub(fakeRmtEnable);
+  rmt_disable_Stub(fakeRmtDisable);
   rmt_del_channel_Stub(fakeRmtDelChannel);
   rmt_new_copy_encoder_Stub(fakeRmtNewCopyEncoder);
   rmt_del_encoder_Stub(fakeRmtDelEncoder);
@@ -445,6 +473,9 @@ void OpenShock::TaskUtils::TaskExiting(TaskExitFlag& exited)
 
 void OpenShock::TaskUtils::StopTask(TaskHandle_t taskHandle, TaskExitFlag& exited, const char*, const char*, TickType_t)
 {
+  if (OnStopTask) {
+    OnStopTask();
+  }
   if (taskHandle != nullptr) {
     AsTask(taskHandle)->stopped = true;
   }
@@ -465,6 +496,12 @@ gpio_num_t OpenShock::Config::GetRFConfigTxPin()
 
 bool OpenShock::Config::SetRFConfigTxPin(gpio_num_t txPin)
 {
+  if (OnConfigSave) {
+    OnConfigSave();
+  }
+  if (FailPinSave) {
+    return false;
+  }
   RfConfig.txPin = txPin;
   return true;
 }

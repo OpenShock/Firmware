@@ -25,9 +25,15 @@ static void resetCommandHandler()
 
   static bool initialized = false;
   if (!initialized) {
-    HostFake::RfConfig = {.txPin = kTxPin, .keepAliveEnabled = false};
+    // Init only runs once, so its pin conflict handling is checked here: RF stays off and the setting is kept
+    HostFake::RfConfig = {.txPin = static_cast<gpio_num_t>(13), .keepAliveEnabled = false};
+    HostFake::EStopCfg = {.enabled = false, .gpioPin = static_cast<gpio_num_t>(13)};
     TEST_ASSERT_TRUE(CommandHandler::Init());
-    initialized = true;
+    TEST_ASSERT_FALSE(CommandHandler::Ok());
+    TEST_ASSERT_EQUAL(13, HostFake::RfConfig.txPin);
+    TEST_ASSERT_EQUAL(SetGPIOResultCode::PinInUse, CommandHandler::SetRfTxPin(static_cast<gpio_num_t>(13)));
+    HostFake::EStopCfg = {.enabled = false, .gpioPin = GPIO_NUM_NC};
+    initialized        = true;
   }
 
   TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
@@ -394,6 +400,32 @@ TEST_CASE("CommandHandler keep-alive enabled while e-stopped starts its task", "
 
   HostFake::EStopped = false;
   TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
+}
+
+TEST_CASE("Failed pin persistence restores the old transmitter", "[device_control][command]")
+{
+  resetCommandHandler();
+  HostFake::FailPinSave = true;
+  TEST_ASSERT_EQUAL(SetGPIOResultCode::InternalError, CommandHandler::SetRfTxPin(static_cast<gpio_num_t>(13)));
+  HostFake::FailPinSave = false;
+  TEST_ASSERT_TRUE(CommandHandler::Ok());
+  TEST_ASSERT_EQUAL(kTxPin, CommandHandler::GetRfTxPin());
+  TEST_ASSERT_EQUAL(kTxPin, HostFake::RfConfig.txPin);
+}
+
+TEST_CASE("Repeated live pin swaps release the previous transmitter and its queue", "[device_control][command]")
+{
+  resetCommandHandler();
+  const auto queues = HostFake::LiveQueueCount();
+  for (int i = 0; i < 10; ++i) {
+    TEST_ASSERT_TRUE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 10, 200));
+    const auto pin = i % 2 == 0 ? static_cast<gpio_num_t>(13) : kTxPin;
+    TEST_ASSERT_EQUAL(SetGPIOResultCode::Success, CommandHandler::SetRfTxPin(pin));
+    TEST_ASSERT_EQUAL(pin, CommandHandler::GetRfTxPin());
+    TEST_ASSERT_EQUAL(pin, HostFake::RfConfig.txPin);
+    TEST_ASSERT_EQUAL(queues, HostFake::LiveQueueCount());
+    TEST_ASSERT_NULL(HostFake::FindTask(pin == kTxPin ? "RFTx-13" : "RFTx-4"));
+  }
 }
 
 TEST_CASE("CommandHandler doesn't wait for a full keep-alive queue", "[device_control][command][keepalive]")
