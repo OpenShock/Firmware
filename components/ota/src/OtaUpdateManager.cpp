@@ -423,6 +423,14 @@ static void otaum_updatetask(void* arg)
       continue;
     }
 
+    // The www partition is rewritten in place. A serial WiFi shutdown must wait until
+    // the install finishes, including failure cleanup on any of the continue paths below.
+    WiFiManager::RadioHold radio;
+    if (!radio.acquired()) {
+      OS_LOGW(TAG, "WiFi change pending, deferring OTA check");
+      continue;
+    }
+
     lastUpdateCheck = now;
     checkRequested  = false;
 
@@ -690,6 +698,12 @@ bool OtaUpdateManager::Init()
   }
 
   err = esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, otaum_evh_wifidisconnected, nullptr);
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "Failed to register event handler for WIFI_EVENT: %s", esp_err_to_name(err));
+    return false;
+  }
+
+  err = esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_STOP, otaum_evh_wifidisconnected, nullptr);
   if (err != ESP_OK) {
     OS_LOGE(TAG, "Failed to register event handler for WIFI_EVENT: %s", esp_err_to_name(err));
     return false;

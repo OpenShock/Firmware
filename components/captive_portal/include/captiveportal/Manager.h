@@ -18,6 +18,9 @@ namespace OpenShock::CaptivePortal {
   void ReleaseForceClose();
 
   bool IsRunning();
+  /// @brief Whether any part of a portal exists. Unlike IsRunning(), also true while one starts and until its servers
+  ///        and access point are completely gone, which is what stopping the WiFi driver has to wait for.
+  bool IsActive();
 
   /// @brief The fixed IPv4 address the captive portal AP serves from (e.g. "4.3.2.1").
   const char* ApIPv4String();
