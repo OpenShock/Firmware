@@ -9,7 +9,8 @@
 static void handleWiFiCommand(std::string_view arg, bool isAutomated)
 {
   if (arg.empty()) {
-    SERPR_RESPONSE("WiFi|%s|Running|%s", OpenShock::WiFiManager::IsRadioEnabled() ? "true" : "false", OpenShock::WiFiManager::IsRadioRunning() ? "true" : "false");
+    const auto status = OpenShock::WiFiManager::GetRadioStatus();
+    SERPR_RESPONSE("WiFi|%s|Running|%s|Pending|%s", status.enabled ? "true" : "false", status.running ? "true" : "false", status.pending ? "true" : "false");
     return;
   }
 
@@ -28,10 +29,9 @@ OpenShock::SerialCmds::CommandGroup OpenShock::SerialCmds::CommandHandlers::WiFi
 {
   auto group = OpenShock::SerialCmds::CommandGroup("wifi");
 
-  group.addCommand("Get the requested and running WiFi radio states", handleWiFiCommand);
+  group.addCommand("Show requested WiFi state, last confirmed driver state and whether a change is pending", handleWiFiCommand);
 
-  auto& setCommand
-    = group.addCommand("Turn the WiFi radio off or on until the next restart (not saved). Off also closes the captive portal's access point and the server connection, so the hub only takes commands over serial, e.g. rftransmit.", handleWiFiCommand);
+  auto& setCommand = group.addCommand("Request WiFi on or off until restart. Poll wifi until Pending is false. Off closes the WiFi hotspot and station after any OTA install. Other transports and accepted commands are unaffected.", handleWiFiCommand);
   setCommand.addArgument("enabled", "must be a boolean", "false");
 
   return group;

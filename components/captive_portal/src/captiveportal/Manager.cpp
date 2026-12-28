@@ -449,7 +449,7 @@ static void captiveportal_tick(ManagerState& state)
   // image and ports 80/53: the new one would fail to start and flap the AP on every tick.
   if (!running && allDestroyed && (state.alwaysEnabled || !CommandHandler::Ok() || !isDeviceFullyConfigured())) {
     s_portalActive.store(true);
-    if (WiFiManager::IsRadioEnabled() && WiFiManager::IsRadioRunning()) {
+    if (WiFiManager::CanStartPortal()) {
       captiveportal_start();
     }
   }

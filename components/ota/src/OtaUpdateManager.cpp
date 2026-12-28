@@ -423,6 +423,14 @@ static void otaum_updatetask(void* arg)
       continue;
     }
 
+    // The www partition is rewritten in place. A serial WiFi shutdown must wait until
+    // the install finishes, including failure cleanup on any of the continue paths below.
+    WiFiManager::RadioHold radio;
+    if (!radio.acquired()) {
+      OS_LOGW(TAG, "WiFi change pending, deferring OTA check");
+      continue;
+    }
+
     lastUpdateCheck = now;
     checkRequested  = false;
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "wifi/RadioControl.h"
 #include "wifi/WiFiNetwork.h"
 
 #include <cstdint>
@@ -39,14 +40,26 @@ namespace OpenShock::WiFiManager {
 
   /// @brief Whether the WiFi radio is wanted on. True after every boot: the setting is not saved.
   bool IsRadioEnabled();
-  /// Whether the driver is started, which may lag the requested setting. False from just before it is stopped.
-  bool IsRadioRunning();
+  RadioStatus GetRadioStatus();
+  bool CanStartPortal();
 
-  /// @brief Turns the WiFi radio off or back on until the next restart. Off ends the network connection (and with it
-  /// the gateway connection) and closes the captive portal's access point, which stays closed; the hub then only takes
-  /// commands locally, e.g. over serial. Returns at once: the driver is stopped or started shortly after, on the
-  /// WiFi task, once the portal has closed.
+  /// @brief Requests a runtime-only WiFi change. Poll GetRadioStatus() for completion.
+  /// Disabling WiFi closes its access point and station after any active install finishes.
+  /// This leaves other transports and previously accepted commands alone.
   void SetRadioEnabled(bool enabled);
+
+  /// Keeps the current WiFi state stable during a firmware install. Check acquired() before writing flash.
+  class RadioHold {
+  public:
+    RadioHold();
+    ~RadioHold();
+    RadioHold(const RadioHold&)            = delete;
+    RadioHold& operator=(const RadioHold&) = delete;
+    bool acquired() const { return m_acquired; }
+
+  private:
+    bool m_acquired;
+  };
 
   /// @brief Checks if the hub is currently connected to a network
   /// @return True if the hub is connected to a network

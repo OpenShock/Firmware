@@ -97,14 +97,7 @@ static esp_netif_t* s_staNetif = nullptr;
 static std::atomic<WiFiState> s_wifiState {WiFiState::Disconnected};
 static std::atomic<uint8_t> s_connectedCredentialsID = 0;
 static std::atomic<uint8_t> s_preferredCredentialsID = 0;
-// What SetRadioEnabled() asked for. Runtime only (never saved); the update task starts and stops the driver to match.
-static std::atomic<bool> s_radioEnabled = true;
-// False from just before the driver is stopped until it has started again.
-//
-// The captive portal announces itself (AppHooks::CaptivePortalIsRunning) and then checks both flags, while the update
-// task clears this one and then checks for a portal. Whichever comes second sees the other, but only if those accesses
-// are seq_cst: weaker ones allow both to miss it, and the driver would be stopped under a portal that is starting.
-static std::atomic<bool> s_radioRunning = false;
+static WiFiManager::Detail::RadioControl s_radio;
 static OpenShock::SimpleMutex s_networksMutex;
 static std::vector<WiFiNetwork> s_wifiNetworks;
 
@@ -639,42 +632,30 @@ static void updatePowerSave(TickType_t& lastActivity, bool& awake)
   }
 }
 
-// Called by the update task, which owns `radioOn` (whether the driver is started) and is the only task that connects
-// or scans on its own, so the driver can't be stopped under one of those.
-static void applyRadioState(bool& radioOn)
+// Only this task starts or stops the driver after Init(). Retry deferred or failed requests on the next pass.
+static void applyRadioState()
 {
-  bool wanted = s_radioEnabled.load();
-  if (wanted == radioOn) {
+  const auto status = s_radio.status();
+  const bool wanted = status.enabled;
+  if (!status.pending || !s_radio.beginChange(wanted)) {
     return;
   }
 
-  esp_err_t err;
-  if (wanted) {
-    err = esp_wifi_start();
-  } else {
-    // The captive portal closes itself when the radio is disabled (it polls IsRadioEnabled()); stopping the driver
-    // under its AP would pull the interface out from under its servers. Checked again on the next pass.
-    if (AppHooks::CaptivePortalIsRunning()) {
-      return;
-    }
-    // The radio may have been asked back on since, and a portal started with it: no new one can once this is false
-    s_radioRunning.store(false);
-    if (AppHooks::CaptivePortalIsRunning()) {
-      s_radioRunning.store(true);
-      return;
-    }
-    err = esp_wifi_stop();  // Ends the connection and any scan; evWiFiStaStopped and WiFiScanManager pick that up
+  // Publish Stopping before checking for a portal. This also prevents OTA from taking a hold.
+  if (!wanted && AppHooks::CaptivePortalIsRunning()) {
+    s_radio.confirm(true);
+    return;
   }
 
+  const esp_err_t err = wanted ? esp_wifi_start() : esp_wifi_stop();
   if (err != ESP_OK) {
+    s_radio.confirm(!wanted);
     OS_LOGE(TAG, "Failed to %s WiFi: %s", wanted ? "start" : "stop", esp_err_to_name(err));
-    s_radioRunning.store(radioOn);
-    return;  // Retried on the next pass
+    return;
   }
 
-  radioOn = wanted;
-  s_radioRunning.store(wanted);
-  OS_LOGI(TAG, "WiFi %s", wanted ? "started" : "stopped until restart");
+  s_radio.confirm(wanted);
+  OS_LOGI(TAG, "WiFi %s", wanted ? "started" : "stopped");
 }
 
 static void wifimanagerUpdateTask(void*)
@@ -682,19 +663,18 @@ static void wifimanagerUpdateTask(void*)
   int64_t lastScanRequest = 0;
   TickType_t lastActivity = 0;
   bool awake              = false;
-  bool radioOn            = true;  // Init() started the driver
-  s_radioRunning.store(true);
   while (true) {
-    if (radioOn) {
+    if (s_radio.status().running) {
       updatePowerSave(lastActivity, awake);
     }
 
     WiFiScanManager::ProcessEvents();
 
-    applyRadioState(radioOn);
+    applyRadioState();
 
     // Gated on the request as well as the driver: no new connection or scan once the radio was asked off
-    if (radioOn && s_radioEnabled.load(std::memory_order_relaxed) && s_wifiState.load(std::memory_order_relaxed) == WiFiState::Disconnected && !WiFiScanManager::IsScanning()) {
+    const auto radio = s_radio.status();
+    if (radio.enabled && radio.running && s_wifiState.load(std::memory_order_relaxed) == WiFiState::Disconnected && !WiFiScanManager::IsScanning()) {
       if (!tryConnect()) {
         int64_t now = OpenShock::millis();
         if (lastScanRequest == 0 || now - lastScanRequest > CONFIG_OPENSHOCK_WIFI_AUTOSCAN_INTERVAL_MS) {  // Auto-scan at boot and then periodically
@@ -775,6 +755,7 @@ bool WiFiManager::Init()
     return false;
   }
 
+  s_radio.confirm(true);
   esp_netif_set_hostname(s_staNetif, hostname.c_str());
 
   TaskHandle_t updateTask = nullptr;
@@ -917,23 +898,41 @@ void WiFiManager::Disconnect()
   esp_wifi_disconnect();
 }
 
-bool WiFiManager::IsRadioRunning()
+WiFiManager::RadioStatus WiFiManager::GetRadioStatus()
 {
-  return s_radioRunning.load();
+  return s_radio.status();
+}
+
+bool WiFiManager::CanStartPortal()
+{
+  return s_radio.canStartPortal();
 }
 
 bool WiFiManager::IsRadioEnabled()
 {
-  return s_radioEnabled.load();
+  return s_radio.enabled();
+}
+
+WiFiManager::RadioHold::RadioHold()
+  : m_acquired(s_radio.tryHold())
+{
+}
+
+WiFiManager::RadioHold::~RadioHold()
+{
+  if (m_acquired) {
+    s_radio.release();
+    wakeUpdateTask();
+  }
 }
 
 void WiFiManager::SetRadioEnabled(bool enabled)
 {
-  if (s_radioEnabled.exchange(enabled) == enabled) {
+  if (!s_radio.request(enabled)) {
     return;
   }
 
-  OS_LOGI(TAG, "WiFi radio %s", enabled ? "enabled" : "disabled until restart");
+  OS_LOGI(TAG, "WiFi radio requested %s", enabled ? "on" : "off");
   wakeUpdateTask();  // It starts or stops the driver
 }
 
