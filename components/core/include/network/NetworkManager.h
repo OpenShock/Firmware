@@ -1,5 +1,7 @@
 #pragma once
 
+#include <sdkconfig.h>
+
 #include <cstdint>
 
 namespace OpenShock::NetworkManager {
@@ -27,5 +29,7 @@ namespace OpenShock::NetworkManager {
 
   // Per-interface state (both may be true when dual-homed).
   bool IsWiFiConnected();
+#if CONFIG_ETH_USE_ESP32_EMAC
   bool IsEthernetConnected();
+#endif
 }  // namespace OpenShock::NetworkManager

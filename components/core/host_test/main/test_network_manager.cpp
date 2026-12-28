@@ -5,8 +5,8 @@
 
 #include "events/Events.h"
 #include "network/NetworkManager.h"
-#include "wifi/WiFiManager.h"
 
+#include <esp_eth.h>
 #include <esp_netif.h>
 
 using namespace HostFake;
@@ -15,15 +15,6 @@ using Interface = NetworkManager::Interface;
 
 static constexpr int kWiFiDns = 10;
 static constexpr int kEthDns  = 20;
-
-static void JoinWiFi()
-{
-  Air.push_back({
-    .ssid = "home", .bssid = {1, 1, 1, 1, 1, 1}
-  });
-  WiFiManager::Save("home", "password");
-  RunWiFiTask(1);
-}
 
 static void ConnectWiFi()
 {
@@ -296,4 +287,16 @@ TEST_CASE("network events tell every change once, and a refused one is sent agai
        {OPENSHOCK_EVENT_NETWORK_DOWN, 0}
   })
   );
+}
+
+TEST_CASE("a stopped Ethernet driver releases the route even without a disconnect", "[network]")
+{
+  Reset();
+  ConnectWiFi();
+  ConnectEthernet();
+  Post(ETH_EVENT, ETHERNET_EVENT_STOP);
+  RunEvents();
+  RunCheck();
+  TEST_ASSERT_FALSE(NetworkManager::IsEthernetConnected());
+  AssertRoute("WIFI_STA_DEF", kWiFiDns);
 }

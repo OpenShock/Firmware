@@ -6,8 +6,6 @@ const char* const TAG = "ShockerCommandHandler";
 #include "enums/ShockerModelType.h"
 #include "Logging.h"
 
-#include <sdkconfig.h>
-
 #include <cstdint>
 #include <optional>
 
@@ -57,13 +55,6 @@ void OpenShock::MessageHandlers::HandleShockerCommandList(const OpenShock::Seria
   }
 
   OS_LOGV(TAG, "Received command list (%u commands)", static_cast<unsigned>(commands->size()));
-
-  // All or nothing, before any of them runs. Entries may share one table, so the message size doesn't bound the count, and
-  // each command can block this task for a moment.
-  if (commands->size() > CONFIG_OPENSHOCK_MAX_COMMANDS_PER_MESSAGE) {
-    OS_LOGE(TAG, "Command list has %u commands, more than the %d allowed, rejecting it", static_cast<unsigned>(commands->size()), CONFIG_OPENSHOCK_MAX_COMMANDS_PER_MESSAGE);
-    return;
-  }
 
   for (auto command : *commands) {
     uint16_t id                   = command->id();

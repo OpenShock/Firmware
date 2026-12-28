@@ -100,19 +100,6 @@ menu "OpenShock gateway"
 
 endmenu
 
-menu "OpenShock shocker commands"
-
-    config OPENSHOCK_MAX_COMMANDS_PER_MESSAGE
-        int "Shocker commands per message"
-        range 16 256
-        default 64
-        help
-            A gateway message with more commands than this is rejected as a whole. The
-            message size limit alone allows about a thousand (entries may share one command),
-            each of which can block the receiving task for up to 10 ms.
-
-endmenu
-
 menu "OpenShock local messages"
 
     config OPENSHOCK_LOCAL_MAX_MESSAGE_SIZE

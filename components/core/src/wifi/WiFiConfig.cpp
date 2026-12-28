@@ -34,20 +34,6 @@ static constexpr const char* kKeyHostname    = "hostname";
 static constexpr const char* kNamespaces[] = {kNamespaceCfg, kNamespaceCreds};
 static Section<WiFiConfig> s_section({.name = "wifi", .order = 1, .namespaces = kNamespaces});
 
-// 802.11 SSIDs are 1-32 bytes; WPA passphrases are up to 63 characters, or 64 for a raw hex PSK.
-static bool isValidWiFiCredentials(std::string_view ssid, std::string_view password)
-{
-  if (ssid.empty() || ssid.size() > OpenShock::WiFiConstants::kSsidMaxLength) {
-    OS_LOGE(TAG, "Invalid SSID length %zu", ssid.size());
-    return false;
-  }
-  if (password.size() > OpenShock::WiFiConstants::kPskHexLength) {
-    OS_LOGE(TAG, "Invalid password length %zu", password.size());
-    return false;
-  }
-  return true;
-}
-
 WiFiConfig::WiFiConfig()
   : accessPointSSID(CONFIG_OPENSHOCK_FW_AP_PREFIX)
   , accessPointPassword(CONFIG_OPENSHOCK_FW_AP_PASSWORD)
@@ -97,17 +83,7 @@ bool WiFiConfig::FromJSON(JSON::JsonView json)
     return false;
   }
 
-  // Not Parse::JsonArray, which drops what it can't use: an import that reports success must have kept every network
-  credentialsList.clear();
-  const int count = credentialsListJson.count();
-  for (int i = 0; i < count; ++i) {
-    WiFiCredentials creds;
-    if (!creds.FromJSON(credentialsListJson.at(i)) || !isValidWiFiCredentials(creds.ssid, creds.password)) {
-      OS_LOGE(TAG, "credentials[%d] is not a valid network", i);
-      return false;
-    }
-    credentialsList.push_back(std::move(creds));
-  }
+  Parse::JsonArray(credentialsList, credentialsListJson);
 
   return true;
 }
@@ -206,21 +182,16 @@ void WiFiConfig::Normalize()
 bool WiFiConfig::LoadNvs(const char* partition)
 {
   auto handle = Nvs::Handle::OpenForLoad(partition, kNamespaceCfg);
-  if (!handle) {
+  if (!handle || !Nvs::Load(*handle, kKeyApSsid, accessPointSSID, CONFIG_OPENSHOCK_FW_AP_PREFIX) || !Nvs::Load(*handle, kKeyHostname, hostname, CONFIG_OPENSHOCK_FW_HOSTNAME)) {
     return false;
   }
 
-  // An unreadable setting falls back to its default instead of failing the load.
+  // An unreadable AP password falls back to the default instead of failing the load.
   // A failed load runs the section on an empty credentials list, and its next save would sweep every stored network.
-  auto loadOrDefault = [&](const char* key, std::string& out, const char* defaultValue) {
-    if (!Nvs::Load(*handle, key, out, defaultValue)) {
-      OS_LOGW(TAG, "%s is unreadable, using the default", key);
-      out = defaultValue;
-    }
-  };
-  loadOrDefault(kKeyApSsid, accessPointSSID, CONFIG_OPENSHOCK_FW_AP_PREFIX);
-  loadOrDefault(kKeyApPassword, accessPointPassword, CONFIG_OPENSHOCK_FW_AP_PASSWORD);
-  loadOrDefault(kKeyHostname, hostname, CONFIG_OPENSHOCK_FW_HOSTNAME);
+  if (!Nvs::Load(*handle, kKeyApPassword, accessPointPassword, CONFIG_OPENSHOCK_FW_AP_PASSWORD)) {
+    OS_LOGW(TAG, "Access point password is unreadable, using the default");
+    accessPointPassword = CONFIG_OPENSHOCK_FW_AP_PASSWORD;
+  }
 
   credentialsList.clear();
   handle = Nvs::Handle::OpenForLoad(partition, kNamespaceCreds);
@@ -308,6 +279,20 @@ bool WiFiConfig::SaveNvs(const char* partition, const WiFiConfig* previous) cons
     }
   }
   return handle->Commit();
+}
+
+// 802.11 SSIDs are 1-32 bytes; WPA passphrases are up to 63 characters, or 64 for a raw hex PSK.
+static bool isValidWiFiCredentials(std::string_view ssid, std::string_view password)
+{
+  if (ssid.empty() || ssid.size() > OpenShock::WiFiConstants::kSsidMaxLength) {
+    OS_LOGE(TAG, "Invalid SSID length %zu", ssid.size());
+    return false;
+  }
+  if (password.size() > OpenShock::WiFiConstants::kPskHexLength) {
+    OS_LOGE(TAG, "Invalid password length %zu", password.size());
+    return false;
+  }
+  return true;
 }
 
 WiFiConfig OpenShock::Config::GetWiFiConfig()

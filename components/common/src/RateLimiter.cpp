@@ -2,11 +2,9 @@
 
 #include "RateLimiter.h"
 
-#include "Logging.h"
 #include "Temporal.h"
 
 #include <algorithm>
-#include <cinttypes>
 
 const char* const TAG = "RateLimiter";
 
@@ -25,12 +23,6 @@ OpenShock::RateLimiter::~RateLimiter()
 
 void OpenShock::RateLimiter::addLimit(uint32_t durationMs, uint16_t count)
 {
-  // A limit that admits nothing would never have a slot to wait for; blockFor() is the way to hold requests back.
-  if (count == 0) {
-    OS_LOGE(TAG, "Ignoring a rate limit of 0 requests per %" PRIu32 " ms", durationMs);
-    return;
-  }
-
   OpenShock::ScopedLock lock__(&m_mutex);
 
   // Insert sorted

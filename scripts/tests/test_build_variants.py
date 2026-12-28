@@ -71,18 +71,15 @@ def test_s3_console_split_is_a_variant_split():
     assert variant_of('OpenShock-Core-V2') != variant_of('OpenShock-Core-V1')
 
 
-def test_esp32_boards_share_one_variant():
-    # Ethernet is always compiled in on ESP32 and its PHY is stamped, so it does not need a compile of its own.
-    esp32 = [v for v in boards.group_variants(boards.all_boards()) if v.target == 'esp32']
-    assert len(esp32) == 1
-    assert 'EST-PoE-32' in esp32[0].boards
-
-
-def test_no_board_repeats_a_shared_default():
-    # A repeated line builds the same thing but still changes the variant id, splitting the board off for nothing.
-    shared = set(boards.kconfig_lines(ROOT / 'sdkconfig.defaults'))
-    for board in boards.all_boards():
-        assert not shared & set(boards.variant_kconfig(boards.board_fragment(board))), board
+def test_only_wired_boards_build_the_ethernet_driver():
+    shared = boards.kconfig_lines(ROOT / 'sdkconfig.defaults')
+    assert 'CONFIG_ETH_USE_ESP32_EMAC=n' in shared
+    assert 'CONFIG_ETH_USE_SPI_ETHERNET=n' in shared
+    assert variant_of('EST-PoE-32') != variant_of('NodeMCU-32S')
+    for name in boards.all_boards():
+        fragment = boards.board_fragment(name)
+        wired = boards.read_board_fragment(fragment).eth_phy != boards.ETH_PHY_NONE
+        assert ('CONFIG_ETH_USE_ESP32_EMAC=y' in boards.variant_kconfig(fragment)) == wired, name
 
 
 def test_variant_fragment_compiles_at_the_variant_flash_size():

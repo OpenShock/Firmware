@@ -14,7 +14,6 @@ const char* const TAG = "VisualStateManager";
 #include "Logging.h"
 #include "SimpleMutex.h"
 
-#include <esp_eth.h>
 #include <esp_netif.h>
 #include <esp_wifi.h>
 
@@ -30,20 +29,10 @@ const uint32_t kEmergencyStopActiveClearingFlag  = 1 << 2;
 const uint32_t kEmergencyStopAwaitingReleaseFlag = 1 << 3;
 const uint32_t kWebSocketConnectedFlag           = 1 << 4;
 const uint32_t kHasIpAddressFlag                 = 1 << 5;
-const uint32_t kWiFiConnectedFlag                = 1 << 6;
 const uint32_t kWiFiScanningFlag                 = 1 << 7;
-const uint32_t kEthernetConnectedFlag            = 1 << 8;
 
-// Bitmask of when the system is running normally
-const uint32_t kStatusOKMask = kWebSocketConnectedFlag | kHasIpAddressFlag | kWiFiConnectedFlag;
-// The same over Ethernet, with or without WiFi also connected.
-const uint32_t kStatusOKMaskEthernet  = kWebSocketConnectedFlag | kHasIpAddressFlag | kEthernetConnectedFlag;
-const uint32_t kStatusOKMaskDualHomed = kStatusOKMask | kEthernetConnectedFlag;
-
-static inline bool isStatusOk(uint32_t flags)
-{
-  return flags == kStatusOKMask || flags == kStatusOKMaskEthernet || flags == kStatusOKMaskDualHomed;
-}
+// NetworkManager reports a usable address on either interface.
+const uint32_t kStatusOKMask = kWebSocketConnectedFlag | kHasIpAddressFlag;
 
 // 32-bit so the atomic is lock-free. Both need seq_cst so a state change during the LED test isn't lost.
 static std::atomic<uint32_t> s_stateFlags = 0;
@@ -244,7 +233,7 @@ static void applyVisualState(uint32_t flags)
   bool rgbActive  = s_rgbLedDriver != nullptr;
 
   if (gpioActive && rgbActive) {
-    if (isStatusOk(flags)) {
+    if (flags == kStatusOKMask) {
       updateVisualStateGPIO(kSolidOnPattern);
     } else {
       updateVisualStateGPIO(kSolidOffPattern);
@@ -286,40 +275,8 @@ static void handleEspWiFiEvent(void* event_handler_arg, esp_event_base_t event_b
   bool changed = false;
 
   switch (event_id) {
-    case WIFI_EVENT_STA_CONNECTED:
-      changed = setStateFlag(kWiFiConnectedFlag, true);
-      break;
-    case WIFI_EVENT_STA_DISCONNECTED:
-      // kHasIpAddressFlag follows OPENSHOCK_EVENT_NETWORK_*, since Ethernet may still have an IP.
-      changed = setStateFlag(kWiFiConnectedFlag, false);
-      break;
     case WIFI_EVENT_SCAN_DONE:
       changed = setStateFlag(kWiFiScanningFlag, false);
-      break;
-    default:
-      return;
-  }
-
-  if (changed) {
-    updateVisualState();
-  }
-}
-
-static void handleEspEthEvent(void* event_handler_arg, esp_event_base_t event_base, int32_t event_id, void* event_data)
-{
-  (void)event_handler_arg;
-  (void)event_base;
-  (void)event_data;
-
-  bool changed = false;
-
-  switch (event_id) {
-    case ETHERNET_EVENT_CONNECTED:
-      changed = setStateFlag(kEthernetConnectedFlag, true);
-      break;
-    case ETHERNET_EVENT_DISCONNECTED:
-    case ETHERNET_EVENT_STOP:
-      changed = setStateFlag(kEthernetConnectedFlag, false);
       break;
     default:
       return;
@@ -362,7 +319,7 @@ static void handleOpenShockEvent(void* event_handler_arg, esp_event_base_t event
       changed = handleOpenShockGatewayStateChanged(event_data);
       break;
     case OPENSHOCK_EVENT_WIFI_STATE_CHANGED:
-      // WiFi link state is tracked from the IDF WIFI_EVENT handler above.
+      // NetworkManager reports address changes below.
       return;
     case OPENSHOCK_EVENT_NETWORK_UP:
     case OPENSHOCK_EVENT_NETWORK_GOT_IP:
@@ -427,12 +384,6 @@ bool VisualStateManager::Init()
   err = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, handleEspWiFiEvent, nullptr);
   if (err != ESP_OK) {
     OS_LOGE(TAG, "Failed to register event handler for WIFI_EVENT: %s", esp_err_to_name(err));
-    return false;
-  }
-
-  err = esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, handleEspEthEvent, nullptr);
-  if (err != ESP_OK) {
-    OS_LOGE(TAG, "Failed to register event handler for ETH_EVENT: %s", esp_err_to_name(err));
     return false;
   }
 
@@ -579,13 +530,13 @@ void VisualStateManager::RunLedTest()
   };
 
   static const TestStep steps[] = {
-    {      "WiFi Disconnected",                                                                0, 2000},
-    { "WiFi Connected (no WS)",                                                kHasIpAddressFlag, 2000},
-    {    "WebSocket Connected", kWebSocketConnectedFlag | kHasIpAddressFlag | kWiFiConnectedFlag, 2000},
-    {          "E-Stop Active",                                            kEmergencyStoppedFlag, 2000},
-    { "E-Stop Active Clearing",         kEmergencyStoppedFlag | kEmergencyStopActiveClearingFlag, 2000},
-    {"E-Stop Awaiting Release",        kEmergencyStoppedFlag | kEmergencyStopAwaitingReleaseFlag, 2000},
-    {         "Critical Error",                                               kCriticalErrorFlag, 2000},
+    {      "WiFi Disconnected",                                                         0, 2000},
+    { "WiFi Connected (no WS)",                                         kHasIpAddressFlag, 2000},
+    {    "WebSocket Connected",                                             kStatusOKMask, 2000},
+    {          "E-Stop Active",                                     kEmergencyStoppedFlag, 2000},
+    { "E-Stop Active Clearing",  kEmergencyStoppedFlag | kEmergencyStopActiveClearingFlag, 2000},
+    {"E-Stop Awaiting Release", kEmergencyStoppedFlag | kEmergencyStopAwaitingReleaseFlag, 2000},
+    {         "Critical Error",                                        kCriticalErrorFlag, 2000},
   };
 
   OS_LOGI(TAG, "  State patterns:");

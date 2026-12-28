@@ -58,11 +58,12 @@ struct ManagerState {
   bool forceCloseAckOwed  = false;  // ForceClose() is waiting for s_forceCloseDone
   int64_t startupGraceEnd = 0;      // esp_timer time until which the portal must not open; 0 = no grace period
   int64_t autoCloseAt     = 0;      // esp_timer time at which an idle portal closes; 0 = not armed
+#if CONFIG_ETH_USE_ESP32_EMAC
   CaptivePortal::WiredGrace wired;  // Whether Ethernet counts as this hub's network
+#endif
 };
 
 static constexpr int64_t kStartupGracePeriodUs = CONFIG_OPENSHOCK_PORTAL_STARTUP_GRACE_MS * 1000LL;
-static constexpr int64_t kWiredGracePeriodUs   = kStartupGracePeriodUs;  // An Ethernet outage gets as long as DHCP at boot
 static constexpr int64_t kAutoCloseDelayUs     = CONFIG_OPENSHOCK_PORTAL_AUTO_CLOSE_MS * 1000LL;
 
 // The requested always-enabled setting, and what IsAlwaysEnabled() reports. Written by SetAlwaysEnabled().
@@ -104,6 +105,13 @@ static void sendCommand(uint32_t command)
     xTaskNotifyIndexed(s_managerTask, TaskUtils::kNotifyIndex, command, eSetBits);
   }
 }
+
+#if CONFIG_ETH_USE_ESP32_EMAC
+static bool updateWiredGrace(ManagerState& state, int64_t now)
+{
+  return state.wired.update(EthernetManager::IsStarted(), NetworkManager::IsEthernetConnected(), now, kStartupGracePeriodUs);
+}
+#endif
 
 static bool isDeviceFullyConfigured(bool wiredUsable)
 {
@@ -375,8 +383,12 @@ static void applyCommands(ManagerState& state, uint32_t commands)
 // manager task, never on the esp_timer task, whose 3.5KB stack would overflow.
 static void captiveportal_tick(ManagerState& state)
 {
-  // First, so an outage is timed from its start even while the portal may not open anyway
-  const bool wiredUsable = state.wired.update(EthernetManager::IsStarted(), NetworkManager::IsEthernetConnected(), esp_timer_get_time(), kWiredGracePeriodUs);
+#if CONFIG_ETH_USE_ESP32_EMAC
+  // Time the outage even while the portal cannot open.
+  const bool wiredUsable = updateWiredGrace(state, esp_timer_get_time());
+#else
+  constexpr bool wiredUsable = false;
+#endif
 
   // Destroy instances an earlier stop had to leave behind once their last other holder lets go.
   bool allDestroyed = s_retiredInstances.reap();
@@ -478,8 +490,12 @@ bool CaptivePortal::Init()
   s_alwaysEnabled             = alwaysEnabled;
 
   // If device is already fully configured, set a startup grace period before opening portal
-  const int64_t now      = esp_timer_get_time();
-  const bool wiredUsable = initialState->wired.update(EthernetManager::IsStarted(), NetworkManager::IsEthernetConnected(), now, kWiredGracePeriodUs);
+  const int64_t now = esp_timer_get_time();
+#if CONFIG_ETH_USE_ESP32_EMAC
+  const bool wiredUsable = updateWiredGrace(*initialState, now);
+#else
+  constexpr bool wiredUsable = false;
+#endif
   if (isDeviceFullyConfigured(wiredUsable)) {
     initialState->startupGraceEnd = now + kStartupGracePeriodUs;
     OS_LOGI(TAG, "Device fully configured, startup grace period of %d ms before opening portal", CONFIG_OPENSHOCK_PORTAL_STARTUP_GRACE_MS);

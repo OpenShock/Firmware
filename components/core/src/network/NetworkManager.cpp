@@ -8,7 +8,10 @@ const char* const TAG = "NetworkManager";
 #include "Temporal.h"
 #include "wifi/WiFiManager.h"
 
+#include <sdkconfig.h>
+#if CONFIG_ETH_USE_ESP32_EMAC
 #include <esp_eth.h>
+#endif
 #include <esp_event.h>
 #include <esp_netif.h>
 
@@ -16,11 +19,12 @@ const char* const TAG = "NetworkManager";
 
 using namespace OpenShock;
 
-static OpenShock::SimpleMutex s_mutex     = {};  // Serializes state transitions so UP/DOWN edges are posted once
-static std::atomic<bool> s_wifiHasIp      = false;
+static bool s_postFailed              = false;  // Retry missed notifications under s_mutex.
+static OpenShock::SimpleMutex s_mutex = {};     // Serializes state transitions so UP/DOWN edges are posted once
+static std::atomic<bool> s_wifiHasIp  = false;
+#if CONFIG_ETH_USE_ESP32_EMAC
 static std::atomic<bool> s_ethHasIp       = false;
 static std::atomic<bool> s_ethLinkUp      = false;
-static bool s_postFailed                  = false;                            // Not everyone was told of the last change; under s_mutex
 static NetworkManager::Interface s_routed = NetworkManager::Interface::None;  // Last one made the default, under s_mutex
 
 // Posted to ourselves when an Ethernet link comes up, so it is handled after every handler of that link event
@@ -28,12 +32,14 @@ ESP_EVENT_DEFINE_BASE(NETWORK_PRIVATE_EVENTS);
 enum {
   NETWORK_PRIVATE_EVENT_ETH_LINK_UP,
 };
-
+#endif
 static constexpr int64_t kRouteRefreshIntervalMs = 1000;
 
 static NetworkManager::Interface computePreferred()
 {
+#if CONFIG_ETH_USE_ESP32_EMAC
   if (s_ethHasIp.load(std::memory_order_relaxed)) return NetworkManager::Interface::Ethernet;
+#endif
   if (s_wifiHasIp.load(std::memory_order_relaxed)) return NetworkManager::Interface::WiFi;
   return NetworkManager::Interface::None;
 }
@@ -43,8 +49,10 @@ static NetworkManager::Interface computePreferred()
   switch (iface) {
     case NetworkManager::Interface::WiFi:
       return "WiFi";
+#if CONFIG_ETH_USE_ESP32_EMAC
     case NetworkManager::Interface::Ethernet:
       return "Ethernet";
+#endif
     default:
       return "None";
   }
@@ -62,6 +70,7 @@ static void postNetworkEvent(int32_t eventId, NetworkManager::Interface iface)
   }
 }
 
+#if CONFIG_ETH_USE_ESP32_EMAC
 // Route outgoing traffic through the preferred interface, and use its DNS servers: esp_netif copies them into lwIP's one
 // global list when the default is set (CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF). Harmless to repeat. Requires s_mutex.
 static void setDefaultNetif(NetworkManager::Interface iface)
@@ -103,17 +112,24 @@ static void refreshRoute()
   OpenShock::ScopedLock lock__(&s_mutex);
   setDefaultNetif(computePreferred());
 }
+#endif
 
 // Whether the interface can be used right now, whatever the events said so far. The link is checked as well: esp_netif
 // takes an interface down in a handler of the same event that tells us, and may not have got to it yet.
 static bool isUsable(NetworkManager::Interface iface)
 {
+#if CONFIG_ETH_USE_ESP32_EMAC
   const bool ethernet = iface == NetworkManager::Interface::Ethernet;
   if (ethernet ? !s_ethLinkUp.load(std::memory_order_relaxed) : !WiFiManager::IsConnected()) {
     return false;
   }
 
   esp_netif_t* netif = esp_netif_get_handle_from_ifkey(ethernet ? "ETH_DEF" : "WIFI_STA_DEF");
+#else
+  (void)iface;
+  if (!WiFiManager::IsConnected()) return false;
+  esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+#endif
   esp_netif_ip_info_t info;
   return netif != nullptr && esp_netif_is_netif_up(netif) && esp_netif_get_ip_info(netif, &info) == ESP_OK && info.ip.addr != 0;
 }
@@ -126,8 +142,10 @@ static void setHasIp(NetworkManager::Interface iface, bool hasIp)
 
   if (iface == NetworkManager::Interface::WiFi) {
     s_wifiHasIp.store(hasIp, std::memory_order_relaxed);
+#if CONFIG_ETH_USE_ESP32_EMAC
   } else if (iface == NetworkManager::Interface::Ethernet) {
     s_ethHasIp.store(hasIp, std::memory_order_relaxed);
+#endif
   } else {
     return;
   }
@@ -135,10 +153,11 @@ static void setHasIp(NetworkManager::Interface iface, bool hasIp)
   bool hasAny                            = NetworkManager::HasIP();
   NetworkManager::Interface newPreferred = computePreferred();
 
+#if CONFIG_ETH_USE_ESP32_EMAC
   if (hasAny && (newPreferred != prevPreferred || (hasIp && iface == newPreferred))) {
     setDefaultNetif(newPreferred);
   }
-
+#endif
   const bool changed = hadAny != hasAny || newPreferred != prevPreferred;
   if (changed || (hasIp && iface == newPreferred)) {
     s_postFailed = false;  // What follows says all there is to say
@@ -186,10 +205,12 @@ static void handleWiFiStateChanged(void* arg, esp_event_base_t base, int32_t id,
     case OPENSHOCK_WIFI_STATE_GOT_IP:
       onGotIp(NetworkManager::Interface::WiFi);
       break;
+#if CONFIG_ETH_USE_ESP32_EMAC
     case OPENSHOCK_WIFI_STATE_CONNECTED:
       // Posted by a handler of the driver's own event, so by now all of those ran and DHCP has started
       refreshRoute();
       break;
+#endif
     case OPENSHOCK_WIFI_STATE_DISCONNECTED:
       onIpLost(NetworkManager::Interface::WiFi);
       break;
@@ -198,6 +219,7 @@ static void handleWiFiStateChanged(void* arg, esp_event_base_t base, int32_t id,
   }
 }
 
+#if CONFIG_ETH_USE_ESP32_EMAC
 static void handleIpEvent(void* arg, esp_event_base_t base, int32_t id, void* data)
 {
   (void)arg;
@@ -233,6 +255,7 @@ static void handleEthEvent(void* arg, esp_event_base_t base, int32_t id, void* d
       }
       break;
     }
+    case ETHERNET_EVENT_STOP:
     case ETHERNET_EVENT_DISCONNECTED:
       // LOST_IP isn't emitted until the DHCP lease times out; drop the IP ourselves on link loss for faster failover.
       s_ethLinkUp.store(false, std::memory_order_relaxed);
@@ -252,6 +275,7 @@ static void handlePrivateEvent(void* arg, esp_event_base_t base, int32_t id, voi
 
   refreshRoute();
 }
+#endif
 
 bool NetworkManager::Init()
 {
@@ -263,6 +287,7 @@ bool NetworkManager::Init()
     return false;
   }
 
+#if CONFIG_ETH_USE_ESP32_EMAC
   err = esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, handleIpEvent, nullptr);
   if (err != ESP_OK) {
     OS_LOGE(TAG, "Failed to register IP_EVENT handler: %s", esp_err_to_name(err));
@@ -280,7 +305,7 @@ bool NetworkManager::Init()
     OS_LOGE(TAG, "Failed to register Ethernet link handler: %s", esp_err_to_name(err));
     return false;
   }
-
+#endif
   return true;
 }
 
@@ -299,7 +324,8 @@ void NetworkManager::Update()
   // Any of the events may have been lost to a full queue, and nobody sends them again. An expired lease is reported only
   // after two minutes (CONFIG_ESP_NETIF_IP_LOST_TIMER_INTERVAL), though its address is gone at once.
   // Interfaces that come up go first, so that moving from one to the other doesn't look like an outage.
-  const bool wifi     = isUsable(Interface::WiFi);
+  const bool wifi = isUsable(Interface::WiFi);
+#if CONFIG_ETH_USE_ESP32_EMAC
   const bool ethernet = isUsable(Interface::Ethernet);
   for (bool up : {true, false}) {
     if (wifi == up && s_wifiHasIp.load(std::memory_order_relaxed) != up) {
@@ -309,14 +335,20 @@ void NetworkManager::Update()
       setHasIp(Interface::Ethernet, up);
     }
   }
-
+#else
+  if (wifi != s_wifiHasIp.load(std::memory_order_relaxed)) {
+    setHasIp(Interface::WiFi, wifi);
+  }
+#endif
   if (s_postFailed) {
     s_postFailed         = false;
     const auto preferred = computePreferred();
     postNetworkEvent(preferred == Interface::None ? OPENSHOCK_EVENT_NETWORK_DOWN : OPENSHOCK_EVENT_NETWORK_GOT_IP, preferred);
   }
 
+#if CONFIG_ETH_USE_ESP32_EMAC
   setDefaultNetif(computePreferred());
+#endif
 }
 
 NetworkManager::Interface NetworkManager::GetActive()
@@ -326,7 +358,7 @@ NetworkManager::Interface NetworkManager::GetActive()
 
 bool NetworkManager::HasIP()
 {
-  return s_wifiHasIp.load(std::memory_order_relaxed) || s_ethHasIp.load(std::memory_order_relaxed);
+  return computePreferred() != Interface::None;
 }
 
 bool NetworkManager::IsWiFiConnected()
@@ -334,7 +366,9 @@ bool NetworkManager::IsWiFiConnected()
   return s_wifiHasIp.load(std::memory_order_relaxed);
 }
 
+#if CONFIG_ETH_USE_ESP32_EMAC
 bool NetworkManager::IsEthernetConnected()
 {
   return s_ethHasIp.load(std::memory_order_relaxed);
 }
+#endif

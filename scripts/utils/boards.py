@@ -212,15 +212,15 @@ def read_board_fragment(fragment: Path) -> BoardSpec:
                 f'error: {fragment}: {ETH_SELECT_KEY}=y needs the internal EMAC, which only {ETH_TARGET} has'
             )
 
-    # The firmware checks each pin against the chip at boot (ValidateBoardDescriptor); a shared one is caught here too.
-    users: dict[int, str] = {}
-    for key in PIN_KEYS + ETH_PIN_KEYS:
-        pin = values[key]
-        if pin == NO_PIN:
-            continue
-        if pin in users:
-            raise SystemExit(f'error: {fragment}: {users[pin]} and {key} are both GPIO {pin}')
-        users[pin] = key
+        # The firmware checks each pin against the chip at boot (ValidateBoardDescriptor); a shared one is caught here too.
+        users: dict[int, str] = {}
+        for key in PIN_KEYS + ETH_PIN_KEYS:
+            pin = values[key]
+            if pin == NO_PIN:
+                continue
+            if pin in users:
+                raise SystemExit(f'error: {fragment}: {users[pin]} and {key} are both GPIO {pin}')
+            users[pin] = key
 
     name = _check_name(fragment)
     target = read_target(fragment)

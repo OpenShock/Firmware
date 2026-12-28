@@ -14,9 +14,7 @@ namespace OpenShock::GatewayConnectionManager {
 
   bool IsLinked();
   AccountLinkResultCode Link(std::string_view linkCode);
-  /// @brief Forgets the backend auth token and disconnects.
-  /// @return False if the token could not be removed from flash, in which case the hub stays linked and connected.
-  bool UnLink();
+  void UnLink();
   /// @brief Stores a backend auth token directly (e.g. from the serial console) and reconnects with it.
   bool SetAuthToken(std::string authToken);
 

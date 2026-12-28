@@ -7,7 +7,7 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 set(COMPONENTS main)
 
 # ESP-IDF's CMock mocks for the APIs the network code calls, with callbacks (host_fakes.cpp)
-# that route to a small simulation: an event loop, the APs in range, two interfaces and lwIP's
+# that route to a small simulation: an event loop, two interfaces and lwIP's
 # DNS server list. Plus the shared host-test stand-ins (Logging.h, openshock_board.h,
 # CONFIG_OPENSHOCK_*).
 list(APPEND EXTRA_COMPONENT_DIRS

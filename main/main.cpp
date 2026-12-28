@@ -63,10 +63,12 @@ static bool trySetup()
     return false;
   }
 
+#if CONFIG_ETH_USE_ESP32_EMAC
   // After WiFiManager, which initializes esp_netif. A no-op on boards without Ethernet.
   if (!OpenShock::EthernetManager::Init()) {
     OS_LOGW(TAG, "Ethernet init failed; continuing with WiFi only");
   }
+#endif
 
   if (!OpenShock::CaptivePortal::Init()) {
     OS_LOGE(TAG, "Unable to initialize CaptivePortal");

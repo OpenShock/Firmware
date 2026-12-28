@@ -16,7 +16,6 @@ namespace OpenShock {
     RateLimiter();
     ~RateLimiter();
 
-    /// @brief Allows at most `count` requests in any `durationMs` window. A `count` of 0 is a mistake: logged and ignored.
     void addLimit(uint32_t durationMs, uint16_t count);
     void clearLimits();
 
