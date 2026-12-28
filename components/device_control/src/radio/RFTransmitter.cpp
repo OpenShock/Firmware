@@ -220,6 +220,11 @@ static bool addSequence(std::vector<Rmt::Sequence>& sequences, ShockerModelType 
   return true;
 }
 
+static bool hasSequence(const std::vector<Rmt::Sequence>& sequences, ShockerModelType modelType, uint16_t shockerId)
+{
+  return std::ranges::any_of(sequences, [&](const auto& seq) { return seq.shockerModel() == modelType && seq.shockerId() == shockerId; });
+}
+
 static bool modifySequence(std::vector<Rmt::Sequence>& sequences, ShockerModelType modelType, uint16_t shockerId, ShockerCommandType commandType, uint8_t intensity, int64_t transmitEnd)
 {
   for (auto& seq : sequences) {
@@ -383,6 +388,9 @@ void RFTransmitter::TransmitTask()
         if (modifySequence(sequences, cmd.modelType, cmd.shockerId, cmd.type, cmd.intensity, cmd.transmitEnd)) {
           continue;
         }
+      } else if (hasSequence(sequences, cmd.modelType, cmd.shockerId)) {
+        // A second sequence would take turns with the first, and a keep-alive's zero level would interrupt it
+        continue;
       }
 
       if (!addSequence(sequences, cmd.modelType, cmd.shockerId, cmd.type, cmd.intensity, cmd.transmitEnd)) {

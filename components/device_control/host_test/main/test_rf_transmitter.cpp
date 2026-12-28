@@ -401,3 +401,105 @@ TEST_CASE("PET998DR zero level cancels queued output and zero duration stays sil
   TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
   TEST_ASSERT_EQUAL(0, HostFake::Transmissions.size());
 }
+
+TEST_CASE("RFTransmitter leaves a live command alone when a keep-alive comes in for the same shocker", "[device_control][rf]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+
+  auto shock        = TestFrames::Payload(kModel, kShockerId, ShockerCommandType::Shock, 80);
+  auto otherPing    = TestFrames::Payload(kModel, kShockerId + 1, ShockerCommandType::Vibrate, 0);
+  const int64_t end = HostFake::Now + 2000;
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Shock, 80, 2000));
+
+  HostFake::OnTransmit = [&] {
+    if (HostFake::Transmissions.size() != 3) return;
+    tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 0, 300, false);
+    tx.SendCommand(kModel, kShockerId + 1, ShockerCommandType::Vibrate, 0, 300, false);  // Idle, so this one is sent
+  };
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+
+  // Neither the ping nor its terminators may tell the shocker to stop halfway
+  auto otherEnd = TestFrames::Terminator(kModel, kShockerId + 1);
+  for (const auto& frame : HostFake::Transmissions) {
+    if (frame.at < end && frame.symbols != otherPing && frame.symbols != otherEnd) {
+      TEST_ASSERT_TRUE(frame.symbols == shock);
+    }
+  }
+  TEST_ASSERT_TRUE(TestFrames::Count(otherPing) > 0);
+  TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Terminator(kModel, kShockerId)) > 0);
+}
+
+TEST_CASE("RFTransmitter never sends the payload of a command that expired in the queue", "[device_control][rf]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Shock, 80, 300));
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId + 1, ShockerCommandType::Shock, 80, 2000));
+  const int64_t end = HostFake::Now + 2000;
+  HostFake::Now += 1000;  // The task was held up
+
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+  TEST_ASSERT_EQUAL(0, TestFrames::Count(TestFrames::Payload(kModel, kShockerId, ShockerCommandType::Shock, 80)));
+  auto late = TestFrames::Payload(kModel, kShockerId + 1, ShockerCommandType::Shock, 80);
+  TEST_ASSERT_TRUE(TestFrames::Count(late) > 0);
+  for (const auto& frame : HostFake::Transmissions) {
+    TEST_ASSERT_TRUE(frame.symbols != late || frame.at < end);  // Waiting in the queue doesn't extend it
+  }
+}
+
+TEST_CASE("RFTransmitter rejects commands on a full queue, and an e-stop empties it silently", "[device_control][rf][estop]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+  QueueHandle_t queue = HostFake::NewestQueue();
+  for (int i = 0; i < CONFIG_OPENSHOCK_RF_QUEUE_SIZE; i++) {
+    TEST_ASSERT_TRUE(tx.SendCommand(kModel, static_cast<uint16_t>(i), ShockerCommandType::Shock, 80, 10'000));
+  }
+
+  // Refused after a bounded wait, a Stop included
+  for (auto type : {ShockerCommandType::Shock, ShockerCommandType::Stop}) {
+    HostFake::LastQueueSendTimeout = portMAX_DELAY;
+    TEST_ASSERT_FALSE(tx.SendCommand(kModel, kShockerId, type, 80, 10'000));
+    TEST_ASSERT_TRUE(HostFake::LastQueueSendTimeout <= pdMS_TO_TICKS(100));
+  }
+  TEST_ASSERT_EQUAL(CONFIG_OPENSHOCK_RF_QUEUE_SIZE, HostFake::QueueLength(queue));
+
+  HostFake::EStopped = true;
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+  TEST_ASSERT_EQUAL(0, HostFake::QueueLength(queue));
+  TEST_ASSERT_TRUE(HostFake::Transmissions.empty());
+
+  HostFake::EStopped = false;
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 20, 200));
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+  TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Payload(kModel, kShockerId, ShockerCommandType::Vibrate, 20)) > 0);
+  TEST_ASSERT_EQUAL(0, TestFrames::Count(TestFrames::Payload(kModel, 0, ShockerCommandType::Shock, 80)));
+}
+
+TEST_CASE("RFTransmitter still sends a terminator when RMT fails as the e-stop trips", "[device_control][rf][estop]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+  auto shock = TestFrames::Payload(kModel, kShockerId, ShockerCommandType::Shock, 80);
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Shock, 80, 10'000));
+
+  size_t trippedAfter  = 0;
+  HostFake::OnTransmit = [&] {
+    if (HostFake::Transmissions.size() == 3) {
+      trippedAfter              = 3;
+      HostFake::EStopped        = true;
+      HostFake::FailRmtTransmit = true;
+    }
+  };
+  // Back after the terminator window has passed
+  const int64_t recovers = HostFake::Now + 800;
+  HostFake::OnIdle       = [&] {
+    if (HostFake::Now >= recovers) HostFake::FailRmtTransmit = false;
+  };
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+
+  TEST_ASSERT_EQUAL(3, trippedAfter);
+  TEST_ASSERT_EQUAL(3, TestFrames::Count(shock));
+  TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Terminator(kModel, kShockerId)) > 0);
+}

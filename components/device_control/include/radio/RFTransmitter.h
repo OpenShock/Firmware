@@ -27,6 +27,8 @@ namespace OpenShock {
 
     inline bool ok() const { return m_txPin != GPIO_NUM_NC && m_queueHandle != nullptr && m_task.running(); }
 
+    /// @param overwriteExisting Replace what the shocker is being sent. False drops the command instead if there is
+    ///                          anything, including the terminators of the last one (keep-alives).
     bool SendCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs, bool overwriteExisting = true);
     void ClearPendingCommands();
 
