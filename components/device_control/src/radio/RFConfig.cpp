@@ -4,7 +4,7 @@
 
 const char* const TAG = "Config::RFConfig";
 
-#include "../PinPolicy.h"
+#include "../PinOwnershipInternal.h"
 #include "BoardDescriptor.h"
 #include "config/Nvs.h"
 #include "config/Parse.h"

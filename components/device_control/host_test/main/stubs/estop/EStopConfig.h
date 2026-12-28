@@ -12,6 +12,7 @@ namespace OpenShock::Config {
   };
 
   [[nodiscard]] EStopConfig GetEStopConfig();
+  bool SetEStopConfig(const EStopConfig& config);
   [[nodiscard]] bool GetEStopEnabled();
   bool SetEStopEnabled(bool enabled);
   [[nodiscard]] gpio_num_t GetEStopGpioPin();

@@ -67,6 +67,7 @@ namespace HostFake {
   extern int TaskDelays;                      // vTaskDelay calls since Reset()
   extern std::vector<Transmission> Transmissions;
   extern std::function<void()> OnIdle;        // Called on every empty queue receive inside RunTask()
+  extern std::function<void()> OnRmtEnable;
   extern std::function<void()> OnTransmit;    // Called after every recorded RMT frame
   extern OpenShock::Config::RFConfig RfConfig;
   extern OpenShock::Config::EStopConfig EStopCfg;

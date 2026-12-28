@@ -91,6 +91,7 @@ namespace HostFake {
   int TaskDelays       = 0;
   std::vector<Transmission> Transmissions;
   std::function<void()> OnIdle;
+  std::function<void()> OnRmtEnable;
   std::function<void()> OnTransmit;
   OpenShock::Config::RFConfig RfConfig    = {.txPin = static_cast<gpio_num_t>(4), .keepAliveEnabled = false};
   OpenShock::Config::EStopConfig EStopCfg = {.enabled = false, .gpioPin = GPIO_NUM_NC};
@@ -127,8 +128,9 @@ namespace HostFake {
     ActivityPosts   = 0;
     FailEventPost   = false;
     Transmissions.clear();
-    OnIdle     = nullptr;
-    OnTransmit = nullptr;
+    OnIdle      = nullptr;
+    OnRmtEnable = nullptr;
+    OnTransmit  = nullptr;
   }
 
   size_t QueueLength(QueueHandle_t queue)
@@ -357,6 +359,9 @@ static esp_err_t fakeRmtNewTxChannel(const rmt_tx_channel_config_t* config, rmt_
 
 static esp_err_t fakeRmtEnable(rmt_channel_handle_t, int)
 {
+  if (OnRmtEnable) {
+    OnRmtEnable();
+  }
   return FailRmtEnable ? ESP_FAIL : ESP_OK;
 }
 
@@ -588,6 +593,11 @@ bool OpenShock::Config::SetRFConfigKeepAliveEnabled(bool enabled)
 OpenShock::Config::EStopConfig OpenShock::Config::GetEStopConfig()
 {
   return EStopCfg;
+}
+
+bool OpenShock::Config::SetEStopConfig(const EStopConfig& config)
+{
+  return fakeSave(FailEStopSave, EStopCfg, config);
 }
 
 gpio_num_t OpenShock::Config::GetEStopGpioPin()

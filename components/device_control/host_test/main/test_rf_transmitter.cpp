@@ -623,3 +623,53 @@ TEST_CASE("RFTransmitter still sends a terminator when RMT fails as the e-stop t
   TEST_ASSERT_EQUAL(3, TestFrames::Count(shock));
   TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Terminator(kModel, kShockerId)) > 0);
 }
+
+TEST_CASE("A Stop from before an E-Stop cannot cancel a fresh command", "[device_control][rf][estop]")
+{
+  HostFake::Reset();
+  RFTransmitter tx(kPin);
+  auto old           = EStopManager::ActivationCount();
+  HostFake::EStopped = true;
+  HostFake::EStopped = false;
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 25, 1000));
+  TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Stop, 0, 0, true, old));
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+  TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Payload(kModel, kShockerId, ShockerCommandType::Vibrate, 25)) > 0);
+}
+
+TEST_CASE("Channel recovery rechecks E-Stop and expiry before submitting a payload", "[device_control][rf][estop]")
+{
+  enum class DuringRecovery {
+    Trip,
+    TripAndClear,
+    Expire
+  };
+  for (auto scenario : {DuringRecovery::Trip, DuringRecovery::TripAndClear, DuringRecovery::Expire}) {
+    HostFake::Reset();
+    RFTransmitter tx(kPin);
+    TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 40, 60000));
+    HostFake::RmtTimeout    = true;
+    HostFake::FailRmtEnable = true;
+    TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+    TEST_ASSERT_FALSE(tx.ok());
+    HostFake::RmtTimeout    = false;
+    HostFake::FailRmtEnable = false;
+    HostFake::Transmissions.clear();
+
+    HostFake::OnRmtEnable = [scenario] {
+      if (scenario == DuringRecovery::Expire) {
+        HostFake::Now += 500;
+      } else {
+        HostFake::EStopped = true;
+        if (scenario == DuringRecovery::TripAndClear) {
+          HostFake::EStopped = false;
+        }
+      }
+    };
+    TEST_ASSERT_TRUE(tx.SendCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 40, 300));
+    TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+    TEST_ASSERT_TRUE(tx.ok());
+    TEST_ASSERT_EQUAL(0, TestFrames::Count(TestFrames::Payload(kModel, kShockerId, ShockerCommandType::Vibrate, 40)));
+    TEST_ASSERT_TRUE(TestFrames::Count(TestFrames::Terminator(kModel, kShockerId)) > 0);
+  }
+}

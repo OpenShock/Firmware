@@ -506,3 +506,14 @@ TEST_CASE("CommandHandler keep-alive doesn't cut into a command it was never tol
 
   TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
 }
+
+TEST_CASE("CommandHandler rejects a stale batch even after the E-Stop clears", "[device_control][command]")
+{
+  resetCommandHandler();
+  const auto before  = HostFake::EStopped.count();
+  HostFake::EStopped = true;
+  HostFake::EStopped = false;
+  TEST_ASSERT_FALSE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 20, 300, before));
+  TEST_ASSERT_TRUE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 20, 300, HostFake::EStopped.count()));
+  TEST_ASSERT_FALSE(HostFake::RunTask(transmitTask(), kBudget));
+}

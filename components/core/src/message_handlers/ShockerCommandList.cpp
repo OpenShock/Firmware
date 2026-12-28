@@ -4,6 +4,7 @@ const char* const TAG = "ShockerCommandHandler";
 
 #include "CommandHandler.h"
 #include "enums/ShockerModelType.h"
+#include "estop/EStopManager.h"
 #include "Logging.h"
 
 #include <cstdint>
@@ -48,6 +49,12 @@ static std::optional<OpenShock::ShockerCommandType> toShockerCommandType(FbsComm
 
 void OpenShock::MessageHandlers::HandleShockerCommandList(const OpenShock::Serialization::Common::ShockerCommandList* cmdList)
 {
+  // Dispatch can block on a full RF queue. A trip, even one that clears
+  // while waiting, cancels the rest of this message on both sockets.
+  const auto estopCount = EStopManager::ActivationCount();
+  if (EStopManager::IsEStopped()) {
+    return;
+  }
   auto commands = cmdList->commands();
   if (commands == nullptr) {
     OS_LOGE(TAG, "Received invalid command list");
@@ -83,7 +90,10 @@ void OpenShock::MessageHandlers::HandleShockerCommandList(const OpenShock::Seria
       continue;
     }
 
-    if (!CommandHandler::HandleCommand(*model, id, *commandType, intensity, durationMs)) {
+    if (estopCount != EStopManager::ActivationCount() || EStopManager::IsEStopped()) {
+      return;
+    }
+    if (!CommandHandler::HandleCommand(*model, id, *commandType, intensity, durationMs, estopCount)) {
       OS_LOGE(TAG, "Command failed/rejected!");
     }
   }

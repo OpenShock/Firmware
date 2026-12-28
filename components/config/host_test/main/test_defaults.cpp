@@ -333,3 +333,13 @@ TEST_CASE("JSON validates both pin assignments before saving any section", "[con
   TEST_ASSERT_EQUAL_INT(13, Config::GetRFConfigTxPin());
   TEST_ASSERT_EQUAL_INT(4, Config::GetEStopGpioPin());
 }
+
+TEST_CASE("JSON restores existing input-only E-Stop wiring with an external pull-up", "[config]")
+{
+  TEST_ASSERT_TRUE(Config::SetEStopConfig(Config::EStopConfig(true, GPIO_NUM_34)));
+  TEST_ASSERT_EQUAL(34, Config::GetEStopGpioPin());
+  TEST_ASSERT_TRUE(Config::GetEStopEnabled());
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(Config::GetAsJSON(true)));
+  TEST_ASSERT_EQUAL(34, Config::GetEStopGpioPin());
+  TEST_ASSERT_TRUE(Config::GetEStopEnabled());
+}

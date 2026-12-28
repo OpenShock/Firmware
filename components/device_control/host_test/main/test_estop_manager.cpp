@@ -395,3 +395,38 @@ TEST_CASE("Fixed LED assignments cannot drive another owner's wiring", "[device_
   TEST_ASSERT_EQUAL(Status::Available, available);
   TEST_ASSERT_EQUAL(Status::RgbLed, rf);
 }
+
+TEST_CASE("E-Stop pressed during a pin save keeps the original input", "[device_control][estop][manager]")
+{
+  resetEStop();
+  HostFake::OnConfigSave = [] {
+    HostFake::OnConfigSave = nullptr;
+    sampleRuns({
+      {0, 1}
+    });
+  };
+  auto moved = RealEStopManager::SetEStopPin(kOtherPin);
+  TEST_ASSERT_TRUE(RealEStopManager::IsEStopped());
+  TEST_ASSERT_FALSE(moved);
+  TEST_ASSERT_EQUAL(kPin, HostFake::EStopCfg.gpioPin);
+  TEST_ASSERT_NOT_NULL(estopTask());
+  TEST_ASSERT_TRUE(contains(HostFake::ReleasedPins, kOtherPin));
+  TEST_ASSERT_FALSE(contains(HostFake::ReleasedPins, kPin));
+  TEST_ASSERT_EQUAL(kPin, PinOwnership::Read().liveEStop);
+}
+
+TEST_CASE("A trip cleared during a pin save still cancels the move", "[device_control][estop][manager]")
+{
+  resetEStop();
+  HostFake::OnConfigSave = [] {
+    HostFake::OnConfigSave = nullptr;
+    sampleRuns({
+      {0,             1},
+      {1, kDebounce + 1}
+    });
+  };
+  TEST_ASSERT_FALSE(RealEStopManager::SetEStopPin(kOtherPin));
+  TEST_ASSERT_FALSE(RealEStopManager::IsEStopped());
+  TEST_ASSERT_EQUAL(kPin, HostFake::EStopCfg.gpioPin);
+  TEST_ASSERT_EQUAL(kPin, PinOwnership::Read().liveEStop);
+}

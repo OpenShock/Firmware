@@ -8,7 +8,9 @@ More reliable E-Stop and RF shutdown
 
 A command that was running or waiting when the E-Stop tripped no longer resumes if the E-Stop clears again right away, which a latching switch can do within a single radio frame. Changing an E-Stop setting now either fully applies or changes nothing.
 
-- Commands are stamped with an E-Stop activation count; the RF task drops commands and ends sequences from before the latest activation
+- An E-Stop cancels the remaining commands in a gateway or local message, even if it clears before the next command. An older Stop cannot cancel a fresh command after the E-Stop clears.
+- After rebuilding the radio channel, the hub checks for E-Stop activations and expired commands before sending a payload.
+- If the E-Stop trips during a pin change, the hub keeps monitoring the original input and attempts to restore its saved settings.
 - Latching E-Stop: after a software trigger, only a fully debounced engage followed by a release clears it. Engaging it again right after a release takes effect at once instead of after 250 ms
 - E-Stop sampling no longer waits for a full event queue or bunches up samples after a stall; unpublished state changes are retried
 - E-Stop and keep-alive settings are saved before they are applied, and rolled back when applying them fails

@@ -288,10 +288,6 @@ static bool modifySequence(std::vector<Rmt::Sequence>& sequences, ShockerModelTy
 // log. `failures` counts failures in a row and is reset by a success.
 bool RFTransmitter::transmitSymbols(const rmt_symbol_word_t* symbols, std::size_t count, uint32_t& failures)
 {
-  if (m_rmtChannel == nullptr) {
-    restartChannel();
-  }
-
   rmt_transmit_config_t txConfig = {};
   txConfig.flags.eot_level       = 0;
 
@@ -416,6 +412,11 @@ void RFTransmitter::TransmitTask()
         return;
       }
 
+      // Discard any command received while estopped, or issued before an EStop that has cleared since
+      if (cancelIfEstopped() || cmd.estopCount != estopCount) {
+        continue;
+      }
+
       uint32_t key = shockerKey(cmd.modelType, cmd.shockerId);
       auto stop    = std::ranges::find(stops, key, [](const auto& entry) { return entry.first; });
       if ((cmd.flags & kFlagStop) != 0) {
@@ -426,11 +427,6 @@ void RFTransmitter::TransmitTask()
         }
       } else if (stop != stops.end() && static_cast<int32_t>(cmd.seq - stop->second) < 0) {
         continue;  // Sent before a Stop that overtook it
-      }
-
-      // Discard any command received while estopped, or issued before an EStop that has cleared since
-      if (cancelIfEstopped() || cmd.estopCount != estopCount) {
-        continue;
       }
 
       if ((cmd.flags & kFlagOverwrite) != 0) {
@@ -453,7 +449,15 @@ void RFTransmitter::TransmitTask()
     if (!sequences.empty() && !m_task.stopRequested()) {
       watchdog.subscribe();
       watchdog.feed();
-      cancelIfEstopped();  // Right before the frame, so no payload goes out after activation
+      // Creating a channel can block. Recover before checking the activation
+      // count and deciding whether this frame still has time to go out.
+      if (m_rmtChannel == nullptr && rmtFailures < kMaxConsecutiveFailures) {
+        restartChannel();
+        if (m_task.stopRequested()) {
+          return;
+        }
+      }
+      cancelIfEstopped();
       writeNextFrame(sequences, cursor, rmtFailures);
     }
   }

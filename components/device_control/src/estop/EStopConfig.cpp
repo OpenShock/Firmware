@@ -4,12 +4,13 @@
 
 const char* const TAG = "Config::EStopConfig";
 
-#include "../PinPolicy.h"
+#include "../PinOwnershipInternal.h"
 #include "BoardDescriptor.h"
 #include "Chipset.h"
 #include "config/Nvs.h"
 #include "config/Parse.h"
 #include "Logging.h"
+#include "PinPolicy.h"
 
 #include "json/Json.h"
 
@@ -30,7 +31,10 @@ static bool validatePins()
   // The document replaces both assignments on restart. Check the pair together
   // so a swap is legal, without consulting (or locking) the running drivers.
   const Snapshot pins {StagedRfPin(), s_section.Staged().gpioPin, GPIO_NUM_NC, GPIO_NUM_NC};
-  if ((pins.savedRf != GPIO_NUM_NC && CheckPin(pins, Role::RfTx, pins.savedRf) != Status::Available) || (pins.savedEStop != GPIO_NUM_NC && CheckPin(pins, Role::EStop, pins.savedEStop) != Status::Available)) {
+  // Existing input-only wiring can have an external pull-up. Restore it
+  // under the same conditions as boot, while still rejecting collisions.
+  const auto stop = pins.Check(Role::EStop, pins.savedEStop);
+  if ((pins.savedRf != GPIO_NUM_NC && pins.Check(Role::RfTx, pins.savedRf) != Status::Available) || (pins.savedEStop != GPIO_NUM_NC && stop != Status::Available && stop != Status::NoPullUp)) {
     OS_LOGE(TAG, "Invalid GPIO assignments for RF TX (%d) and E-Stop (%d)", pins.savedRf, pins.savedEStop);
     return false;
   }

@@ -385,8 +385,12 @@ gpio_num_t CommandHandler::GetRfTxPin()
 
 bool CommandHandler::HandleCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs)
 {
-  const uint32_t estopCount = EStopManager::ActivationCount();  // Before IsEStopped(), see ActivationCount()
-  if (EStopManager::IsEStopped()) {
+  return HandleCommand(model, shockerId, type, intensity, durationMs, EStopManager::ActivationCount());
+}
+
+bool CommandHandler::HandleCommand(ShockerModelType model, uint16_t shockerId, ShockerCommandType type, uint8_t intensity, uint16_t durationMs, uint32_t estopCount)
+{
+  if (estopCount != EStopManager::ActivationCount() || EStopManager::IsEStopped()) {
     OS_LOGD(TAG, "Ignoring shocker command due to EmergencyStop being activated");
     return false;
   }

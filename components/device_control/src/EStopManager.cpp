@@ -10,7 +10,8 @@ const char* const TAG = "EStopManager";
 #include "estop/EStopStateMachine.h"
 #include "events/Events.h"
 #include "Logging.h"
-#include "PinPolicy.h"
+#include "PinOwnership.h"
+#include "PinOwnershipInternal.h"
 #include "SimpleMutex.h"
 #include "Temporal.h"
 #include "util/ManagedTask.h"
@@ -377,6 +378,7 @@ bool EStopManager::SetEStopPin(gpio_num_t pin)
     return Config::SetEStopGpioPin(pin);  // Saved even so: an earlier save may have failed
   }
 
+  const auto activations = ActivationCount();
   if (s_externallyTriggered.load() || s_estopActive.load()) {
     OS_LOGW(TAG, "Refusing to change EStop pin while EStop is active");
     return false;
@@ -388,7 +390,7 @@ bool EStopManager::SetEStopPin(gpio_num_t pin)
     return false;
   }
 
-  const gpio_num_t oldSavedPin = Config::GetEStopGpioPin();
+  const auto oldConfig = Config::GetEStopConfig();
   if (!Config::SetEStopGpioPin(pin)) {
     OS_LOGE(TAG, "Failed to save EStop pin to config");
     estopmgr_releasePin(pin);
@@ -398,21 +400,27 @@ bool EStopManager::SetEStopPin(gpio_num_t pin)
   const gpio_num_t oldPin = s_estopPin;
   const bool wasRunning   = s_estopTask.running();
 
-  // Stop the task before swapping s_estopPin so the global can't disagree with what the task is actually reading. An
-  // E-Stop activated while it stops is carried over, to be cleared on the new pin.
+  // The old input can trip during persistence or the last sample. Keep
+  // monitoring it until cleared. A boot wiring fault alone permits repair.
   estopmgr_taskStop();
-  s_estopPin = pin;
-
-  if ((wasRunning || s_inputFault.load()) && !estopmgr_taskStart()) {
+  const auto rollback = [&] {
     s_estopPin = oldPin;
     if (wasRunning) {
       estopmgr_restoreTask();
     }
     estopmgr_releasePin(pin);
-    if (!Config::SetEStopGpioPin(oldSavedPin)) {
+    // The original configuration may have had no pin at all.
+    if (!Config::SetEStopConfig(oldConfig)) {
       OS_LOGE(TAG, "Failed to restore EStop pin in config");
     }
     return false;
+  };
+  if (activations != ActivationCount() || s_externallyTriggered.load() || s_estopActive.load()) {
+    return rollback();
+  }
+  s_estopPin = pin;
+  if ((wasRunning || s_inputFault.load()) && !estopmgr_taskStart()) {
+    return rollback();
   }
 
   estopmgr_releasePin(oldPin);
