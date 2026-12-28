@@ -10,6 +10,7 @@ const char* const TAG = "CaptivePortalApi";
 #include "captiveportal/CaptivePortalInstance.h"
 #include "captiveportal/HttpUtils.h"
 #include "captiveportal/Manager.h"
+#include "captiveportal/PortalCloseHandler.h"
 #include "CommandHandler.h"
 #include "Convert.h"
 #include "enums/OtaUpdateChannel.h"
@@ -73,12 +74,6 @@ static esp_err_t apiBoard(httpd_req_t* req)
 {
   bool hasPredefinedPins = Board::Get().rfTxGpio != OPENSHOCK_GPIO_INVALID;
   return sendResp(req, S200, HTTP::ContentType::JSON, hasPredefinedPins ? "{\"has_predefined_pins\":true}" : "{\"has_predefined_pins\":false}");
-}
-
-static esp_err_t apiPortalClose(httpd_req_t* req)
-{
-  CaptivePortal::SetUserDone();
-  return sendResp(req, S200, nullptr, {});
 }
 
 static esp_err_t apiWifiScan(httpd_req_t* req)
@@ -508,7 +503,7 @@ static esp_err_t apiAccessPoint(httpd_req_t* req)
 void CaptivePortal::RegisterApiHandlers(httpd_handle_t server, CaptivePortalInstance* instance)
 {
   registerHandler<apiBoard>(server, "/api/board", HTTP_GET, instance);
-  registerHandler<apiPortalClose>(server, "/api/portal/close", HTTP_POST, instance);
+  registerHandler<HandlePortalClose>(server, "/api/portal/close", HTTP_POST, instance);
   registerHandler<apiWifiScan>(server, "/api/wifi/scan", HTTP_POST, instance);
   registerHandler<apiWifiNetworksDelete>(server, "/api/wifi/networks", HTTP_DELETE, instance);
   registerHandler<apiWifiNetworksAdd>(server, "/api/wifi/networks", HTTP_POST, instance);

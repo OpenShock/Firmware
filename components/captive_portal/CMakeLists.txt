@@ -13,6 +13,7 @@ idf_component_register(
                     "src/captiveportal/CaptivePortalInstance.cpp"
                     "src/captiveportal/HttpUtils.cpp"
                     "src/captiveportal/Manager.cpp"
+                    "src/captiveportal/PortalCloseHandler.cpp"
                     "src/captiveportal/StaticFileServer.cpp"
                     "src/captiveportal/WebSocketEndpoint.cpp"
   INCLUDE_DIRS      "include"
