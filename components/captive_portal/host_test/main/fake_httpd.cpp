@@ -230,6 +230,9 @@ esp_err_t httpd_ws_send_frame_async(httpd_handle_t, int fd, httpd_ws_frame_t* fr
     return ESP_FAIL;
   }
   it->second.sent += static_cast<char>(frame->payload[0]);
+  if (it->second.afterSend) {
+    it->second.afterSend();
+  }
   return ESP_OK;
 }
 

@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -18,6 +19,7 @@ namespace FakeHttpd {
     void (*freeCtx)(void*)   = nullptr;
     httpd_send_func_t sendFn = nullptr;
     int sendAttempts         = 0;
+    std::function<void()> afterSend;
     std::string sent;  // The first payload byte of every frame that went out
   };
 
