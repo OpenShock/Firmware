@@ -242,10 +242,10 @@ Classification OpenShock::Diagnostics::SdCard::Classify(BlockDevice& device)
 
   result.cardClass = CardClass::Ours;
   result.geometry  = Geometry {
-    .cardSectors = device.SectorCount(),
-    .epoch       = logSb.epoch,
-    .logSectors  = log.sectors,
-    .ringBlocks  = ringBlocks,
+     .cardSectors = device.SectorCount(),
+     .epoch       = logSb.epoch,
+     .logSectors  = log.sectors,
+     .ringBlocks  = ringBlocks,
   };
   return result;
 }
