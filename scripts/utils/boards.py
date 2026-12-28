@@ -18,7 +18,7 @@ from .paths import ROOT
 
 # The pin keys, in the order they sit in the descriptor.
 PIN_KEYS = ('OPENSHOCK_RF_TX_GPIO', 'OPENSHOCK_ESTOP_PIN', 'OPENSHOCK_LED_GPIO', 'OPENSHOCK_LED_WS2812B')
-BOOL_KEYS = ('OPENSHOCK_LED_SWAP_RG_CHANNELS', 'OPENSHOCK_ESTOP_LATCHING')
+BOOL_KEYS = ('OPENSHOCK_LED_SWAP_RG_CHANNELS', 'OPENSHOCK_ESTOP_LATCHING', 'OPENSHOCK_LED_ACTIVE_LOW')
 LIST_KEYS = ('OPENSHOCK_GPIO_BYPASS',)
 # The Ethernet PHY: OPENSHOCK_ETHERNET_LAN8720=y selects it, and the rest only mean something then.
 ETH_SELECT_KEY = 'OPENSHOCK_ETHERNET_LAN8720'
@@ -37,6 +37,7 @@ NAME_MAX_LEN = DESC_BOARD_LEN - 1
 # Descriptor flag bits (BoardDescriptor.h: OPENSHOCK_BOARD_FLAG_*).
 FLAG_LED_SWAP_RG = 1 << 0
 FLAG_ESTOP_LATCHING = 1 << 1
+FLAG_LED_ACTIVE_LOW = 1 << 2
 
 # Descriptor Ethernet PHY types (BoardDescriptor.h: OPENSHOCK_BOARD_ETH_PHY_*).
 ETH_PHY_NONE = 0
@@ -57,6 +58,7 @@ class BoardSpec:
     ws2812b_gpio: int = NO_PIN
     led_swap_rg: bool = False
     estop_latching: bool = False
+    led_active_low: bool = False
     gpio_bypass: tuple[int, ...] = ()
     eth_phy: int = ETH_PHY_NONE
     eth_phy_addr: int = NO_PIN  # -1 auto-detects
@@ -66,7 +68,11 @@ class BoardSpec:
 
     @property
     def flags(self) -> int:
-        return (FLAG_LED_SWAP_RG if self.led_swap_rg else 0) | (FLAG_ESTOP_LATCHING if self.estop_latching else 0)
+        return (
+            (FLAG_LED_SWAP_RG if self.led_swap_rg else 0)
+            | (FLAG_ESTOP_LATCHING if self.estop_latching else 0)
+            | (FLAG_LED_ACTIVE_LOW if self.led_active_low else 0)
+        )
 
     @property
     def gpio_bypass_mask(self) -> int:
@@ -228,6 +234,7 @@ def read_board_fragment(fragment: Path) -> BoardSpec:
         ws2812b_gpio=values['OPENSHOCK_LED_WS2812B'],
         led_swap_rg=values['OPENSHOCK_LED_SWAP_RG_CHANNELS'],
         estop_latching=values['OPENSHOCK_ESTOP_LATCHING'],
+        led_active_low=values['OPENSHOCK_LED_ACTIVE_LOW'],
         gpio_bypass=values['OPENSHOCK_GPIO_BYPASS'],
         eth_phy=ETH_PHY_LAN8720 if ethernet else ETH_PHY_NONE,
         eth_phy_addr=values[ETH_ADDR_KEY],

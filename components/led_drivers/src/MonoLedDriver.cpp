@@ -4,6 +4,7 @@
 
 const char* const TAG = "MonoLedDriver";
 
+#include "BoardDescriptor.h"
 #include "Chipset.h"
 #include "Logging.h"
 
@@ -46,6 +47,9 @@ MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin)
 
   ledc_timer_config(&ledc_config);  // TODO: Error handling
 
+  // Inverted in the GPIO matrix, so duty 0 and the idle level of ledc_stop() mean "off" for either polarity.
+  const bool activeLow = (Board::Get().flags & OPENSHOCK_BOARD_FLAG_LED_ACTIVE_LOW) != 0;
+
   ledc_channel_config_t ledc_channel = {
     .gpio_num    = gpioPin,
     .speed_mode  = OS_LEDC_SPEED,
@@ -55,7 +59,7 @@ MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin)
     .duty        = 0,
     .hpoint      = 0,
     .sleep_mode  = LEDC_SLEEP_MODE_NO_ALIVE_NO_PD,  // default: no output during light-sleep
-    .flags       = {},
+    .flags       = {.output_invert = activeLow},
     .deconfigure = false,
   };
 
