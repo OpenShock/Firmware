@@ -16,7 +16,7 @@ namespace ConfigTest {
   bool Full::SaveNvs(const char* partition) const
   {
     return rf.SaveNvs(partition, nullptr) && wifi.SaveNvs(partition, nullptr) && captivePortal.SaveNvs(partition, nullptr) && backend.SaveNvs(partition, nullptr) && serialInput.SaveNvs(partition, nullptr) && otaUpdate.SaveNvs(partition, nullptr)
-        && estop.SaveNvs(partition, nullptr);
+        && estop.SaveNvs(partition, nullptr) && diagnostics.SaveNvs(partition, nullptr);
   }
 
   Full MakeSampleConfig()
@@ -89,6 +89,7 @@ namespace ConfigTest {
     config.serialInput   = Config::GetSerialInputConfig();
     config.otaUpdate     = Config::GetOtaUpdateConfig();
     config.estop         = Config::GetEStopConfig();
+    config.diagnostics   = Config::GetDiagnosticsConfig();
     return config;
   }
 
@@ -136,6 +137,8 @@ namespace ConfigTest {
 
     TEST_ASSERT_EQUAL_MESSAGE(expected.estop.enabled, actual.estop.enabled, "estop.enabled");
     TEST_ASSERT_EQUAL_INT_MESSAGE(expected.estop.gpioPin, actual.estop.gpioPin, "estop.gpioPin");
+    TEST_ASSERT_EQUAL(expected.diagnostics.coredumpUpload, actual.diagnostics.coredumpUpload);
+    TEST_ASSERT_TRUE(expected.diagnostics.logUploadLevel == actual.diagnostics.logUploadLevel);
     TEST_ASSERT_EQUAL_MESSAGE(expected.estop.latching, actual.estop.latching, "estop.latching");
   }
 }  // namespace ConfigTest

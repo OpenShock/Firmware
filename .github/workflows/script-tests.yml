@@ -6,6 +6,7 @@ on:
     branches: ['**']
     paths: &paths
       - 'scripts/**'
+      - 'tools/sdlog/**'
       - 'partitions/**'
       - 'boards/**'
       - 'sdkconfig.defaults'

@@ -25,6 +25,23 @@ menu "OpenShock HTTP client"
         range 1 2000
         default 200
 
+    config OPENSHOCK_HTTP_MIN_BODY_RATE
+        int "Slowest large download put up with (bytes/s)"
+        range 256 1000000
+        default 2048
+        help
+            Downloads with a stall timeout (firmware updates) are given the time their size takes
+            at this rate, instead of a fixed one.
+
+    config OPENSHOCK_HTTP_REUSED_SOCKET_TIMEOUT_MS
+        int "Longest wait for a response on a reused connection (ms)"
+        range 500 60000
+        default 5000
+        help
+            A kept-alive connection can be dead without either end knowing. After this long, or half
+            of the request's time if that is less, a GET is retried on a new connection.
+            POST requests are never replayed.
+
     config OPENSHOCK_HTTP_RETRY_AFTER_MIN_S
         int "Shortest Retry-After honoured (s)"
         range 1 600

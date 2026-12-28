@@ -9,12 +9,16 @@ idf_component_register(
                "test_navigation.cpp" # operator[], at(), count(), raw(), skip()
                "test_generate.cpp"   # StringWriter / json_generator output
                "test_stress.cpp"     # scale, token-cap, deep nesting
+               "test_api_log_redaction.cpp"  # core's JsonAPI.cpp never logs response contents
                "../../src/Json.cpp"
+               "../../../core/src/serialization/JsonAPI.cpp"
                "../../../common/src/Convert.cpp"
                "../../../common/src/StringHelpers.cpp"
   INCLUDE_DIRS "."
+               "stubs"                    # Logging.h that records what is logged; shadows host_support's
                "../../include"            # json/Json.h
-               "../../../common/include"  # Convert.h, StringHelpers.h
+               "../../../common/include"  # Convert.h, StringHelpers.h, enums/ShockerModelType.h
+               "../../../core/include"    # serialization/JsonAPI.h
   REQUIRES     unity
                host_support               # Logging.h, openshock_board.h (test/host_support)
                esp_hal_gpio               # Convert.h -> hal/gpio_types.h

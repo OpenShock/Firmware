@@ -230,3 +230,40 @@ int Serial::Write(const uint8_t* data, std::size_t len)
 
   return written < 0 ? 0 : written;
 }
+
+bool Serial::Flush(uint32_t timeoutMs)
+{
+  if (!s_initialized.load(std::memory_order_acquire)) {
+    return true;  // The ROM output is synchronous
+  }
+
+  // Held while draining, so other tasks' log lines can't keep refilling the buffer. The timeout covers both waits.
+  TickType_t timeout = pdMS_TO_TICKS(timeoutMs);
+  TickType_t started = xTaskGetTickCount();
+  if (xSemaphoreTake(s_writeMutex, timeout) != pdTRUE) {
+    return false;
+  }
+  TickType_t elapsed   = xTaskGetTickCount() - started;  // Unsigned: wrap-safe
+  TickType_t remaining = elapsed < timeout ? timeout - elapsed : 0;
+
+#if defined(OS_CONSOLE_USJ)
+  bool drained = usb_serial_jtag_is_connected() && !s_usbHostStalled.load(std::memory_order_relaxed) && usb_serial_jtag_wait_tx_done(remaining) == ESP_OK;
+#elif defined(OS_CONSOLE_UART)
+  bool drained = uart_wait_tx_done(static_cast<uart_port_t>(CONFIG_ESP_CONSOLE_UART_NUM), remaining) == ESP_OK;
+#elif defined(OS_CONSOLE_CDC)
+  // The console reports neither how much is left nor when the host took it. At most one 64-byte packet is held back, so
+  // keep offering it for a moment, which is plenty for a host that is reading.
+  static constexpr TickType_t k_cdcDrainTime = pdMS_TO_TICKS(20);
+  bool drained                               = !s_usbHostStalled.load(std::memory_order_relaxed);
+  for (TickType_t left = drained ? std::min(remaining, k_cdcDrainTime) : 0; left > 0; left--) {
+    esp_usb_console_flush();
+    vTaskDelay(1);
+  }
+#else
+  (void)remaining;
+  bool drained = true;
+#endif
+
+  xSemaphoreGive(s_writeMutex);
+  return drained;
+}

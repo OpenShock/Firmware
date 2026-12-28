@@ -8,6 +8,7 @@ const char* const TAG = "main";
 #include "CommandHandler.h"
 #include "config/Nvs.h"
 #include "config/Store.h"
+#include "diagnostics/Diagnostics.h"
 #include "estop/EStopManager.h"
 #include "events/Events.h"
 #include "GatewayConnectionManager.h"
@@ -131,6 +132,11 @@ extern "C" void app_main()
 
   OpenShock::Config::Init();
 
+#if CONFIG_OPENSHOCK_DIAG
+  // Read upload preferences before WiFi starts. The storage task mounts the card and copies any pending dump.
+  OpenShock::Diagnostics::Init();
+#endif
+
   if (!OpenShock::Events::Init()) {
     OS_PANIC(TAG, "Unable to initialize Events");
   }
@@ -147,6 +153,9 @@ extern "C" void app_main()
 
   while (true) {
     OpenShock::GatewayConnectionManager::Update();
+#if CONFIG_OPENSHOCK_DIAG
+    OpenShock::Diagnostics::Update([] { return OpenShock::GatewayConnectionManager::IsConnected(); });
+#endif
 
     vTaskDelay(5);  // 5 ticks update interval
   }
