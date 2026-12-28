@@ -1,20 +1,21 @@
+import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 
 export class UsedPinsStore {
   // $state does not proxy a Map; SvelteMap makes has() reactive for the pin selectors
-  #pins = new SvelteMap<number, string>();
+  // By name, so two uses of one pin don't release each other
+  #pins = new SvelteMap<string, number>();
 
   has(pin: number) {
-    return this.#pins.has(pin);
+    for (const used of this.#pins.values()) {
+      if (used === pin) return true;
+    }
+    return false;
   }
 
   markPinUsed(pin: number, name: string) {
-    for (const [key, value] of this.#pins) {
-      if (key === pin || value === name) {
-        this.#pins.delete(key);
-      }
-    }
-    this.#pins.set(pin, name);
+    // Called from effects, which must not come to depend on what they write here
+    untrack(() => this.#pins.set(name, pin));
   }
 }
 

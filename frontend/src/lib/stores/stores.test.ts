@@ -35,6 +35,14 @@ describe('UsedPinsStore', () => {
     expect(store.has(5)).toBe(true);
   });
 
+  it('keeps a pin used while another use of it remains', () => {
+    const store = new UsedPinsStore();
+    store.markPinUsed(4, 'EStop');
+    store.markPinUsed(4, 'RF TX');
+    store.markPinUsed(5, 'RF TX');
+    expect(store.has(4)).toBe(true);
+  });
+
   it('tracks multiple distinct pins independently', () => {
     const store = new UsedPinsStore();
     store.markPinUsed(4, 'RF TX');
@@ -86,6 +94,19 @@ describe('HubStateStore WiFi grouping', () => {
 
     store.setConnectedWifiNetwork(null);
     expect(store.wifiNetworks.has('09:00:00:00:00:00')).toBe(false);
+  });
+
+  it('keeps the connected network listed when a scan loses it, until it disconnects', () => {
+    const store = new HubStateStore();
+    const network = makeNetwork();
+    store.setWifiNetwork(network);
+    store.setConnectedWifiNetwork(network);
+
+    store.removeWifiNetwork(network.bssid);
+    expect(store.wifiNetworks.has(network.bssid)).toBe(true);
+
+    store.setConnectedWifiNetwork(null);
+    expect(store.wifiNetworks.has(network.bssid)).toBe(false);
   });
 
   it('clearWifiNetworks removes everything', () => {

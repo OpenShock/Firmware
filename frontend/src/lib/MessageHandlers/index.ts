@@ -7,6 +7,7 @@ import { WifiGotIpEvent } from '#lib/_fbs/open-shock/serialization/local/wifi-go
 import { WifiScanStatusMessage } from '#lib/_fbs/open-shock/serialization/local/wifi-scan-status-message.js';
 import { mapConfig } from '#lib/mappers/ConfigMapper.js';
 import { hubState } from '#lib/stores/index.js';
+import { describeError } from '#lib/utils/errorMessages.js';
 import type { WebSocketClient } from '#lib/WebSocketClient.js';
 import { ByteBuffer } from 'flatbuffers';
 import { toast } from 'svelte-sonner';
@@ -27,6 +28,11 @@ PayloadHandlers[HubToLocalMessagePayload.ReadyMessage] = (cli, msg) => {
   const payload = new ReadyMessage();
   msg.payload(payload);
 
+  // Read everything that can throw first: a message from another protocol version must not be half applied
+  const config = mapConfig(payload);
+  const gpioValidInputs = payload.gpioValidInputsArray();
+  const gpioValidOutputs = payload.gpioValidOutputsArray();
+
   // A (re)connect starts from a clean slate: the hub re-sends its full network list after Ready, and anything
   // that changed while the socket was down would otherwise linger.
   hubState.clearWifiNetworks();
@@ -41,21 +47,22 @@ PayloadHandlers[HubToLocalMessagePayload.ReadyMessage] = (cli, msg) => {
       : null
   );
   hubState.accountLinked = payload.accountLinked();
-  hubState.config = mapConfig(payload);
+  hubState.config = config;
+  hubState.connectionEpoch++;
 
-  const gpioValidInputs = payload.gpioValidInputsArray();
   if (gpioValidInputs) {
     hubState.gpioValidInputs = gpioValidInputs;
   }
 
-  const gpioValidOutputs = payload.gpioValidOutputsArray();
   if (gpioValidOutputs) {
     hubState.gpioValidOutputs = gpioValidOutputs;
   }
 
+  cli.MarkReady();
+
   console.log('[WS] Updated hub state: ', hubState);
 
-  toast.success('Websocket connection established');
+  toast.success('Connected to the hub');
 };
 
 PayloadHandlers[HubToLocalMessagePayload.ErrorMessage] = (cli, msg) => {
@@ -64,7 +71,7 @@ PayloadHandlers[HubToLocalMessagePayload.ErrorMessage] = (cli, msg) => {
 
   console.error('[WS] Received error message: ', payload.message());
 
-  toast.error(payload.message() ?? 'Unknown error');
+  toast.error(describeError(payload.message()));
 };
 
 PayloadHandlers[HubToLocalMessagePayload.WifiScanStatusMessage] = (cli, msg) => {
@@ -94,19 +101,23 @@ PayloadHandlers[HubToLocalMessagePayload.AccountLinkStatusEvent] = (cli, msg) =>
 };
 
 export function WebSocketMessageBinaryHandler(cli: WebSocketClient, data: ArrayBuffer) {
-  const msg = HubToLocalMessage.getRootAsHubToLocalMessage(new ByteBuffer(new Uint8Array(data)));
-
-  const payloadType = msg.payloadType();
-  if (payloadType < 0 || payloadType >= PayloadHandlers.length) {
-    console.error('[WS] ERROR: Received unknown payload type (out of bounds)');
-    return;
-  }
+  let payloadType: HubToLocalMessagePayload | null = null;
 
   try {
+    const msg = HubToLocalMessage.getRootAsHubToLocalMessage(new ByteBuffer(new Uint8Array(data)));
+
+    payloadType = msg.payloadType();
+    if (payloadType < 0 || payloadType >= PayloadHandlers.length) {
+      console.error('[WS] ERROR: Received unknown payload type (out of bounds)');
+      return;
+    }
+
     PayloadHandlers[payloadType](cli, msg);
   } catch (e) {
     // A malformed message must not take the whole UI down (e.g. leave the config unset forever)
     console.error('[WS] ERROR: Failed to handle message: ', e);
-    toast.error('Received an invalid message from the hub');
+    // Nothing works without the Ready message, and an unreadable one means the hub's firmware is another version's
+    if (payloadType === HubToLocalMessagePayload.ReadyMessage) cli.MarkIncompatible();
+    else toast.error('Received an invalid message from the hub');
   }
 }

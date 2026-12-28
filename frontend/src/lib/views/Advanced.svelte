@@ -36,7 +36,7 @@
   import OtaSection from '#lib/components/sections/OtaSection.svelte';
   import AccessPointSection from '#lib/components/sections/AccessPointSection.svelte';
   import SectionHeader from '#lib/components/SectionHeader.svelte';
-  import { ViewModeStore } from '#lib/stores/index.js';
+  import { hubState, ViewModeStore } from '#lib/stores/index.js';
   import { Button } from '@openshock/svelte-core/components/ui/button';
   import { ChevronRight, ArrowLeft } from '@lucide/svelte';
 
@@ -105,7 +105,10 @@
         Back
       </Button>
 
-      <div class="flex-1 rounded-lg border p-4 md:flex-none md:p-6">
+      <div
+        class="flex-1 rounded-lg border p-4 inert:opacity-50 md:flex-none md:p-6"
+        inert={!hubState.connected}
+      >
         {#if shownSection === 'wifi'}
           <WiFiStep />
         {:else if shownSection === 'accesspoint'}

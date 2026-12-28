@@ -1,4 +1,5 @@
-import { getDeviceHostname } from '#lib/utils/localRedirect.js';
+import { hubState } from '#lib/stores/index.js';
+import { getApiBaseUrl, getDeviceHostname } from '#lib/utils/localRedirect.js';
 import { isArrayBuffer, isString } from '@openshock/svelte-core/typeguards';
 import { toast } from 'svelte-sonner';
 import { WebSocketMessageBinaryHandler } from './MessageHandlers';
@@ -6,14 +7,44 @@ import { WebSocketMessageBinaryHandler } from './MessageHandlers';
 export enum ConnectionState {
   DISCONNECTED = 0,
   DISCONNECTING,
+  /** Includes an open socket whose Ready message has not arrived yet. */
   CONNECTING,
+  /** The hub's Ready message was received and understood. */
   CONNECTED,
 }
 
 export type ConnectionStateChangeHandler = (state: ConnectionState) => void;
 
+/**
+ * Names the message layout. It changes whenever that breaks, so that a page left open across a firmware update (or a
+ * rollback) is refused instead of misreading the other version's messages. Must match WebSocketEndpoint.cpp.
+ */
+export const WS_SUBPROTOCOL = 'flatbuffers.v2';
+
 const RECONNECT_DELAY_MIN_MS = 200;
 const RECONNECT_DELAY_MAX_MS = 5000;
+// From starting to connect to the Ready message
+const READY_TIMEOUT_MS = 10000;
+const REACHABLE_TIMEOUT_MS = 5000;
+// Handshakes refused in a row before asking whether the hub is there at all; one can just be a restarting hub
+const REFUSALS_BEFORE_CHECK = 2;
+
+/** Whether the hub answers plain HTTP. */
+async function isHubReachable(): Promise<boolean> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), REACHABLE_TIMEOUT_MS);
+  try {
+    const res = await fetch(getApiBaseUrl() + '/api/board', {
+      cache: 'no-store',
+      signal: abort.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export class WebSocketClient {
   public static readonly Instance = new WebSocketClient();
@@ -25,6 +56,7 @@ export class WebSocketClient {
   private set ConnectionState(value: ConnectionState) {
     if (this.#connectionState !== value) {
       this.#connectionState = value;
+      hubState.connected = value === ConnectionState.CONNECTED;
       this.#connectionStateChangeHandlers.forEach((handler) => handler(value));
     }
   }
@@ -45,7 +77,12 @@ export class WebSocketClient {
   #reconnectDelayMs = RECONNECT_DELAY_MIN_MS;
   #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   #abortTimer: ReturnType<typeof setTimeout> | null = null;
+  #readyTimer: ReturnType<typeof setTimeout> | null = null;
   #outageReported = false;
+  #opened = false;
+  #refusals = 0;
+  #checkingReachable = false;
+  #observingBrowser = false;
 
   public Connect() {
     const connectionState = this.ConnectionState;
@@ -60,6 +97,8 @@ export class WebSocketClient {
     this.AbortWebSocket();
 
     this.#autoReconnect = true;
+    this.observeBrowser();
+    this.#opened = false;
     this.ConnectionState = ConnectionState.CONNECTING;
 
     const hostname = getDeviceHostname();
@@ -70,12 +109,23 @@ export class WebSocketClient {
     }
 
     // The firmware serves /ws from the same HTTP server as the page (port 80).
-    this.#socket = new WebSocket(`ws://${hostname}/ws`, 'flatbuffers');
+    try {
+      this.#socket = new WebSocket(`ws://${hostname}/ws`, WS_SUBPROTOCOL);
+    } catch (e) {
+      console.error('[WS] ERROR: Failed to create the WebSocket: ', e);
+      this.ReconnectIfWanted();
+      return;
+    }
     this.#socket.binaryType = 'arraybuffer';
     this.#socket.onopen = this.handleOpen.bind(this);
     this.#socket.onclose = this.handleClose.bind(this);
     this.#socket.onerror = this.handleError.bind(this);
     this.#socket.onmessage = this.handleMessage.bind(this);
+    this.#readyTimer = setTimeout(() => {
+      this.#readyTimer = null;
+      console.error('[WS] ERROR: The hub did not get ready in time');
+      this.handleLost();
+    }, READY_TIMEOUT_MS);
   }
   public Disconnect() {
     this.#autoReconnect = false;
@@ -112,6 +162,13 @@ export class WebSocketClient {
       clearTimeout(this.#abortTimer);
       this.#abortTimer = null;
     }
+    this.clearReadyTimer();
+  }
+  private clearReadyTimer() {
+    if (this.#readyTimer !== null) {
+      clearTimeout(this.#readyTimer);
+      this.#readyTimer = null;
+    }
   }
   private ReconnectIfWanted() {
     this.AbortWebSocket();
@@ -127,8 +184,17 @@ export class WebSocketClient {
     }, delay);
   }
 
+  /** Bytes queued but not yet sent; 0 when there is no socket. */
+  public get BufferedAmount(): number {
+    return this.#socket?.bufferedAmount ?? 0;
+  }
+
   public Send(data: string | Blob | BufferSource): boolean {
-    if (!this.#socket || this.#socket.readyState !== WebSocket.OPEN) {
+    if (
+      this.ConnectionState !== ConnectionState.CONNECTED ||
+      !this.#socket ||
+      this.#socket.readyState !== WebSocket.OPEN
+    ) {
       return false;
     }
 
@@ -143,26 +209,101 @@ export class WebSocketClient {
       return;
     }
 
+    this.#opened = true;
+    this.#refusals = 0;
+
+    // Browsers fail the handshake themselves when the hub doesn't pick the subprotocol; this is for any that don't
+    if (this.#socket.protocol !== WS_SUBPROTOCOL) this.MarkIncompatible();
+
+    // Not connected yet: a hub whose client table is full completes the handshake too, then closes. Only the Ready
+    // message ends an outage, or every such attempt would restart the backoff.
+  }
+
+  /** For the message handler: the hub's Ready message was applied. */
+  public MarkReady() {
+    if (!this.#socket) return;
+    this.clearReadyTimer();
     this.#reconnectDelayMs = RECONNECT_DELAY_MIN_MS;
     this.#outageReported = false;
+    this.#refusals = 0;
+    hubState.incompatible = false;
     this.ConnectionState = ConnectionState.CONNECTED;
   }
-  private handleClose(ev: CloseEvent) {
-    if (!ev.wasClean) {
-      console.error('[WS] ERROR: Connection closed unexpectedly');
-      // Report each outage once, not every failed reconnect attempt.
-      if (!this.#outageReported) {
-        this.#outageReported = true;
-        toast.error('Websocket connection closed unexpectedly');
-      }
-    } else {
-      console.log('[WS] Received disconnect: ', ev.reason);
-    }
+
+  /**
+   * The hub's firmware speaks another version of the protocol than this page, which only a reload can fix. Keeps
+   * retrying, slowly, in case the hub is still in the middle of an update.
+   */
+  public MarkIncompatible() {
+    console.error('[WS] ERROR: The hub speaks another version of the protocol');
+    hubState.incompatible = true;
+    this.#reconnectDelayMs = RECONNECT_DELAY_MAX_MS;
     this.ReconnectIfWanted();
+  }
+
+  private handleClose(ev: CloseEvent) {
+    if (ev.wasClean) {
+      console.log('[WS] Received disconnect: ', ev.reason);
+      this.ReconnectIfWanted();
+      return;
+    }
+    console.error('[WS] ERROR: Connection closed unexpectedly');
+    if (!this.#opened) this.handleRefused();
+    this.handleLost();
   }
   private handleError() {
     console.error('[WS] ERROR: Connection error');
+    if (!this.#opened) this.handleRefused();
+    this.handleLost();
+  }
+  private handleLost() {
+    // Report each outage once, not every failed reconnect attempt.
+    if (!this.#outageReported) {
+      this.#outageReported = true;
+      toast.error('Lost the connection to the hub');
+    }
     this.ReconnectIfWanted();
+  }
+
+  // The browser doesn't say why a handshake failed. If the hub answers HTTP all the same, it refused this page.
+  private async handleRefused() {
+    this.#refusals++;
+    if (this.#refusals < REFUSALS_BEFORE_CHECK || this.#checkingReachable) return;
+    this.#checkingReachable = true;
+    const reachable = await isHubReachable();
+    this.#checkingReachable = false;
+    // A handshake went through, or Disconnect() was called, in the meantime
+    if (this.#refusals === 0 || !this.#autoReconnect) return;
+    hubState.incompatible = reachable;
+  }
+
+  private observeBrowser() {
+    if (this.#observingBrowser) return;
+    this.#observingBrowser = true;
+    // A phone leaving the hub's network can leave the socket looking open for minutes. navigator.onLine is no reason
+    // not to try, though: some systems call a network without internet offline.
+    window.addEventListener('offline', () => {
+      if (this.ConnectionState === ConnectionState.CONNECTED) this.handleLost();
+    });
+    window.addEventListener('online', () => this.retryNow());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (this.ConnectionState === ConnectionState.CONNECTED) this.verifyConnection();
+      else this.retryNow();
+    });
+  }
+  private retryNow() {
+    if (this.#reconnectTimer === null) return;
+    this.#reconnectDelayMs = RECONNECT_DELAY_MIN_MS;
+    this.Connect();
+  }
+  // A socket that died while the phone slept doesn't say so until something is sent
+  private async verifyConnection() {
+    const socket = this.#socket;
+    if (await isHubReachable()) return;
+    if (this.#socket === socket && this.ConnectionState === ConnectionState.CONNECTED) {
+      this.handleLost();
+    }
   }
   private handleMessage(msg: MessageEvent<string | ArrayBuffer | Blob>) {
     if (!msg.data) {
@@ -183,6 +324,7 @@ export class WebSocketClient {
     console.warn('[WS] Received unknown message type: ', msg.data);
   }
   private AbortWebSocket() {
+    this.clearReadyTimer();
     if (this.#socket) {
       try {
         this.#socket.onclose = null;
