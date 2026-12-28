@@ -67,12 +67,13 @@ namespace {
 }  // namespace
 
 namespace HostFake {
-  int64_t Now          = 1'000'000;
-  bool EStopped        = false;
-  int64_t RmtFrameMs   = 10;
-  bool FailRmtChannel  = false;
-  bool FailRmtTransmit = false;
-  int TaskDelays       = 0;
+  int64_t Now                     = 1'000'000;
+  TickType_t LastQueueSendTimeout = 0;
+  bool EStopped                   = false;
+  int64_t RmtFrameMs              = 10;
+  bool FailRmtChannel             = false;
+  bool FailRmtTransmit            = false;
+  int TaskDelays                  = 0;
   std::vector<Transmission> Transmissions;
   std::function<void()> OnIdle;
   std::function<void()> OnTransmit;
@@ -176,7 +177,7 @@ static QueueHandle_t fakeQueueCreateMutexStatic(const uint8_t type, StaticQueue_
 }
 
 // xQueueSend, and xSemaphoreGive on a mutex.
-static BaseType_t fakeQueueGenericSend(QueueHandle_t handle, const void* const item, TickType_t, const BaseType_t position, int)
+static BaseType_t fakeQueueGenericSend(QueueHandle_t handle, const void* const item, TickType_t ticksToWait, const BaseType_t position, int)
 {
   FakeQueue* queue = AsQueue(handle);
   if (queue->isMutex) {
@@ -187,6 +188,7 @@ static BaseType_t fakeQueueGenericSend(QueueHandle_t handle, const void* const i
     return pdTRUE;
   }
 
+  LastQueueSendTimeout = ticksToWait;
   if (queue->items.size() >= queue->length) {
     return pdFALSE;
   }

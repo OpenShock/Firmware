@@ -373,8 +373,9 @@ bool CommandHandler::HandleCommand(ShockerModelType model, uint16_t shockerId, S
 
   if (ok && model != ShockerModelType::Petrainer998DR && s_keepAliveQueue != nullptr) {
     KnownShocker cmd {.killTask = false, .model = model, .shockerId = shockerId, .lastActivityTimestamp = OpenShock::millis() + durationMs};
-    if (xQueueSend(s_keepAliveQueue, &cmd, pdMS_TO_TICKS(10)) != pdTRUE) {
-      OS_LOGE(TAG, "Failed to send keep-alive command to queue");
+    // Never waits: one message can carry hundreds of commands, and a missed entry only costs a keep-alive
+    if (xQueueSend(s_keepAliveQueue, &cmd, 0) != pdTRUE) {
+      OS_LOGW(TAG, "Keep-alive queue is full, not tracking shocker %u", shockerId);
     }
   }
 

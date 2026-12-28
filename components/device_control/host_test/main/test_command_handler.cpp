@@ -395,3 +395,52 @@ TEST_CASE("CommandHandler keep-alive enabled while e-stopped starts its task", "
   HostFake::EStopped = false;
   TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
 }
+
+TEST_CASE("CommandHandler doesn't wait for a full keep-alive queue", "[device_control][command][keepalive]")
+{
+  resetCommandHandler();
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(true));
+  QueueHandle_t keepAliveQueue = HostFake::NewestQueue();
+
+  int64_t start = HostFake::Now;
+  for (int i = 0; i < CONFIG_OPENSHOCK_KEEPALIVE_QUEUE_SIZE + 5; i++) {
+    HostFake::LastQueueSendTimeout = portMAX_DELAY;
+    TEST_ASSERT_TRUE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 10, 100));
+    TEST_ASSERT_EQUAL(0, HostFake::LastQueueSendTimeout);  // The keep-alive queue is the last one it sends to
+  }
+  TEST_ASSERT_EQUAL(CONFIG_OPENSHOCK_KEEPALIVE_QUEUE_SIZE, HostFake::QueueLength(keepAliveQueue));
+  TEST_ASSERT_EQUAL_INT64(start, HostFake::Now);
+
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
+  HostFake::RunTask(transmitTask(), kBudget);
+}
+
+TEST_CASE("CommandHandler keep-alive doesn't cut into a command it was never told about", "[device_control][command][keepalive]")
+{
+  resetCommandHandler();
+  QueueHandle_t rfQueue = HostFake::NewestQueue();
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(true));
+  TaskHandle_t keepAlive = HostFake::FindTask("KeepAliveTask");
+
+  // The first command fills the keep-alive queue, so the one a minute later isn't tracked and a ping falls due during it
+  for (int i = 0; i < CONFIG_OPENSHOCK_KEEPALIVE_QUEUE_SIZE; i++) {
+    TEST_ASSERT_TRUE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Vibrate, 10, 100));
+  }
+  HostFake::RunTask(transmitTask(), kBudget);
+  HostFake::Transmissions.clear();
+  HostFake::Now += kKeepAliveMs + 1000;
+  const int64_t end = HostFake::Now + 5000;
+  TEST_ASSERT_TRUE(CommandHandler::HandleCommand(kModel, kShockerId, ShockerCommandType::Shock, 25, 5000));
+
+  HostFake::RunTask(keepAlive, 1);
+  TEST_ASSERT_EQUAL(2, HostFake::QueueLength(rfQueue));  // The command and the ping
+  HostFake::RunTask(transmitTask(), kBudget);
+
+  auto shock = TestFrames::Payload(kModel, kShockerId, ShockerCommandType::Shock, 25);
+  TEST_ASSERT_TRUE(TestFrames::Count(shock) > 0);
+  for (const auto& frame : HostFake::Transmissions) {
+    TEST_ASSERT_EQUAL(frame.at < end, frame.symbols == shock);
+  }
+
+  TEST_ASSERT_TRUE(CommandHandler::SetKeepAliveEnabled(false));
+}
