@@ -95,6 +95,54 @@ TEST_CASE("The RGB LED shows a color that follows another at once", "[led][rgb]"
   TEST_ASSERT_TRUE(Ws2812b.shown() == (Shown {1020, 1020, 0}));
 }
 
+TEST_CASE("A loop retains its frame data until stopped, including on sleep", "[led][rgb]")
+{
+  Ws2812b = {};
+  DirectLed led(GPIO_NUM_4, 65535);
+  TEST_ASSERT_TRUE(led.show(100, 0, 0));
+  TEST_ASSERT_TRUE(led.show(0, 100, 0));
+  TEST_ASSERT_TRUE(led.enterSleep());
+  TEST_ASSERT_FALSE(Ws2812b.bufferChanged);
+}
+
+TEST_CASE("A timed-out frame stays intact until a failed abort is retried", "[led][rgb]")
+{
+  Ws2812b = {};
+  DirectLed led(GPIO_NUM_4, 65535);
+  Ws2812b.failWaits    = 1;
+  Ws2812b.failDisables = 1;
+  TEST_ASSERT_FALSE(led.show(65535, 0, 0));
+  TEST_ASSERT_TRUE(led.show(0, 65535, 0));
+  TEST_ASSERT_FALSE(Ws2812b.bufferChanged);
+  TEST_ASSERT_TRUE(Ws2812b.shown() == (Shown {1020, 0, 0}));
+}
+
+TEST_CASE("Re-enabling after an interrupted loop still needs a latch before sleep", "[led][rgb]")
+{
+  Ws2812b = {};
+  DirectLed led(GPIO_NUM_4, 65535);
+  TEST_ASSERT_TRUE(led.show(100, 0, 0));
+  Ws2812b.failEnables = 1;
+  TEST_ASSERT_FALSE(led.enterSleep());
+  TEST_ASSERT_FALSE(Ws2812b.enabled);
+  const int sent = Ws2812b.transmits;
+  TEST_ASSERT_TRUE(led.enterSleep());
+  TEST_ASSERT_EQUAL(sent + 2, Ws2812b.transmits);  // Latch, then black
+  TEST_ASSERT_FALSE(Ws2812b.enabled);
+  TEST_ASSERT_TRUE(Ws2812b.shown() == (Shown {0, 0, 0}));
+}
+
+TEST_CASE("A timed-out latch is recovered before the next color", "[led][rgb]")
+{
+  Ws2812b = {};
+  DirectLed led(GPIO_NUM_4, 65535);
+  TEST_ASSERT_TRUE(led.show(100, 0, 0));
+  Ws2812b.failWaits = 1;
+  TEST_ASSERT_FALSE(led.show(0, 65535, 0));
+  TEST_ASSERT_TRUE(led.show(0, 0, 65535));
+  TEST_ASSERT_TRUE(Ws2812b.shown() == (Shown {0, 0, 1020}));
+}
+
 TEST_CASE("The RGB LED's output rises with the brightness, in steps of 10 bits", "[led][rgb]")
 {
   Ws2812b = {};

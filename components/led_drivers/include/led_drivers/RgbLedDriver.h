@@ -73,16 +73,16 @@ namespace OpenShock {
     void encodeFrame(std::size_t index, uint8_t red, uint8_t green, uint8_t blue);
     bool transmit(std::size_t frames, bool loop);  // False when the frames may not have gone out
     bool enableChannel();                          // False when the channel is still disabled
-    bool abortAndLatch();                          // Stops the channel mid-transmission, then lets the LED latch
+    bool prepareFrame();                           // Finish any pending abort and latch before reusing the frame buffer
 
     gpio_num_t m_gpioPin;
     bool m_swapRg;  // Board wants RGB rather than GRB wire order; decided once, apply() runs on the pattern task
     std::atomic<uint16_t> m_brightness;
     rmt_channel_handle_t m_rmtChannel;
     rmt_encoder_handle_t m_rmtEncoder;
-    bool m_enabled;  // The channel is enabled; pattern task only, or after stopTask()
-    bool m_canLoop;  // The channel holds all dither frames in RMT memory, so the hardware can repeat them
-    bool m_looping;  // Pattern task only; a looped transmission is running and must be stopped before the next one
+    bool m_enabled;     // The channel is enabled; pattern task only, or after stopTask()
+    bool m_canLoop;     // The channel holds all dither frames in RMT memory, so the hardware can repeat them
+    bool m_needsLatch;  // A loop, timed-out frame or interrupted latch still needs recovery
     // The frames RMT reads from. A member, not a local: after a timed-out wait the transmission may still be reading it.
     std::array<rmt_symbol_word_t, kSymbolsPerFrame * kDitherFrames> m_frames;
     rmt_symbol_word_t m_latchSymbol;  // The line held low, sent after an abort; a member for the same reason

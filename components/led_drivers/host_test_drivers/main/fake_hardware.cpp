@@ -8,6 +8,8 @@
 
 #include "unity.h"
 
+#include <cstring>
+
 FakeLedc Ledc;
 FakeWs2812b Ws2812b;
 
@@ -167,12 +169,18 @@ esp_err_t rmt_del_encoder(rmt_encoder_handle_t)
 esp_err_t rmt_enable(rmt_channel_handle_t)
 {
   TEST_ASSERT_FALSE(Ws2812b.enabled);
+  if (take(Ws2812b.failEnables)) return ESP_FAIL;
   Ws2812b.enabled = true;
   return ESP_OK;
 }
 esp_err_t rmt_disable(rmt_channel_handle_t)
 {
   TEST_ASSERT_TRUE(Ws2812b.enabled);
+  if (Ws2812b.activeData != nullptr && std::memcmp(Ws2812b.activeData, Ws2812b.snapshot.data(), Ws2812b.snapshot.size()) != 0) {
+    Ws2812b.bufferChanged = true;
+  }
+  if (take(Ws2812b.failDisables)) return ESP_FAIL;
+  Ws2812b.activeData = nullptr;
   Ws2812b.cutOff();
   Ws2812b.enabled = false;
   return ESP_OK;
@@ -181,6 +189,10 @@ esp_err_t rmt_transmit(rmt_channel_handle_t, rmt_encoder_handle_t, const void* d
 {
   TEST_ASSERT_EQUAL(0, config->flags.eot_level);
   if (take(Ws2812b.failTransmits)) return ESP_FAIL;
+  if (Ws2812b.activeData != nullptr) return ESP_ERR_INVALID_STATE;
+  Ws2812b.activeData = data;
+  const auto* bytes  = static_cast<const uint8_t*>(data);
+  Ws2812b.snapshot.assign(bytes, bytes + size);
   size_t count = size / sizeof(rmt_symbol_word_t);
   if (Ws2812b.failWaits > 0) count = count > 10 ? 10 : count;  // Stuck part way: the wait below times out
   Ws2812b.send(static_cast<const uint32_t*>(data), count, config->loop_count == -1);
@@ -188,5 +200,7 @@ esp_err_t rmt_transmit(rmt_channel_handle_t, rmt_encoder_handle_t, const void* d
 }
 esp_err_t rmt_tx_wait_all_done(rmt_channel_handle_t, int)
 {
-  return take(Ws2812b.failWaits) ? ESP_ERR_TIMEOUT : ESP_OK;
+  if (take(Ws2812b.failWaits)) return ESP_ERR_TIMEOUT;
+  Ws2812b.activeData = nullptr;
+  return ESP_OK;
 }

@@ -45,7 +45,7 @@ RgbLedDriver::RgbLedDriver(gpio_num_t gpioPin, uint16_t brightness)
   , m_rmtEncoder(nullptr)
   , m_enabled(false)
   , m_canLoop(false)
-  , m_looping(false)
+  , m_needsLatch(false)
   , m_frames()
   , m_latchSymbol()
 {
@@ -169,6 +169,8 @@ void RgbLedDriver::SetPattern(const RgbLedState* pattern, std::size_t patternLen
 
 bool RgbLedDriver::apply(const RGBState16& state)
 {
+  if (!prepareFrame()) return false;
+
   const uint32_t brightness = m_brightness.load();
   const uint16_t channels[] = {state.red, state.green, state.blue};
 
@@ -213,6 +215,7 @@ bool RgbLedDriver::enterSleep()
   // One black frame so the LED latches off (it holds its last color), then the channel disabled: that stops any looped
   // transmission and releases the RMT's clock and power management lock until exitSleep. Without the black frame the
   // channel stays enabled, so the retry can send it.
+  if (!prepareFrame()) return false;
   encodeFrame(0, 0, 0, 0);
   if (!transmit(1, false)) {
     OS_LOGW(TAG, "The black frame for sleep did not go out");
@@ -287,15 +290,20 @@ void RgbLedDriver::encodeFrame(std::size_t index, uint8_t r, uint8_t g, uint8_t 
 // stale frame and passes the new color on to an LED that isn't there. With a looped dither, at low brightness, that
 // stale frame is a whole 8-bit level off the color (often black, or several times too bright), and it stays until the
 // next change.
-bool RgbLedDriver::abortAndLatch()
+bool RgbLedDriver::prepareFrame()
 {
-  esp_err_t disableErr = rmt_disable(m_rmtChannel);
-  if (disableErr != ESP_OK) {
-    OS_LOGW(TAG, "Failed to abort the RGB LED transmission: %s", esp_err_to_name(disableErr));
-    return false;
+  if (!m_needsLatch) return enableChannel();
+
+  // Keep the recovery pending through disable, re-enable and latch failures. RMT may still
+  // be reading m_frames until disable succeeds, even after a one-shot wait times out.
+  if (m_enabled) {
+    esp_err_t disableErr = rmt_disable(m_rmtChannel);
+    if (disableErr != ESP_OK) {
+      OS_LOGW(TAG, "Failed to abort the RGB LED transmission: %s", esp_err_to_name(disableErr));
+      return false;
+    }
+    m_enabled = false;
   }
-  m_enabled = false;
-  m_looping = false;
   if (!enableChannel()) {
     return false;
   }
@@ -310,19 +318,12 @@ bool RgbLedDriver::abortAndLatch()
     OS_LOGW(TAG, "Failed to latch the RGB LED after an abort: %s", esp_err_to_name(err));
     return false;
   }
+  m_needsLatch = false;
   return true;
 }
 
 bool RgbLedDriver::transmit(std::size_t frames, bool loop)
 {
-  // A looped transmission never finishes on its own; stopping the channel ends it, at any point in a frame
-  if (m_looping && !abortAndLatch()) {
-    return false;
-  }
-  if (!enableChannel()) {  // Still disabled if it could not be enabled after an earlier abort
-    return false;
-  }
-
   rmt_transmit_config_t txConfig = {};
   txConfig.loop_count            = loop ? -1 : 0;  // -1: repeat until stopped
   txConfig.flags.eot_level       = 0;
@@ -332,14 +333,15 @@ bool RgbLedDriver::transmit(std::size_t frames, bool loop)
     return false;
   }
   if (loop) {
-    m_looping = true;
+    m_needsLatch = true;
     return true;
   }
 
   // Blocking, wait up to 10ms for the frame
   if (rmt_tx_wait_all_done(m_rmtChannel, 10) != ESP_OK) {
     // Abort the frame still in flight before the buffer is rewritten for the next one
-    abortAndLatch();
+    m_needsLatch = true;
+    prepareFrame();
     return false;
   }
   return true;

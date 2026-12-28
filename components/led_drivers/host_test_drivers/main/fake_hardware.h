@@ -20,7 +20,12 @@ extern FakeLedc Ledc;
 // case; 2 ms without one is a latch as well.
 class FakeWs2812b {
 public:
-  int failTransmits      = 0;     // This many rmt_transmit calls fail
+  int failTransmits      = 0;  // This many rmt_transmit calls fail
+  int failEnables        = 0;
+  int failDisables       = 0;
+  bool bufferChanged     = false;
+  const void* activeData = nullptr;
+  std::vector<uint8_t> snapshot;
   int failWaits          = 0;     // ...and rmt_tx_wait_all_done calls, leaving the frame cut off half way
   size_t maxBlockSymbols = 1024;  // A channel asking for more RMT memory is refused
 
