@@ -34,6 +34,7 @@ namespace HostFake {
     std::vector<uint32_t> symbols;  // rmt_symbol_word_t::val of every symbol in the frame
   };
 
+  extern TickType_t LastQueueSendTimeout;
   extern int64_t Now;                       // OpenShock::millis() (esp_timer_get_time() / 1000)
   extern bool EStopped;                     // EStopManager::IsEStopped()
   extern int64_t RmtFrameMs;                // Fake clock advance per transmitted frame
