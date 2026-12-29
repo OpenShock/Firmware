@@ -6,6 +6,8 @@ menu "OpenShock radio"
         default 64
         help
             Commands waiting for the transmitter task. A full queue drops the command.
+            Also the most commands one gateway or local message may carry; a longer list is
+            rejected before any of it runs.
 
     config OPENSHOCK_RF_MIN_COMMAND_DURATION_MS
         int "Minimum command duration (ms)"
