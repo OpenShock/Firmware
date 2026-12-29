@@ -34,13 +34,13 @@ static bool trySetup()
     return false;
   }
 
-  if (!OpenShock::SerialInputHandler::Init()) {
-    OS_LOGE(TAG, "Unable to initialize SerialInputHandler");
+  if (!OpenShock::CommandHandler::Init()) {
+    OS_LOGE(TAG, "Unable to initialize CommandHandler");
     return false;
   }
 
-  if (!OpenShock::CommandHandler::Init()) {
-    OS_LOGE(TAG, "Unable to initialize CommandHandler");
+  if (!OpenShock::SerialInputHandler::Init()) {
+    OS_LOGE(TAG, "Unable to initialize SerialInputHandler");
     return false;
   }
 
