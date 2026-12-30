@@ -7,6 +7,7 @@
   import {
     commitLedDraft,
     isCurrentDraft,
+    isCurrentDisplay,
     LedOverrideLayer,
     LedPattern,
     LedSignal,
@@ -19,7 +20,7 @@
     stopLedOverride,
     type LedDraft,
   } from '#lib/ledControl.js';
-  import type { LedMode } from '#lib/mappers/ConfigMapper.js';
+  import type { LedConfig, LedMode } from '#lib/mappers/ConfigMapper.js';
   import type { LedNotice } from '#lib/mappers/LedStatusMapper.js';
   import { hexToRgb, type Rgb } from '#lib/utils/color.js';
   import { hubState } from '#lib/stores/index.js';
@@ -121,6 +122,7 @@
   // no longer blocks the controls, but a late answer is still matched to it.
   let commit = $state<{
     seq: number;
+    baseline: LedConfig;
     saved: Partial<Record<SettingKey, number>>;
     unanswered?: boolean;
   } | null>(null);
@@ -205,12 +207,16 @@
     if (pendingMode && led?.mode === pendingMode.mode) pendingMode = null;
   });
 
-  function draftFromEdits(): LedDraft {
+  // The hub holds both signals together. A settings event alone does not change that draft.
+  let sentDraft = $state.raw<LedDraft>({});
+  function sendDraft(): boolean {
     const draft: LedDraft = {};
     for (const { type } of presentTypes) {
       draft[type] = { critical: brightness(type, 'critical'), normal: brightness(type, 'normal') };
     }
-    return draft;
+    if (!setLedDraft(draft)) return false;
+    sentDraft = draft;
+    return true;
   }
 
   function handleNotice(n: LedNotice) {
@@ -243,13 +249,23 @@
       switch (n.reason) {
         case LedOverrideEnd.Committed: {
           if (commit?.seq !== n.seq) return;
-          const saved = commit.saved;
+          const { saved, baseline } = commit;
+          // Committed can precede the settings event. Preserve confirmed edits when building
+          // the next pair, without overwriting settings received since the request.
+          if (led && led === baseline) {
+            for (const { type } of presentTypes) {
+              for (const { signal } of signals) {
+                const value = saved[settingKey(type, signal)];
+                if (value !== undefined) led[type][signal] = value;
+              }
+            }
+          }
           commit = null;
           // Keep anything moved while the save was in flight; it goes back out as a new draft
           for (const [key, value] of Object.entries(saved) as [SettingKey, number][]) {
             if (edits[key] === value) delete edits[key];
           }
-          if (Object.keys(edits).length > 0 && setLedDraft(draftFromEdits())) {
+          if (Object.keys(edits).length > 0 && sendDraft()) {
             draftRequested = true;
             draftSentAt = Date.now();
           }
@@ -283,6 +299,7 @@
       return;
     }
 
+    if (!isCurrentDisplay(n.seq)) return;
     switch (n.reason) {
       case LedOverrideEnd.Expired:
         showNote('Your preview ended.');
@@ -362,8 +379,7 @@
     );
   }
 
-  // While moving a slider: the hub shows the draft brightness on whatever the LEDs show, and that LED alone lights in
-  // the signal's color at it, so the change is visible whatever state the hub is in
+  // A live critical state takes priority over both the draft and the slider preview.
   function onBrightnessChange(type: LedType, signal: SignalName, sliderValue: number) {
     const value = fromSlider(sliderValue);
     const key = settingKey(type, signal);
@@ -376,7 +392,7 @@
 
     if (Object.keys(edits).length === 0) {
       releaseOverride(LedOverrideLayer.Draft); // Back at the saved values: nothing to hold
-    } else if (!setLedDraft(draftFromEdits())) {
+    } else if (!sendDraft()) {
       return notConnected();
     } else {
       draftRequested = true;
@@ -393,14 +409,14 @@
   }
 
   function saveBrightness() {
-    if (!dirty || saving) return;
+    if (!led || !dirty || saving) return;
     // The hub may not hold the edits as a draft: it refuses them during an LED test, for one
-    if (!setLedDraft(draftFromEdits())) return notConnected();
+    if (!sendDraft()) return notConnected();
     draftRequested = true;
     draftSentAt = Date.now();
     const seq = commitLedDraft();
     if (seq === null) return notConnected();
-    commit = { seq, saved: { ...edits } };
+    commit = { seq, baseline: led, saved: { ...edits } };
     expectAnswer(
       () => commit?.seq === seq && !commit.unanswered,
       'the brightness',
@@ -438,6 +454,16 @@
   }
 
   let presentTypes = $derived(led ? ledTypes.filter((t) => led[t.type].present) : []);
+
+  let liveCritical = $derived(
+    status?.showing === 'live' &&
+      [
+        LedPattern.EStopped,
+        LedPattern.EStopClearing,
+        LedPattern.EStopAwaitingRelease,
+        LedPattern.CriticalError,
+      ].includes(status.pattern)
+  );
 
   let showingText = $derived.by(() => {
     if (!status) return null;
@@ -527,7 +553,9 @@
       <div class="flex flex-col gap-4 rounded-lg border p-3">
         <h2 class="text-sm font-medium">{label} Brightness</h2>
         {#each signals as s (s.signal)}
-          {@const value = brightness(type, s.signal)}
+          {@const value =
+            (dirty && myDraft ? sentDraft[type]?.[s.signal] : undefined) ??
+            brightness(type, s.signal)}
           {@const edited = edits[settingKey(type, s.signal)] !== undefined}
           {@const labelId = `led-${type}-${s.signal}-label`}
           <div class="flex flex-col gap-2">
@@ -577,8 +605,12 @@
       {#if dirty && myDraft && draftSeconds !== null}
         <div class="flex flex-col gap-1" aria-live="polite">
           <p class="text-muted-foreground text-xs">
-            Unsaved: the LEDs show it, and go back to the saved brightness in {draftSeconds}s unless
-            you save or keep adjusting.
+            {#if liveCritical}
+              The hub uses saved brightness during an E-Stop or critical error.
+            {:else if status?.showing === 'hidden'}
+              The current mode hides the LEDs.
+            {/if}
+            Unsaved brightness expires in {draftSeconds}s unless you save or keep adjusting.
           </p>
           <div class="bg-muted h-1 w-full overflow-hidden rounded-full">
             <div

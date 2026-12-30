@@ -1,3 +1,4 @@
+import { LedDraftMessage } from '#lib/_fbs/open-shock/serialization/local/led-draft-message.js';
 import { LedOverrideEnd } from '#lib/_fbs/open-shock/serialization/local/led-override-end.js';
 import { LedOverrideStopMessage } from '#lib/_fbs/open-shock/serialization/local/led-override-stop-message.js';
 import { LedRequestError } from '#lib/_fbs/open-shock/serialization/local/led-request-error.js';
@@ -18,7 +19,7 @@ import LedSection from './LedSection.svelte';
 vi.mock('svelte-sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 let clock = 0;
-const sent: { type: LocalToHubMessagePayload; seq: number }[] = [];
+const sent: { normal?: number; type: LocalToHubMessagePayload; seq: number }[] = [];
 const types = () => sent.map((m) => m.type);
 
 // Every LED message has its seq in the same first field, so any of their classes reads it
@@ -36,7 +37,13 @@ beforeEach(() => {
   );
   vi.spyOn(WebSocketClient.Instance, 'Send').mockImplementation((data) => {
     const msg = LocalToHubMessage.getRootAsLocalToHubMessage(new ByteBuffer(data as Uint8Array));
-    sent.push({ type: msg.payloadType(), seq: readSeq(msg) });
+    const draft = new LedDraftMessage();
+    if (msg.payloadType() === LocalToHubMessagePayload.LedDraftMessage) msg.payload(draft);
+    sent.push({
+      type: msg.payloadType(),
+      seq: readSeq(msg),
+      normal: draft.bb ? draft.rgb()?.normal() : undefined,
+    });
     return true;
   });
   vi.mocked(toast.error).mockClear();
@@ -61,8 +68,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function press(key: string) {
-  const slider = screen.getByRole('slider', { name: /^Normal/ });
+async function press(key: string, name = /^Normal/) {
+  const slider = screen.getByRole('slider', { name });
   slider.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
   await settle();
 }
@@ -250,4 +257,68 @@ it('hands the LEDs back when it is closed', async () => {
     LocalToHubMessagePayload.LedOverrideStopMessage,
     LocalToHubMessagePayload.LedOverrideStopMessage,
   ]);
+});
+
+it('retains a late committed Normal value when saving a subsequent Critical edit', async () => {
+  await press('ArrowRight');
+  saveButton().click();
+  const seq = seqOf(LocalToHubMessagePayload.LedCommitDraftMessage);
+  const normal = sent.findLast((m) => m.normal !== undefined)!.normal;
+  expect(normal).not.toBe(5140);
+  await vi.advanceTimersByTimeAsync(5100);
+  await press('ArrowRight', /^Critical/);
+  end(LedOverrideLayer.Draft, LedOverrideEnd.Committed, seq);
+  await settle();
+  expect(sent.findLast((m) => m.normal !== undefined)!.normal).toBe(normal);
+  saveButton().click();
+  await settle();
+  expect(sent.findLast((m) => m.normal !== undefined)!.normal).toBe(normal);
+});
+
+it('ignores an older ending after a new preview starts', async () => {
+  button(/^E-Stop$/).click();
+  const seq = seqOf(LocalToHubMessagePayload.LedPreviewPatternMessage);
+  button(/^Connected$/).click();
+  end(LedOverrideLayer.Display, LedOverrideEnd.Expired, seq);
+  await settle();
+  expect(screen.queryByText('Your preview ended.')).toBeNull();
+  end(
+    LedOverrideLayer.Display,
+    LedOverrideEnd.Expired,
+    seqOf(LocalToHubMessagePayload.LedPreviewPatternMessage)
+  );
+  await settle();
+  expect(screen.getByText('Your preview ended.')).toBeInTheDocument();
+});
+
+it('shows the held draft until the next draft incorporates new saved settings', async () => {
+  await press('ArrowRight', /^Critical/);
+  hubState.ledStatus = {
+    showing: 'live',
+    pattern: LedPattern.Connected,
+    draft: { owner: 1, timeoutMs: 10000 },
+    display: null,
+  };
+  hubState.config!.led!.rgb.normal = 12000;
+  await settle();
+  const slider = screen.getByRole('slider', { name: /^Normal/ });
+  expect(slider).toHaveAttribute('aria-valuenow', '78');
+  await press('ArrowRight', /^Critical/);
+  expect(slider).toHaveAttribute('aria-valuenow', '183');
+  expect(sent.findLast((m) => m.normal !== undefined)!.normal).toBe(12000);
+});
+
+it('distinguishes a real E-Stop from a preview while a draft is held', async () => {
+  await press('ArrowRight');
+  hubState.ledStatus = {
+    showing: 'live',
+    pattern: LedPattern.EStopped,
+    draft: { owner: 1, timeoutMs: 10000 },
+    display: null,
+  };
+  await settle();
+  expect(screen.getByText(/uses saved brightness/)).toBeInTheDocument();
+  hubState.ledStatus.showing = 'pattern';
+  await settle();
+  expect(screen.queryByText(/uses saved brightness/)).toBeNull();
 });

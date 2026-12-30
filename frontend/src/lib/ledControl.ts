@@ -118,6 +118,12 @@ function sendDraft(draft: LedDraft) {
 
 let pendingColor: LedColorPreview | null = null;
 let pendingDraft: LedDraft | null = null;
+let lastDisplaySeq: number | null = null;
+
+export function isCurrentDisplay(seq: number): boolean {
+  return pendingColor === null && lastDisplaySeq === seq;
+}
+
 let lastDraftSeq: number | null = null;
 
 export function isCurrentDraft(seq: number): boolean {
@@ -136,7 +142,7 @@ function schedule() {
       if (timer !== null) clearTimeout(timer);
       timer = null;
       pendingDraft = pendingColor = null;
-      lastDraftSeq = null;
+      lastDraftSeq = lastDisplaySeq = null;
       lastSent = 0;
     });
   }
@@ -171,7 +177,7 @@ function flushNow() {
     lastDraftSeq = sendDraft(draft);
     if (lastDraftSeq === null) return false;
   }
-  if (color) sendColor(color);
+  if (color) lastDisplaySeq = sendColor(color);
   return true;
 }
 
@@ -195,14 +201,17 @@ export function setLedDraft(draft: LedDraft): boolean {
 
 export function previewLedPattern(pattern: LedPattern): number | null {
   pendingColor = null; // A queued color would flush after the pattern and replace it
-  return send(LocalToHubMessagePayload.LedPreviewPatternMessage, (fbb, seq) =>
+  lastDisplaySeq = send(LocalToHubMessagePayload.LedPreviewPatternMessage, (fbb, seq) =>
     LedPreviewPatternMessage.createLedPreviewPatternMessage(fbb, seq, pattern)
   );
+  return lastDisplaySeq;
 }
 
 export function stopLedOverride(layer: LedOverrideLayer): number | null {
-  if (layer === LedOverrideLayer.Display) pendingColor = null;
-  else {
+  if (layer === LedOverrideLayer.Display) {
+    pendingColor = null;
+    lastDisplaySeq = null;
+  } else {
     pendingDraft = null;
     lastDraftSeq = null;
   }
