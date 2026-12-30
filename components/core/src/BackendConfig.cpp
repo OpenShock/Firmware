@@ -37,10 +37,13 @@ bool BackendConfig::FromJSON(JSON::JsonView json)
     return *done;
   }
 
-  domain = json["domain"].tryGetStr().value_or(CONFIG_OPENSHOCK_API_DOMAIN);
-
-  authToken = json["authToken"].tryGetStr().value_or(std::string());
-
+  if (!Parse::JsonStr(domain, json, "domain", CONFIG_OPENSHOCK_API_DOMAIN, TAG) || !Parse::JsonStr(authToken, json, "authToken", "", TAG)) {
+    return false;
+  }
+  if (!authToken.empty() && (!json["domain"].valid() || domain.empty())) {
+    OS_LOGE(TAG, "A backend token requires an explicit domain");
+    return false;
+  }
   return true;
 }
 
@@ -61,7 +64,19 @@ bool BackendConfig::LoadNvs(const char* partition)
   if (!handle) {
     return false;
   }
-  return Nvs::Load(*handle, kKeyDomain, domain, CONFIG_OPENSHOCK_API_DOMAIN) && Nvs::Load(*handle, kKeyToken, authToken, "");
+  std::string stored;
+  const Nvs::Result found = handle->GetStr(kKeyDomain, stored);
+  if (found == Nvs::Result::Error || !Nvs::Load(*handle, kKeyToken, authToken, "")) {
+    return false;
+  }
+  domain = found == Nvs::Result::Found ? std::move(stored) : CONFIG_OPENSHOCK_API_DOMAIN;
+  if (found == Nvs::Result::Missing && !authToken.empty()) {
+    // SaveNvs never stores a token without its domain: nothing says who issued this one, and the default domain must
+    // not be sent it on a guess
+    OS_LOGE(TAG, "The stored auth token has no backend domain; ignoring it, the hub has to be linked again");
+    authToken.clear();
+  }
+  return true;
 }
 
 bool BackendConfig::SaveNvs(const char* partition, const BackendConfig* previous) const
@@ -69,6 +84,23 @@ bool BackendConfig::SaveNvs(const char* partition, const BackendConfig* previous
   auto handle = Nvs::Handle::OpenForWrite(partition, kNamespace);
   if (!handle) {
     return false;
+  }
+
+  // Flash decides, not `previous`: that has the default for a domain that is not stored. One that does not read counts
+  // as another.
+  std::string stored;
+  const Nvs::Result found = handle->GetStr(kKeyDomain, stored);
+  if (found == Nvs::Result::Missing && previous != nullptr && previous->domain == domain && authToken.empty()) {
+    // Still the default, and without a token it need not be stored. A token left without a domain goes.
+    return handle->Erase(kKeyToken) && handle->Commit();
+  }
+  if (found != Nvs::Result::Found || stored != domain || (previous != nullptr && previous->domain != domain)) {
+    // The keys land one by one, and the save can stop after any of them (a failed write, a power cut). A token must
+    // never be stored next to a domain it is not for: the old one goes first, the new one comes last.
+    if (!handle->Erase(kKeyToken) || !handle->Commit() || !handle->SetStr(kKeyDomain, domain) || !handle->Commit()) {
+      return false;
+    }
+    return authToken.empty() || (handle->SetStr(kKeyToken, authToken) && handle->Commit());
   }
   return Nvs::Saver(*handle, *this, previous).Set(kKeyDomain, &BackendConfig::domain).Set(kKeyToken, &BackendConfig::authToken).Commit();
 }
@@ -91,6 +123,9 @@ std::string OpenShock::Config::GetBackendDomain()
 bool OpenShock::Config::SetBackendDomain(std::string domain)
 {
   return s_section.Update([&](BackendConfig& backend) {
+    if (backend.domain != domain) {
+      backend.authToken.clear();  // It belongs to the old domain, and the new one must never be sent it
+    }
     backend.domain = std::move(domain);
     return true;
   });
@@ -120,4 +155,27 @@ bool OpenShock::Config::ClearBackendAuthToken()
     backend.authToken.clear();
     return true;
   });
+}
+
+bool OpenShock::Config::IsCurrentBackendConfig(const BackendConfig& backend)
+{
+  return s_section.Read([&](const BackendConfig& current) { return current == backend; });
+}
+
+BackendTokenUpdate OpenShock::Config::CompareExchangeBackendAuthToken(const BackendConfig& expected, std::string token)
+{
+  // Writers are serialized by the write lock, so the value can't change between this check and the save
+  bool superseded = false;
+  bool saved      = s_section.Update([&](BackendConfig& backend) {
+    if (backend != expected) {
+      superseded = true;
+      return false;
+    }
+    backend.authToken = std::move(token);
+    return true;
+  });
+  if (superseded) {
+    return BackendTokenUpdate::Superseded;
+  }
+  return saved ? BackendTokenUpdate::Saved : BackendTokenUpdate::SaveFailed;
 }

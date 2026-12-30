@@ -39,7 +39,17 @@ static std::unordered_map<std::string, std::shared_ptr<OpenShock::RateLimiter>, 
 
 using namespace OpenShock;
 
+// The longest a chunked body, which doesn't say how large it is, may take when the caller asked for a stall timeout.
+static constexpr int64_t kUnknownLengthBodyTimeoutMs = 15 * 60 * 1000;
+
 const int64_t HTTP_DOWNLOAD_SIZE_LIMIT = CONFIG_OPENSHOCK_HTTP_DOWNLOAD_SIZE_LIMIT_MB * 1024LL * 1024LL;
+
+// "https://api.example.com:443" of "https://api.example.com:443/path?query"
+static std::string_view getOriginFromURL(std::string_view url)
+{
+  auto separator = url.find("://");
+  return url.substr(0, url.find_first_of("/?#", separator == std::string_view::npos ? 0 : separator + 3));
+}
 
 // Rate limits are kept per host, so the API host gets its own limits independent of CDN/firmware hosts.
 static std::string_view getHostFromURL(std::string_view url)
@@ -107,7 +117,7 @@ static std::shared_ptr<OpenShock::RateLimiter> createRateLimiterForURL(std::stri
 
 HTTP::Client::Client() noexcept
   : m_handle(nullptr)
-  , m_host()
+  , m_origin()
   , m_retryAfterS()
   , m_connectionClose(false)
 {
@@ -147,11 +157,12 @@ void HTTP::Client::drop()
     esp_http_client_cleanup(m_handle);
     m_handle = nullptr;
   }
-  m_host.clear();
+  m_origin.clear();
 }
 
-HTTP::Response<std::size_t>
-  HTTP::Client::Download(const char* url, std::initializer_list<Header> headers, HTTP::GotContentLengthCallback contentLengthCallback, HTTP::DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs)
+HTTP::Response<std::size_t> HTTP::Client::Download(
+  const char* url, std::initializer_list<Header> headers, HTTP::GotContentLengthCallback contentLengthCallback, HTTP::DownloadCallback downloadCallback, std::span<const uint16_t> acceptedCodes, uint32_t timeoutMs, uint32_t bodyStallTimeoutMs
+)
 {
   std::shared_ptr<OpenShock::RateLimiter> rateLimiter = createRateLimiterForURL(url);
   if (rateLimiter == nullptr) {
@@ -177,19 +188,20 @@ HTTP::Response<std::size_t>
     }
   } headerCleanup {m_handle, headers};
 
-  int64_t begin = OpenShock::millis();
+  int64_t deadline = OpenShock::millis() + timeoutMs;
 
-  // timeoutMs bounds the whole request. The client applies its timeout per socket operation, so each phase gets
+  // The deadline bounds the whole request. The client applies its timeout per socket operation, so each phase gets
   // what is left of the budget rather than a fresh timeoutMs (DNS resolution can't be bounded from here).
   auto remainingMs = [&]() -> int64_t {
-    return begin + timeoutMs - OpenShock::millis();
+    return deadline - OpenShock::millis();
   };
 
   // The handle keeps the TLS session of its last connection and offers it on every reconnect, so a server that closed
   // the kept-alive socket costs a resumed handshake instead of a full one. esp_http_client offers it to whatever host
-  // the URL names, so a handle is only reused for the host it was created for.
-  std::string_view host = getHostFromURL(url);
-  if (m_handle != nullptr && !OpenShock::StringIEquals(m_host, host)) {
+  // the URL names, and it keeps the transport of the scheme it was opened with, so a handle is only reused for the
+  // origin it was created for.
+  std::string_view origin = getOriginFromURL(url);
+  if (m_handle != nullptr && !OpenShock::StringIEquals(m_origin, origin)) {
     drop();
   }
 
@@ -225,9 +237,14 @@ HTTP::Response<std::size_t>
         OS_LOGE(TAG, "Failed to initialize HTTP client");
         return {RequestResult::RequestFailed, 0, 0};
       }
-      m_host.assign(host);
+      m_origin.assign(origin);
     } else {
-      esp_http_client_set_url(m_handle, url);
+      // On failure the handle still holds the previous URL (or part of this one), so requesting it would fetch the wrong thing
+      if (esp_http_client_set_url(m_handle, url) != ESP_OK) {
+        OS_LOGE(TAG, "Invalid URL");
+        drop();
+        return {RequestResult::InvalidURL, 0, 0};
+      }
       esp_http_client_set_method(m_handle, HTTP_METHOD_GET);
       esp_http_client_set_timeout_ms(m_handle, static_cast<int>(std::max<int64_t>(remainingMs(), 1)));
     }
@@ -244,16 +261,26 @@ HTTP::Response<std::size_t>
     }
     if (err == ESP_OK) {
       // A server-closed keep-alive socket usually accepts the request write and only fails here.
-      esp_http_client_set_timeout_ms(m_handle, static_cast<int>(remainingMs()));
+      // One whose peer is gone without a word just stays silent: give up on it early enough to leave time for a new one.
+      int64_t headerTimeout = std::max<int64_t>(remainingMs(), 1);
+      if (reused && attempt == 0) {
+        headerTimeout = std::clamp<int64_t>(headerTimeout / 2, 1, CONFIG_OPENSHOCK_HTTP_REUSED_SOCKET_TIMEOUT_MS);
+      }
+      esp_http_client_set_timeout_ms(m_handle, static_cast<int>(headerTimeout));
       contentLength = esp_http_client_fetch_headers(m_handle);
       if (contentLength >= 0) {
         break;
       }
-      err = ESP_FAIL;
+      err = contentLength == -ESP_ERR_HTTP_EAGAIN ? ESP_ERR_TIMEOUT : ESP_FAIL;
     }
 
-    if (!reused || attempt > 0) {
+    if (!reused || attempt > 0 || remainingMs() <= 0) {
+      const bool timedOut = err == ESP_ERR_TIMEOUT || remainingMs() <= 0;
       drop();
+      if (timedOut) {
+        OS_LOGW(TAG, "Request timed out");
+        return {RequestResult::TimedOut, 0, 0};
+      }
       OS_LOGE(TAG, "Failed to send HTTP request: %s", esp_err_to_name(err));
       return {RequestResult::RequestFailed, 0, 0};
     }
@@ -324,6 +351,11 @@ HTTP::Response<std::size_t>
     return fail(RequestResult::InternalError, responseCode, 0);
   }
 
+  if (bodyStallTimeoutMs != 0) {
+    int64_t bodyMs = contentLength > 0 ? contentLength * 1000 / CONFIG_OPENSHOCK_HTTP_MIN_BODY_RATE : kUnknownLengthBodyTimeoutMs;
+    deadline       = OpenShock::millis() + bodyStallTimeoutMs + bodyMs;
+  }
+
   std::size_t totalWritten   = 0;
   HTTP::RequestResult result = HTTP::RequestResult::Success;
 
@@ -336,11 +368,14 @@ HTTP::Response<std::size_t>
       result = HTTP::RequestResult::TimedOut;
       break;
     }
+    if (bodyStallTimeoutMs != 0) {
+      remaining = std::min<int64_t>(remaining, bodyStallTimeoutMs);
+    }
     esp_http_client_set_timeout_ms(m_handle, static_cast<int>(remaining));
 
     read = esp_http_client_read(m_handle, reinterpret_cast<char*>(buffer), static_cast<int>(CONFIG_OPENSHOCK_HTTP_BUFFER_SIZE));
     if (read == -ESP_ERR_HTTP_EAGAIN) {
-      OS_LOGW(TAG, "Request timed out");  // The remaining budget ran out inside the read
+      OS_LOGW(TAG, "Request timed out");  // The budget ran out inside the read, or the body stalled
       result = HTTP::RequestResult::TimedOut;
       break;
     }

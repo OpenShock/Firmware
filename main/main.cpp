@@ -17,6 +17,7 @@ const char* const TAG = "main";
 #include "serial_console/SerialInputHandler.h"
 #include "visual/VisualStateManager.h"
 #include "wifi/WiFiManager.h"
+#include "www/WwwPartition.h"
 
 #include <esp_err.h>
 #include <nvs_flash.h>
@@ -63,6 +64,22 @@ static bool trySetup()
   return true;
 }
 
+// Whether the flash has the partitions this firmware lives on. Without them it still starts, on default settings in RAM
+// and without a portal, which would pass for a working hub that has lost its WiFi and its account.
+static bool hasRequiredStorage()
+{
+  bool ok = true;
+  if (!OpenShock::Config::HasUsableStore()) {
+    OS_LOGE(TAG, "The config store is not usable");
+    ok = false;
+  }
+  if (OpenShock::Www::FindPartition() == nullptr) {
+    OS_LOGE(TAG, "There is no www partition");
+    ok = false;
+  }
+  return ok;
+}
+
 // OTA setup is the same as normal setup, but we invalidate the currently running app, and roll back if it fails.
 static void otaSetup()
 {
@@ -70,6 +87,11 @@ static void otaSetup()
 
   if (!OpenShock::OtaUpdateManager::IsPendingImageForThisBoard()) {
     OS_LOGE(TAG, "This image was not built for this board, rolling back");
+    OpenShock::OtaUpdateManager::InvalidateAndRollback();
+  }
+
+  if (!hasRequiredStorage()) {
+    OS_LOGE(TAG, "This firmware does not fit the partition layout, rolling back");
     OpenShock::OtaUpdateManager::InvalidateAndRollback();
   }
 
@@ -81,7 +103,9 @@ static void otaSetup()
 
   OS_LOGI(TAG, "Marking OTA app as valid");
 
-  OpenShock::OtaUpdateManager::ValidateApp();
+  if (!OpenShock::OtaUpdateManager::ValidateApp()) {
+    OS_PANIC(TAG, "Failed to validate the pending OTA image");
+  }
 
   OS_LOGI(TAG, "Done validating OTA app");
 }
@@ -108,13 +132,8 @@ extern "C" void app_main()
     OS_LOGE(TAG, "Failed to initialize the serial console driver");
   }
 
-  // WiFi persists calibration/config in the default NVS partition, so NVS must be
-  // initialized before esp_wifi_init() (or any other NVS user) runs. Arduino used
-  // to do this implicitly during startup; under the IDF entry point we do it
-  // explicitly. A damaged or newer-format partition is reformatted: everything in it regenerates.
-  if (!OpenShock::Config::Nvs::InitPartition(NVS_DEFAULT_PART_NAME, true)) {
-    OS_PANIC(TAG, "Failed to initialize NVS");
-  }
+  // A trial image must not erase the previous firmware's settings before it can roll back.
+  const bool sharedNvsReady = OpenShock::Config::Nvs::InitPartition(NVS_DEFAULT_PART_NAME, false);
 
   // Who we are. The descriptor is stamped into the image per board (BoardDescriptor.h); everything that needs a
   // pin or the board name reads it from there, so it is read and validated once here, before any other task
@@ -140,8 +159,16 @@ extern "C" void app_main()
   }
 
   if (OpenShock::OtaUpdateManager::IsValidatingApp()) {
+    if (!sharedNvsReady) {
+      OS_LOGE(TAG, "Shared NVS unavailable during trial boot, rolling back");
+      OpenShock::OtaUpdateManager::InvalidateAndRollback();
+      return;
+    }
     otaSetup();
   } else {
+    if (!sharedNvsReady && !OpenShock::Config::Nvs::InitPartition(NVS_DEFAULT_PART_NAME, true)) {
+      OS_PANIC(TAG, "Failed to initialize NVS");
+    }
     appSetup();
   }
 

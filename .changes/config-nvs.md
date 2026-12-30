@@ -13,7 +13,7 @@ The hub keeps its settings in the chip's NVS key-value store instead of a single
 - The store is the `cfg` partition; an empty one reads as the defaults, and a setting is only written once it changes
 - WiFi credentials are stored one per key; the WiFi driver's own NVS store is compiled out
 - A section that can't be read runs on its defaults without erasing what is stored, and the save after a failed one rewrites every key; a single WiFi credential that doesn't read is dropped on its own, so the rest still load
-- A `cfg` partition in a newer NVS format is never erased
+- A `cfg` partition in a newer NVS format is never erased, except by a factory reset
 - A section whose NVS namespace fails to open is a failed load, not a load of the defaults: the defaults are only taken when the namespace was never written
 - A boolean field of the wrong type in a `jsonconfig set` document rejects the document instead of storing the default, in every section
 - The config accessors return the value itself (a section always has one); the WiFi section hands a network saved without an id the lowest free one on every path, so `networks` over serial no longer allocates ids itself

@@ -377,7 +377,7 @@ TEST_CASE("CompareExchangeOtaUpdateStep only replaces the expected step", "[conf
 TEST_CASE("Factory reset wipes every setting and survives a reload", "[config][roundtrip]")
 {
   InitWith(MakeSampleConfig());
-  Config::FactoryReset();
+  TEST_ASSERT_TRUE(Config::FactoryReset());
   AssertConfigEqual(Full(), Snapshot());
   Reload();
   AssertConfigEqual(Full(), Snapshot());

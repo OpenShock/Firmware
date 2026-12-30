@@ -11,20 +11,19 @@ const char* const TAG = "PartitionUtils";
 #include "Temporal.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 // Erased ahead of the data in steps of this much. Erasing the whole partition up front kept the flash cache off for
 // seconds, starving the idle tasks into the task watchdog; one step of this size takes well under a second.
 static constexpr std::size_t kEraseStep = 64 * 1024;
 
+// An image takes as long as its size needs on this link, as long as data keeps coming (see HTTP::Client::Download).
+static constexpr uint32_t kResponseTimeoutMs = 30'000;
+static constexpr uint32_t kStallTimeoutMs    = 30'000;
+
 bool OpenShock::FlashPartitionFromUrl(
-  HTTP::Client& client,
-  const esp_partition_t* partition,
-  const char* remoteUrl,
-  const uint8_t (&remoteHash)[32],
-  Util::FunctionRef<bool(std::size_t, std::size_t, float)> progressCallback,
-  std::optional<Util::FunctionRef<bool(std::span<const uint8_t>)>> firstChunkCheck,
-  GzipInflater* inflater
+  HTTP::Client& client, const esp_partition_t* partition, const char* remoteUrl, const uint8_t (&remoteHash)[32], Util::FunctionRef<bool(std::size_t, std::size_t, float)> progressCallback, std::optional<HeaderCheck> headerCheck, GzipInflater* inflater
 )
 {
   OpenShock::SHA256 sha256;
@@ -73,13 +72,7 @@ bool OpenShock::FlashPartitionFromUrl(
   };
 
   // Writes the next piece of the image (decompressed, for gzip) to the partition and hashes it
-  auto writeOut = [partition, &sha256, &contentWritten, &erasedTo, &firstChunkCheck, &spent](std::span<const uint8_t> chunk) -> bool {
-    // Before the first erase: a refused first chunk leaves the partition as it was
-    if (contentWritten == 0 && firstChunkCheck && !(*firstChunkCheck)(chunk)) {
-      OS_LOGE(TAG, "The download is not what the partition takes; nothing was erased");
-      return false;
-    }
-
+  auto writeImage = [partition, &sha256, &contentWritten, &erasedTo, &spent](std::span<const uint8_t> chunk) -> bool {
     // Content-Length only bounds a plain body; a decompressed one is bounded here
     if (chunk.size() > partition->size - contentWritten) {
       OS_LOGE(TAG, "The image is larger than the partition");
@@ -117,6 +110,32 @@ bool OpenShock::FlashPartitionFromUrl(
     spent.hash += t3 - t2;
 
     return true;
+  };
+
+  // The header is held back until it is complete and accepted, so a refused image leaves the partition as it was
+  std::array<uint8_t, HeaderCheck::kMaxSize> header;
+  const std::size_t headerSize = headerCheck ? std::min(headerCheck->size, header.size()) : 0;
+  std::size_t headerUsed       = 0;
+
+  auto writeOut = [&](std::span<const uint8_t> chunk) -> bool {
+    if (headerUsed < headerSize) {
+      const std::size_t taken = std::min(chunk.size(), headerSize - headerUsed);
+      std::copy_n(chunk.begin(), taken, header.begin() + headerUsed);
+      headerUsed += taken;
+      chunk = chunk.subspan(taken);
+      if (headerUsed < headerSize) {
+        return true;
+      }
+      const auto complete = std::span<const uint8_t>(header).first(headerSize);
+      if (!headerCheck->accept(complete)) {
+        OS_LOGE(TAG, "The download is not what the partition takes; nothing was erased");
+        return false;
+      }
+      if (!writeImage(complete)) {
+        return false;
+      }
+    }
+    return chunk.empty() || writeImage(chunk);
   };
 
   auto dataWriter = [&](std::size_t offset, const uint8_t* data, std::size_t length) -> bool {
@@ -176,10 +195,16 @@ bool OpenShock::FlashPartitionFromUrl(
     sizeValidator,
     dataWriter,
     std::array<uint16_t, 1> {200},
-    180'000
-  );  // 3 minutes
+    kResponseTimeoutMs,
+    kStallTimeoutMs
+  );
   if (appBinaryResponse.result != OpenShock::HTTP::RequestResult::Success) {
     OS_LOGE(TAG, "Failed to download remote partition binary: [%d]", appBinaryResponse.code);
+    return false;
+  }
+
+  if (headerUsed < headerSize) {
+    OS_LOGE(TAG, "The download is too short to be an image; nothing was erased");
     return false;
   }
 

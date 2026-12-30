@@ -29,11 +29,25 @@ namespace OpenShock::Config::Nvs {
     Error,
   };
 
-  /// @brief Brings up `label` as an NVS partition. A partition with no free page is damaged or resized and is erased
-  ///        and reformatted. One written in a newer NVS format is only erased when `eraseNewer`: the shared `nvs`
-  ///        regenerates everything in it, but `cfg` in a newer format is a rollback, and the firmware rolled forward
-  ///        to must still find it. False when the partition cannot be used.
-  [[nodiscard]] bool InitPartition(const char* label, bool eraseNewer);
+  /// @brief Opens an NVS partition. Only the shared cache after trial boot may be reformatted
+  ///        automatically if it has no free pages or uses a newer format. Preserve user configuration.
+  ///        False too when the partition stays partly unreadable (EnsureReadable), unless `allowReformat`: the cache
+  ///        is then used as it is.
+  [[nodiscard]] bool InitPartition(const char* label, bool allowReformat);
+
+  /// @brief Whether what NVS says about an open partition is what is on flash. After a failed write it may not be, until
+  ///        the partition is opened again: NVS gives up on the page and reports every key on it as missing, or takes a
+  ///        key it failed to erase for erased, not to be told from a setting that was never stored.
+  [[nodiscard]] bool IsReadable(const char* label);
+
+  /// @brief IsReadable, after opening the partition again when it is not: the keys are still on flash. Handles open on
+  ///        it are closed by that. A partition that is not open stays closed, which is false. For `cfg`, call it with
+  ///        the write lock held.
+  [[nodiscard]] bool EnsureReadable(const char* label);
+
+  /// @brief Erases every sector of `label`, whatever is in it, and brings it up empty. Unlike erasing keys, which only
+  ///        marks them, this leaves no old value (a password) readable in raw flash. False when either step failed.
+  [[nodiscard]] bool FormatPartition(const char* label);
 
   class Handle {
   public:
@@ -73,8 +87,11 @@ namespace OpenShock::Config::Nvs {
 
     /// @brief Removes `key`; a key that is not there counts as removed.
     [[nodiscard]] bool Erase(const char* key);
-    [[nodiscard]] bool EraseAll();
+    /// @brief Removes every key and overwrites the values, deleted ones included, so none stays readable in raw flash.
+    [[nodiscard]] bool PurgeAll();
     [[nodiscard]] bool Commit();
+    /// @brief Whether the last write failed only because the partition is full, which leaves what was stored intact.
+    [[nodiscard]] bool OutOfSpace() const { return m_outOfSpace; }
 
     /// @brief Calls `fn(key)` for every key of `type` (NVS_TYPE_ANY for all) in the namespace.
     template<typename Fn>
@@ -96,12 +113,17 @@ namespace OpenShock::Config::Nvs {
     }
 
   private:
-    explicit Handle(nvs_handle_t handle)
+    Handle(nvs_handle_t handle, const char* partition)
       : m_handle(handle)
+      , m_partition(partition)
     {
     }
 
+    bool checkWrite(esp_err_t err, const char* key);
+
     nvs_handle_t m_handle;
+    const char* m_partition;  // the caller's string, a constant like every partition label
+    bool m_outOfSpace = false;
   };
 
   // Loads a bool / integer / string with its default: Missing takes `defaultValue`, Error returns false.
@@ -172,6 +194,6 @@ namespace OpenShock::Config::Nvs {
     bool m_ok;
   };
 
-  /// @brief Erases every key of `ns` in `partition`; a namespace that does not exist counts as erased.
-  [[nodiscard]] bool EraseNamespace(const char* partition, const char* ns);
+  /// @brief Purges every key of `ns` in `partition`; a namespace that does not exist counts as purged.
+  [[nodiscard]] bool PurgeNamespace(const char* partition, const char* ns);
 }  // namespace OpenShock::Config::Nvs

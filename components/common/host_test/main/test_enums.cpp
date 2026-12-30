@@ -128,8 +128,9 @@ TEST_CASE("FirmwareBootType: normal/newfirmware/new_firmware/rollback", "[common
 
 TEST_CASE("InferFirmwareBootType: maps every OTA step to a boot type", "[common][enums]")
 {
-  // Only 'Updated' means we just flashed new firmware this boot.
+  // New firmware, before or after it validated itself; the step is only cleared once the boot status was sent.
   TEST_ASSERT_EQUAL(FirmwareBootType::NewFirmware, InferFirmwareBootType(OtaUpdateStep::Updated));
+  TEST_ASSERT_EQUAL(FirmwareBootType::NewFirmware, InferFirmwareBootType(OtaUpdateStep::Validated));
 
   // A crash while validating, or an explicit rolling-back step, means this boot is
   // the previous image after a rollback.
@@ -139,5 +140,4 @@ TEST_CASE("InferFirmwareBootType: maps every OTA step to a boot type", "[common]
   // Everything else is a normal boot.
   TEST_ASSERT_EQUAL(FirmwareBootType::Normal, InferFirmwareBootType(OtaUpdateStep::None));
   TEST_ASSERT_EQUAL(FirmwareBootType::Normal, InferFirmwareBootType(OtaUpdateStep::Updating));
-  TEST_ASSERT_EQUAL(FirmwareBootType::Normal, InferFirmwareBootType(OtaUpdateStep::Validated));
 }

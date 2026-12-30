@@ -22,7 +22,12 @@
 // The section caches its value in RAM: readers copy it out under a short lock and never wait on flash. Writers are
 // serialized across every section (one write lock), save what changed, and only then publish the new value. NVS writes
 // land key by key, so a failed save can leave some of them on flash; the section then no longer trusts its cache as a
-// picture of flash, and its next save rewrites every key. A section that failed to load is treated the same way.
+// picture of flash, and its next save rewrites every key. Without a store every save fails: nothing is kept in RAM that
+// the next restart would silently undo.
+//
+// A section that failed to load runs on the defaults, which must never be written over what could not be read. Its next
+// update loads it again first and is refused if that fails too. Only what replaces the whole section on purpose, a
+// jsonconfig import or a factory reset, overwrites it unread.
 //
 // Every section links itself into one registry when it is constructed (static initialization), which is how the
 // framework loads all of them at boot, renders the whole config as JSON (jsonconfig), imports one, and resets them
@@ -49,7 +54,7 @@ namespace OpenShock::Config {
   struct SectionInfo {
     const char* name;                         // member name of the section in the jsonconfig document, e.g. "rf"
     uint8_t order;                            // position in that document; unique across sections
-    std::span<const char* const> namespaces;  // the NVS namespaces it owns (erased by a reset)
+    std::span<const char* const> namespaces;  // the NVS namespaces it owns
   };
 
   class SectionBase {
@@ -65,15 +70,21 @@ namespace OpenShock::Config {
 
     // The interface the store (Store.cpp) drives. All of these run under the write lock.
     virtual bool Load()                                                    = 0;  // from NVS into the cache; false on a read error
-    virtual bool Reset()                                                   = 0;  // erase its namespaces and publish the defaults
+    virtual void PublishDefaults()                                         = 0;  // the store was erased: run on the defaults
+    virtual void DistrustFlash()                                           = 0;  // the store may have changed underneath: the next save writes every key
     virtual void ToJSON(json_gen_str_t* gen, bool withSensitiveData) const = 0;  // as the member `name`
     virtual bool Stage(const JSON::JsonView& json)                         = 0;  // parse into a staging copy
     virtual bool CommitStaged()                                            = 0;  // save it and publish
     virtual void DiscardStaged()                                           = 0;
 
+    /// @brief True while the section runs on defaults because what is stored could not be read. Write lock only.
+    [[nodiscard]] bool LoadFailed() const { return m_loadFailed; }
+
   protected:
     explicit SectionBase(const SectionInfo& info);
     ~SectionBase() = default;  // Sections are statics and are never destroyed
+
+    bool m_loadFailed = false;
 
   private:
     const SectionInfo m_info;  // A copy: modules pass a temporary
@@ -95,7 +106,10 @@ namespace OpenShock::Config {
   namespace Internal {
     /// @brief Serializes every writer of every section, the store's own operations included.
     SimpleMutex& WriteLock();
-    bool EraseNamespaces(const char* partition, std::span<const char* const> namespaces);
+
+    /// @brief Nvs::EnsureReadable: a key on a page NVS gave up on reads as missing, which a load would take for its
+    ///        default, and a save for something it need not replace or erase. Write lock only.
+    [[nodiscard]] bool EnsureReadable(const char* partition);
   }  // namespace Internal
 
   template<SectionValue T>
@@ -136,13 +150,20 @@ namespace OpenShock::Config {
     /// @brief Read-modify-write that no other writer can interleave with. `mutate` edits a copy of the current value
     ///        and returns whether it changed anything; a changed copy is saved (the keys that differ) and only then
     ///        published. It runs under the write lock: keep it to plain field updates.
-    /// @return False only when saving failed, in which case the running value is unchanged.
+    /// @return False only when the value is not on flash (the save failed, there is no store, or what is stored could
+    ///         not be read), in which case the running value is unchanged.
     bool Update(Util::FunctionRef<bool(T&)> mutate)
     {
       ScopedLock lock__(&Internal::WriteLock());
+      if (m_loadFailed && !Load()) {
+        return false;       // The cache holds the defaults: saving a change to them would replace settings nobody has read
+      }
       T updated = m_value;  // Writers are serialized, so the value can't change under this read
       if (!mutate(updated)) {
-        return true;
+        if (!m_unsynced) {
+          return true;
+        }
+        updated = m_value;  // "Unchanged" is only true of the cache: a failed save may have left flash with other values
       }
       updated.Normalize();
       if (!save(updated)) {
@@ -156,26 +177,27 @@ namespace OpenShock::Config {
     {
       const char* partition = StorageLabel();
       T loaded;
-      bool ok = partition == nullptr || loaded.LoadNvs(partition);
+      bool ok = partition == nullptr || (Internal::EnsureReadable(partition) && loaded.LoadNvs(partition));
       if (!ok) {
         loaded = T();
       }
       loaded.Normalize();
-      m_unsynced = !ok;
+      m_loadFailed = !ok;
+      m_unsynced   = false;
       publish(std::move(loaded));
       return ok;
     }
 
-    bool Reset() override
+    void PublishDefaults() override
     {
-      const char* partition = StorageLabel();
       T value;
       value.Normalize();
-      bool ok    = partition == nullptr || Internal::EraseNamespaces(partition, Info().namespaces);
-      m_unsynced = !ok;
-      publish(std::move(value));  // What the hub runs with either way; a failed erase only means flash still differs
-      return ok;
+      m_loadFailed = false;
+      m_unsynced   = false;
+      publish(std::move(value));
     }
+
+    void DistrustFlash() override { m_unsynced = true; }
 
     void ToJSON(json_gen_str_t* gen, bool withSensitiveData) const override
     {
@@ -215,10 +237,15 @@ namespace OpenShock::Config {
     {
       const char* partition = StorageLabel();
       if (partition == nullptr) {
-        return true;
+        return false;
       }
-      m_unsynced = !value.SaveNvs(partition, m_unsynced ? nullptr : &m_value);
-      return !m_unsynced;
+      if (!Internal::EnsureReadable(partition) || !value.SaveNvs(partition, m_unsynced || m_loadFailed ? nullptr : &m_value)) {
+        m_unsynced = true;
+        return false;
+      }
+      m_unsynced   = false;
+      m_loadFailed = false;  // Every key was just written
+      return true;
     }
 
     void publish(T&& value)
