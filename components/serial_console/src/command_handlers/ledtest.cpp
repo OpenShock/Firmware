@@ -7,7 +7,12 @@ static void handleSerialLedTestCommand(std::string_view arg, bool isAutomated)
   (void)arg;
   (void)isAutomated;
 
-  SERPR_RESPONSE("LedTest|Starting LED test (~24s)...");
+  if (!OpenShock::VisualStateManager::HasAnyLed()) {
+    SERPR_ERROR("This board has no status LED");
+    return;
+  }
+
+  SERPR_RESPONSE("LedTest|Starting LED test (~30s)...");
 
   OpenShock::VisualStateManager::RunLedTest();
 

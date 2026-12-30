@@ -1,6 +1,7 @@
 import { WifiAuthMode } from '#lib/_fbs/open-shock/serialization/types/wifi-auth-mode.js';
 import type { WifiScanStatus } from '#lib/_fbs/open-shock/serialization/types/wifi-scan-status.js';
 import type { Config } from '#lib/mappers/ConfigMapper.js';
+import type { LedStatus } from '#lib/mappers/LedStatusMapper.js';
 import type { WiFiNetwork, WiFiNetworkGroup } from '#lib/types/index.js';
 import { SvelteMap } from 'svelte/reactivity';
 
@@ -59,9 +60,23 @@ export class HubStateStore {
     return saved.filter((ssid) => !scannedSavedSSIDs.has(ssid));
   });
 
+  // Whether the hub's Ready message arrived on the current connection. While false, everything else here is what the
+  // hub last said, not what it is now. Set by WebSocketClient.
+  connected = $state(false);
+  // The hub is there, but its firmware speaks another protocol version than this page
+  incompatible = $state(false);
+  handshakeRefused = $state(false);
+
   accountLinked = $state(false);
   hasPredefinedPins = $state(false);
   config = $state<Config | null>(null);
+  // What the status LEDs show; null from firmware that doesn't report it
+  ledStatus = $state<LedStatus | null>(null);
+  // This connection's id on the hub, which LED overrides name as their owner.
+  // It is the hub's socket slot, so a reconnect often gets the same id back.
+  clientId = $state<number | null>(null);
+  // Counts Ready messages, so a reconnect is noticed even when it gets the same clientId.
+  connectionEpoch = $state(0);
   gpioValidInputs = $state<Int8Array>(new Int8Array());
   gpioValidOutputs = $state<Int8Array>(new Int8Array());
 
@@ -110,6 +125,11 @@ export class HubStateStore {
   }
 
   removeWifiNetwork(bssid: string) {
+    // Scans can miss the network the hub is connected to; keep listing it until it disconnects
+    if (bssid === this.wifiConnectedBSSID && this.wifiNetworks.has(bssid)) {
+      this.#connectionOnlyBSSIDs.add(bssid);
+      return;
+    }
     this.#connectionOnlyBSSIDs.delete(bssid);
     this.wifiNetworks.delete(bssid);
   }

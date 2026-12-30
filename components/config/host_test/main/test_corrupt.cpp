@@ -152,6 +152,26 @@ TEST_CASE("jsonconfig set rejects malformed JSON without touching the store", "[
   AssertConfigEqual(MakeSampleConfig(), Snapshot());
 }
 
+TEST_CASE("Invalid LED fields reject the entire import without replacing saved values", "[config][corrupt][json]")
+{
+  const Full sample = MakeSampleConfig();
+  InitWith(sample);
+  for (const char* doc :
+       {
+         R"({"led":{"mode":"unknown"}})",
+         R"({"led":{"monoCriticalBrightness":-1}})",
+         R"({"led":{"monoNormalBrightness":65536}})",
+         R"({"led":{"rgbNormalBrightness":"10"}})",
+         R"({"led":{"rgbCriticalBrightness":1.5}})",
+       })
+  {
+    TEST_ASSERT_FALSE_MESSAGE(Config::SaveFromJSON(doc), doc);
+    AssertConfigEqual(sample, Snapshot());
+    Reload();
+    AssertConfigEqual(sample, Snapshot());
+  }
+}
+
 TEST_CASE("Rejected jsonconfig set leaves the running config unchanged", "[config][corrupt][json]")
 {
   const Full sample = MakeSampleConfig();

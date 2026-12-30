@@ -103,7 +103,9 @@ static void otaSetup()
 
   OS_LOGI(TAG, "Marking OTA app as valid");
 
-  OpenShock::OtaUpdateManager::ValidateApp();
+  if (!OpenShock::OtaUpdateManager::ValidateApp()) {
+    OS_PANIC(TAG, "Failed to validate the pending OTA image");
+  }
 
   OS_LOGI(TAG, "Done validating OTA app");
 }

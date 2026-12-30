@@ -164,7 +164,7 @@ void Fake::BootAndSetUp(bool setupOk)
     return;
   }
   if (setupOk) {
-    OtaUpdateManager::ValidateApp();
+    TEST_ASSERT_TRUE(OtaUpdateManager::ValidateApp());
     return;
   }
   try {
@@ -286,6 +286,7 @@ extern "C" const esp_partition_t* esp_ota_get_next_update_partition(const esp_pa
 }
 extern "C" esp_err_t esp_ota_get_state_partition(const esp_partition_t* partition, esp_ota_img_states_t* ota_state)
 {
+  if (Fake::state.failValidation) return ESP_FAIL;
   auto it = Fake::state.otadata.find(static_cast<uint8_t>(partition->subtype));
   if (it == Fake::state.otadata.end()) {
     return ESP_ERR_NOT_FOUND;
@@ -336,6 +337,7 @@ extern "C" esp_err_t esp_ota_invalidate_inactive_ota_data_slot(void)
 }
 extern "C" esp_err_t esp_ota_mark_app_valid_cancel_rollback(void)
 {
+  if (Fake::state.failValidation) return ESP_FAIL;
   Fake::state.otadata[Fake::state.running] = ESP_OTA_IMG_VALID;
   return ESP_OK;
 }
@@ -368,6 +370,13 @@ BaseType_t TaskUtils::TaskCreateExpensive(TaskFunction_t, const char* const, con
   *handle = xTaskGetCurrentTaskHandle();  // Notifications go to the test task, which drives Task::Run itself
   return pdPASS;
 }
+
+WiFiManager::RadioHold::RadioHold()
+  : m_acquired(!Fake::state.radioStopping)
+{
+}
+
+WiFiManager::RadioHold::~RadioHold() = default;
 
 bool WiFiManager::IsConnected()
 {

@@ -1,11 +1,14 @@
 // Round trips: a config written by this firmware must read back unchanged after a reboot, through the NVS store
 // and through the jsonconfig (GetAsJSON / SaveFromJSON) path.
 #include <freertos/FreeRTOS.h>
+#include <nvs_flash.h>
+#include <utility>
 
 #include "unity.h"
 
 #include "config_test_helpers.h"
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,8 +44,14 @@ TEST_CASE("Values set through the Config API survive a reload", "[config][roundt
   TEST_ASSERT_TRUE(Config::SetOtaUpdateStep(OtaUpdateStep::Updated));
   TEST_ASSERT_TRUE(Config::SetEStopGpioPin(GPIO_NUM_13));
   TEST_ASSERT_TRUE(Config::SetEStopEnabled(true));
+  TEST_ASSERT_TRUE(Config::UpdateLedConfig([](Config::LedConfig& led) {
+    led.mode                = LedMode::Off;
+    led.rgbNormalBrightness = 60000;  // Above 255: survives only as a u16
+    return true;
+  }));
 
   const Full before = Snapshot();
+  TEST_ASSERT_EQUAL_UINT16(60000, before.led.rgbNormalBrightness);
   TEST_ASSERT_EQUAL_UINT8_ARRAY(bssid, before.wifi.credentialsList[0].bssid.data(), 6);
 
   Reload();
@@ -76,10 +85,57 @@ TEST_CASE("Whole-section setters round trip through the store", "[config][roundt
   TEST_ASSERT_TRUE(Config::SetSerialInputConfig(sample.serialInput));
   TEST_ASSERT_TRUE(Config::SetOtaUpdateConfig(sample.otaUpdate));
   TEST_ASSERT_TRUE(Config::SetEStopConfig(sample.estop));
+  TEST_ASSERT_TRUE(Config::SetLedConfig(sample.led));
   AssertConfigEqual(sample, Snapshot());
 
   Reload();
   AssertConfigEqual(sample, Snapshot());
+}
+
+TEST_CASE("LED JSON preserves 16-bit limits and defaults omitted fields after a restart", "[config][roundtrip][json]")
+{
+  InitWith(MakeSampleConfig());
+  TEST_ASSERT_TRUE(Config::SaveFromJSON(R"({"led":{"mode":"off","monoNormalBrightness":65535,"rgbCriticalBrightness":0}})"));
+  const std::string json = Config::GetAsJSON(true);
+  TEST_ASSERT_NOT_EQUAL(std::string::npos, json.find(R"("led":)"));
+
+  // Drop the NVS cache before reinitializing the registry from emulated flash.
+  TEST_ASSERT_EQUAL(ESP_OK, nvs_flash_deinit_partition(Keys::kPartitionCfg));
+  Reload();
+  const auto led = Config::GetLedConfig();
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(LedMode::Off), static_cast<int>(led.mode));
+  TEST_ASSERT_EQUAL_UINT16(65535, led.monoNormalBrightness);
+  TEST_ASSERT_EQUAL_UINT16(0, led.rgbCriticalBrightness);
+  TEST_ASSERT_EQUAL_UINT16(CONFIG_OPENSHOCK_LED_MONO_CRITICAL_BRIGHTNESS, led.monoCriticalBrightness);
+  TEST_ASSERT_EQUAL_UINT16(CONFIG_OPENSHOCK_LED_RGB_NORMAL_BRIGHTNESS, led.rgbNormalBrightness);
+  TEST_ASSERT_EQUAL_STRING(json.c_str(), Config::GetAsJSON(true).c_str());
+}
+
+TEST_CASE("An unknown LED mode from a caller is reset to the default", "[config][roundtrip]")
+{
+  InitDefault();
+
+  // Not one of the LedMode values: a caller can hand the section anything
+  Config::LedConfig led = Config::GetLedConfig();
+  led.mode              = static_cast<LedMode>(7);
+  TEST_ASSERT_TRUE(Config::SetLedConfig(led));
+  TEST_ASSERT_EQUAL_UINT8(std::to_underlying(LedMode::All), std::to_underlying(Config::GetLedConfig().mode));
+
+  TEST_ASSERT_TRUE(Config::UpdateLedConfig([](Config::LedConfig& l) {
+    l.mode = static_cast<LedMode>(200);
+    return true;
+  }));
+  TEST_ASSERT_EQUAL_UINT8(std::to_underlying(LedMode::All), std::to_underlying(Config::GetLedConfig().mode));
+}
+
+TEST_CASE("An unknown OTA update channel from a caller is reset to stable", "[config][roundtrip]")
+{
+  InitDefault();
+
+  Config::OtaUpdateConfig ota = Config::GetOtaUpdateConfig();
+  ota.updateChannel           = static_cast<OtaUpdateChannel>(9);
+  TEST_ASSERT_TRUE(Config::SetOtaUpdateConfig(ota));
+  TEST_ASSERT_EQUAL_UINT8(std::to_underlying(OtaUpdateChannel::Stable), std::to_underlying(Config::GetOtaUpdateConfig().updateChannel));
 }
 
 TEST_CASE("Removed credentials are gone after a reload and their ids can be reused", "[config][roundtrip]")
@@ -356,4 +412,32 @@ TEST_CASE("Access point resets restore the build defaults", "[config][roundtrip]
   Reload();
   TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_AP_PREFIX, Config::GetWiFiAccessPointSSID().c_str());
   TEST_ASSERT_EQUAL_STRING(CONFIG_OPENSHOCK_FW_AP_PASSWORD, Config::GetWiFiAccessPointPassword().c_str());
+}
+
+TEST_CASE("The access point's name and password are saved together or not at all", "[config][roundtrip]")
+{
+  InitDefault();
+  TEST_ASSERT_TRUE(Config::SetWiFiAccessPoint("MyHubAP", "ap-s3cret!"));
+  Reload();
+  TEST_ASSERT_EQUAL_STRING("MyHubAP", Config::GetWiFiAccessPointSSID().c_str());
+  TEST_ASSERT_EQUAL_STRING("ap-s3cret!", Config::GetWiFiAccessPointPassword().c_str());
+
+  // One refused value refuses both
+  TEST_ASSERT_FALSE(Config::SetWiFiAccessPoint("Other", "short"));
+  TEST_ASSERT_FALSE(Config::SetWiFiAccessPoint("", "ap-s3cret2"));
+
+  // A store that can't be written
+  TEST_ASSERT_EQUAL(ESP_OK, nvs_flash_deinit_partition("cfg"));
+  TEST_ASSERT_FALSE(Config::SetWiFiAccessPoint("Other", "ap-s3cret2"));
+  TEST_ASSERT_EQUAL(ESP_OK, nvs_flash_init_partition("cfg"));
+  TEST_ASSERT_EQUAL_STRING("MyHubAP", Config::GetWiFiAccessPointSSID().c_str());
+  TEST_ASSERT_EQUAL_STRING("ap-s3cret!", Config::GetWiFiAccessPointPassword().c_str());
+  Reload();
+  TEST_ASSERT_EQUAL_STRING("MyHubAP", Config::GetWiFiAccessPointSSID().c_str());
+  TEST_ASSERT_EQUAL_STRING("ap-s3cret!", Config::GetWiFiAccessPointPassword().c_str());
+
+  // Either alone
+  TEST_ASSERT_TRUE(Config::SetWiFiAccessPoint(std::nullopt, ""));
+  TEST_ASSERT_EQUAL_STRING("MyHubAP", Config::GetWiFiAccessPointSSID().c_str());
+  TEST_ASSERT_TRUE(Config::GetWiFiAccessPointPassword().empty());
 }

@@ -13,6 +13,7 @@ idf_component_register(
                     "src/captiveportal/CaptivePortalInstance.cpp"
                     "src/captiveportal/HttpUtils.cpp"
                     "src/captiveportal/Manager.cpp"
+                    "src/captiveportal/PortalCloseHandler.cpp"
                     "src/captiveportal/StaticFileServer.cpp"
                     "src/captiveportal/WebSocketEndpoint.cpp"
   INCLUDE_DIRS      "include"
@@ -25,4 +26,4 @@ idf_component_register(
 )
 
 # Match core: IDF compiles application components with -Werror, the legacy build did not.
-target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error)
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error -Werror=switch)  # -Wswitch stays fatal: exhaustive enum switches rely on it

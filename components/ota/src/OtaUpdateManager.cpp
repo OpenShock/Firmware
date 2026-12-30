@@ -78,6 +78,7 @@ enum OtaTaskEventFlag : uint32_t {
 
 static std::atomic<bool> _validating = false;  // this boot is a trial, until ValidateApp()
 static OpenShock::FirmwareBootType _bootType;
+static bool s_pendingVerify     = false;
 static TaskHandle_t _taskHandle = nullptr;
 static OpenShock::SemVer _requestedVersion;
 static OpenShock::SimpleMutex _requestedVersionMutex = {};
@@ -643,6 +644,11 @@ bool OtaUpdateManager::Task::Run(bool updateRequested, bool checkRequested, bool
     OS_LOGW(TAG, "Ignoring backend update request, backend management is disabled");
   }
 
+  // Hold WiFi through installation or portal repair, including failure cleanup.
+  // Acquire before Next so a pending radio shutdown cannot consume the request.
+  WiFiManager::RadioHold radio;
+  if (!radio.acquired()) return false;
+
   const UpdateSchedule::Trigger trigger = s_task.schedule.Next(
     OpenShock::millis(),
     {
@@ -843,9 +849,10 @@ bool OtaUpdateManager::Init()
     .targetSelected = targetSelected,
   });
 
-  s_task      = TaskState();
-  _bootType   = plan.bootType;
-  _validating = plan.validate;
+  s_task          = TaskState();
+  _bootType       = plan.bootType;
+  _validating     = plan.validate;
+  s_pendingVerify = imageState == ESP_OTA_IMG_PENDING_VERIFY;
 
   const bool recorded = Config::UpdateOtaUpdateConfig([&](Config::OtaUpdateConfig& ota) {
     bool changed = std::exchange(ota.updateStep, plan.step) != plan.step;
@@ -882,6 +889,12 @@ bool OtaUpdateManager::Init()
   }
 
   err = esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, otaum_evh_wifidisconnected, nullptr);
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "Failed to register event handler for WIFI_EVENT: %s", esp_err_to_name(err));
+    return false;
+  }
+
+  err = esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_STOP, otaum_evh_wifidisconnected, nullptr);
   if (err != ESP_OK) {
     OS_LOGE(TAG, "Failed to register event handler for WIFI_EVENT: %s", esp_err_to_name(err));
     return false;
@@ -1127,15 +1140,13 @@ void OtaUpdateManager::InvalidateAndRollback()
   esp_restart();
 }
 
-void OtaUpdateManager::ValidateApp()
+bool OtaUpdateManager::ValidateApp()
 {
   if (esp_err_t err = esp_ota_mark_app_valid_cancel_rollback(); err != ESP_OK) {
-    // Only an image the bootloader has on trial is lost if this fails
-    esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
-    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY) {
-      OS_PANIC(TAG, "Failed to validate the pending OTA image");
-    }
     OS_LOGE(TAG, "Failed to mark the app valid: %s", esp_err_to_name(err));
+    // A failed otadata write can make a second read fail too. Keep the rollback
+    // slot protected until the bootloader resolves this trial on restart.
+    if (s_pendingVerify) return false;
   }
 
   // Set OTA boot type in config.
@@ -1154,4 +1165,5 @@ void OtaUpdateManager::ValidateApp()
   }
 
   _validating = false;
+  return true;
 }

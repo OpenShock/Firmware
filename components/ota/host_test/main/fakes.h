@@ -30,6 +30,8 @@ namespace Fake {
   };
 
   struct State {
+    bool radioStopping;
+    bool failValidation;
     int64_t now;  // ms
 
     // Bootloader

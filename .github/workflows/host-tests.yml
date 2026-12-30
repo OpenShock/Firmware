@@ -57,14 +57,14 @@ jobs:
           path="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vE -- '-elf/[^/]*-elf/bin/?$' | paste -sd: -)"
           echo "PATH=$path" >> "$GITHUB_ENV"
 
-      # Each components/<name>/host_test is its own linux-target project, the ELF exits with the Unity failure count
+      # The LED driver suite exercises real drivers separately from the visual state tests.
       - name: Build and run host test suites
         run: |
           set -euo pipefail
           echo "as: $(command -v as)"
           failed=()
-          for dir in components/*/host_test; do
-            name="$(basename "$(dirname "$dir")")"
+          for dir in components/*/host_test components/led_drivers/host_test_drivers; do
+            name="${dir#components/}"
             echo "::group::$name"
             if idf.py -C "$dir" --preview set-target linux build \
               && elfs=("$dir"/build/*_host_test.elf) \

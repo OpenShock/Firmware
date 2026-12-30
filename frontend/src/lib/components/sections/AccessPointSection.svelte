@@ -43,6 +43,7 @@
   let showPassword = $state(false);
   let saving = $state(false);
   let savedOnce = $state(false);
+  let passwordSaved = $state(false); // Differs from the one this page was opened with
 
   let ssid = $derived(ssidEdit ?? ap?.ssid ?? '');
   let protection = $derived(protectionEdit ?? ap?.protection ?? 'default');
@@ -65,6 +66,12 @@
   let canSave = $derived(dirty && !ssidError && !passwordError && !saving);
 
   let shownName = $derived(ap ? ap.ssid || ap.defaultSsid : '');
+
+  let rejoinWith = $derived.by(() => {
+    if (ap?.protection === 'open') return 'no password';
+    if (!passwordSaved) return 'the same password as now';
+    return ap?.protection === 'custom' ? 'the new password' : 'the default password';
+  });
 
   function discard() {
     ssidEdit = undefined;
@@ -89,6 +96,7 @@
     saving = false;
     if (!ok) return;
 
+    if (change.protection !== undefined) passwordSaved = true;
     discard();
     savedOnce = true;
     toast.success('Access point saved; it changes the next time the portal opens');
@@ -209,7 +217,7 @@
         Changes apply the next time the hub opens this portal (after a restart, for one). The
         network you are on now stays as it is until then, so this page keeps working.
         {#if savedOnce}
-          <strong>Afterwards, join "{shownName}" with the new password to come back here.</strong>
+          <strong>Afterwards, join "{shownName}" with {rejoinWith} to come back here.</strong>
         {/if}
         Forgot it? A factory reset over USB restores the default name and password.
       </p>

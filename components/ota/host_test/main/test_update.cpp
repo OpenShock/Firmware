@@ -81,7 +81,7 @@ TEST_CASE("An update installs, validates and is reported until the gateway heard
   ExpectBoot(kSlot1, FirmwareBootType::NewFirmware);
   TEST_ASSERT_TRUE(OtaUpdateManager::IsValidatingApp());
   TEST_ASSERT_FALSE(Run());  // nothing may overwrite the image to roll back to
-  OtaUpdateManager::ValidateApp();
+  TEST_ASSERT_TRUE(OtaUpdateManager::ValidateApp());
   TEST_ASSERT_FALSE(OtaUpdateManager::IsValidatingApp());
   TEST_ASSERT_FALSE(Config::GetOtaUpdateConfig().wwwRepair);
 
@@ -90,6 +90,32 @@ TEST_CASE("An update installs, validates and is reported until the gateway heard
   ExpectBoot(kSlot1, FirmwareBootType::NewFirmware);
   TEST_ASSERT_FALSE(RunForAnHour());
   TEST_ASSERT_EQUAL(1, Fake::CountRequests(Fake::AppUrl("2.1.0")));
+}
+
+TEST_CASE("Failed validation with unreadable otadata keeps the rollback slot protected", "[ota][update]")
+{
+  Fake::Reset();
+  PublishNew();
+  TEST_ASSERT_TRUE(Run(true));
+  Fake::Boot();
+  state.failValidation = true;
+  TEST_ASSERT_FALSE(OtaUpdateManager::ValidateApp());
+  TEST_ASSERT_TRUE(OtaUpdateManager::IsValidatingApp());
+  TEST_ASSERT_FALSE(Run(true));
+  state.failValidation = false;
+  Fake::Boot();
+  ExpectBoot(kSlot0, FirmwareBootType::Rollback);
+}
+
+TEST_CASE("A WiFi shutdown defers a manual check without consuming it", "[ota][update]")
+{
+  Fake::Reset();
+  PublishNew();
+  state.radioStopping = true;
+  TEST_ASSERT_FALSE(Run(true));
+  TEST_ASSERT_EQUAL(0, Fake::CountRequests(Fake::AppUrl("2.1.0")));
+  state.radioStopping = false;
+  TEST_ASSERT_TRUE(Run());
 }
 
 TEST_CASE("An update works without a gateway connection", "[ota][update]")

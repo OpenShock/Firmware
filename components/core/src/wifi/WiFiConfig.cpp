@@ -283,6 +283,10 @@ bool WiFiConfig::LoadNvs(const char* partition)
     OS_LOGE(TAG, "Failed to enumerate credentials");
     return false;
   }
+  // After an interrupted NVS repair the iterator can report the same blob key twice.
+  // Reading it twice would make Normalize assign a new id to the duplicate network.
+  std::ranges::sort(keys);
+  keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
   bool hasSpare = false;
   for (const auto& key : keys) {
     if (key == kKeySpare) {
@@ -582,6 +586,32 @@ bool OpenShock::Config::ResetWiFiAccessPointPassword()
     wifi.accessPointPassword = CONFIG_OPENSHOCK_FW_AP_PASSWORD;
     return true;
   });
+}
+
+bool OpenShock::Config::SetWiFiAccessPoint(std::optional<std::string> ssid, std::optional<std::string> password)
+{
+  if ((ssid && !AccessPoint::IsValidSSID(*ssid)) || (password && !AccessPoint::IsValidPassword(*password))) {
+    OS_LOGE(TAG, "Invalid access point settings");
+    return false;
+  }
+
+  bool saved = s_section.Update([&](WiFiConfig& wifi) {
+    if (ssid) {
+      wifi.accessPointSSID = std::move(*ssid);
+    }
+    if (password) {
+      wifi.accessPointPassword = std::move(*password);
+    }
+    return ssid.has_value() || password.has_value();
+  });
+  if (!saved) {
+    // NVS is written key by key, so the new name can be on flash without the new password. Put back what the hub still
+    // runs with (a failed save makes the next one write every key), or the next boot would take the half that landed.
+    if (!s_section.Update([](WiFiConfig&) { return true; })) {
+      OS_LOGE(TAG, "Failed to restore the saved access point settings");
+    }
+  }
+  return saved;
 }
 
 std::string OpenShock::Config::GetWiFiHostname()

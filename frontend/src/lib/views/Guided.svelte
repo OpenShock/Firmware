@@ -48,6 +48,7 @@
   });
 
   let canAdvance = $derived.by(() => {
+    if (!hubState.connected) return false;
     if (isDIY && currentStep === 1) return pinConfigured;
     // Test step: always advanceable (testing is optional)
     if (currentStep === testStep) return true;
@@ -56,7 +57,7 @@
   });
 
   let isLastStep = $derived(currentStep === totalSteps);
-  let canFinish = $derived(wifiConnected && hubState.accountLinked);
+  let canFinish = $derived(hubState.connected && wifiConnected && hubState.accountLinked);
 </script>
 
 <div class="flex flex-1 flex-col items-center px-2 py-4 md:px-6 md:py-8">
@@ -109,7 +110,10 @@
         </StepperItem>
       </StepperNav>
 
-      <div class="flex-1 rounded-lg border p-4 md:flex-none md:p-6">
+      <div
+        class="flex-1 rounded-lg border p-4 inert:opacity-50 md:flex-none md:p-6"
+        inert={!hubState.connected}
+      >
         {#if isDIY && currentStep === 1}
           <PinsStep />
         {:else if currentStep === testStep}
@@ -130,16 +134,24 @@
 
         {#if isLastStep}
           <Button onclick={onComplete} disabled={!canFinish}>
-            {canFinish ? 'Done' : !wifiConnected ? 'Connect WiFi first' : 'Link account first'}
+            {canFinish
+              ? 'Done'
+              : !hubState.connected
+                ? 'Waiting for the hub'
+                : !wifiConnected
+                  ? 'Connect WiFi first'
+                  : 'Link account first'}
           </Button>
         {:else}
           <StepperNext disabled={!canAdvance}>
             {#if !canAdvance}
-              {isDIY && currentStep === 1
-                ? 'Configure pins first'
-                : currentStep === wifiStep
-                  ? 'Connect WiFi first'
-                  : ''}
+              {!hubState.connected
+                ? 'Waiting for the hub'
+                : isDIY && currentStep === 1
+                  ? 'Configure pins first'
+                  : currentStep === wifiStep
+                    ? 'Connect WiFi first'
+                    : ''}
             {:else}
               Next
             {/if}

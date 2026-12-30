@@ -16,12 +16,14 @@ namespace OpenShock::SerialCmds::CommandHandlers {
   OpenShock::SerialCmds::CommandGroup AuthTokenHandler();
   OpenShock::SerialCmds::CommandGroup HostnameHandler();
   OpenShock::SerialCmds::CommandGroup NetworksHandler();
+  OpenShock::SerialCmds::CommandGroup WiFiHandler();
   OpenShock::SerialCmds::CommandGroup AccessPointHandler();
   OpenShock::SerialCmds::CommandGroup KeepAliveHandler();
   OpenShock::SerialCmds::CommandGroup JsonConfigHandler();
   OpenShock::SerialCmds::CommandGroup RfTransmitHandler();
   OpenShock::SerialCmds::CommandGroup FactoryResetHandler();
   OpenShock::SerialCmds::CommandGroup LedTestHandler();
+  OpenShock::SerialCmds::CommandGroup LedHandler();
 
   inline std::vector<OpenShock::SerialCmds::CommandGroup> AllCommandHandlers()
   {
@@ -38,12 +40,14 @@ namespace OpenShock::SerialCmds::CommandHandlers {
       AuthTokenHandler(),
       HostnameHandler(),
       NetworksHandler(),
+      WiFiHandler(),
       AccessPointHandler(),
       KeepAliveHandler(),
       JsonConfigHandler(),
       RfTransmitHandler(),
       FactoryResetHandler(),
       LedTestHandler(),
+      LedHandler(),
     };
     // clang-format on
   }

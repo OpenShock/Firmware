@@ -24,6 +24,7 @@ idf_component_register(
                # Each module's section
                "${_components}/device_control/src/radio/RFConfig.cpp"
                "${_components}/device_control/src/estop/EStopConfig.cpp"
+               "${_components}/device_control/src/visual/LedConfig.cpp"
                "${_components}/core/src/wifi/WiFiConfig.cpp"
                "${_components}/core/src/wifi/WiFiCredentials.cpp"
                "${_components}/core/src/BackendConfig.cpp"
@@ -43,7 +44,7 @@ idf_component_register(
   INCLUDE_DIRS "."
                "stubs"                                         # esp_timer.h, esp_transport.h, esp_websocket_client.h
                "${_components}/config/include"                 # config/*.h
-               "${_components}/device_control/include"         # radio/RFConfig.h, estop/EStopConfig.h
+               "${_components}/device_control/include"         # radio/RFConfig.h, estop/EStopConfig.h, visual/LedConfig.h
                "${_components}/core/include"                   # wifi/WiFiConfig.h, BackendConfig.h, OtaUpdateConfig.h
                "${_components}/core/src"                       # GatewayClient.h
                "${_components}/http/include"                   # http/*.h

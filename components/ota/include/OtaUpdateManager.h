@@ -53,5 +53,6 @@ namespace OpenShock::OtaUpdateManager {
   bool IsPendingImageForThisBoard();
 
   void InvalidateAndRollback();
-  void ValidateApp();
+  /// False if a pending image could not be validated and must restart.
+  [[nodiscard]] bool ValidateApp();
 }  // namespace OpenShock::OtaUpdateManager
