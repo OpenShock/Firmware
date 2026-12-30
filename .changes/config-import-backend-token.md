@@ -10,7 +10,7 @@ A hub no longer keeps its old account link when it is pointed at another backend
 
 - `domain` over serial clears the auth token when the domain changes; setting the current domain again keeps it
 - A domain and token change that is cut short leaves no token on flash, never one stored with the wrong domain
-- A `jsonconfig` import with a `domain` or `authToken` that is not a string, or with any invalid WiFi credential, is refused whole
+- A `jsonconfig` import with a `domain` or `authToken` that is not a string, a nonempty token without an explicit nonempty domain, or any invalid WiFi credential, is refused whole
 - `jsonconfig` over serial reports an error when the config cannot be exported, instead of an empty response
 
 ## Notices

@@ -121,6 +121,8 @@ TEST_CASE("jsonconfig set rejects malformed JSON without touching the store", "[
     "{\"captivePortal\":[]}",
     "{\"backend\":{\"domain\":5}}",
     "{\"backend\":{\"domain\":null}}",
+    R"({"backend":{"authToken":"unbound"}})",
+    R"({"backend":{"domain":"","authToken":"unbound"}})",
     "{\"backend\":{\"domain\":\"api.example.net\",\"authToken\":12345}}",
     "{\"backend\":{\"domain\":\"api.example.net\",\"authToken\":null}}",
     "{\"backend\":{\"domain\":\"api.example.net\",\"authToken\":[\"tok\"]}}",

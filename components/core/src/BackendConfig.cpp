@@ -37,7 +37,14 @@ bool BackendConfig::FromJSON(JSON::JsonView json)
     return *done;
   }
 
-  return Parse::JsonStr(domain, json, "domain", CONFIG_OPENSHOCK_API_DOMAIN, TAG) && Parse::JsonStr(authToken, json, "authToken", "", TAG);
+  if (!Parse::JsonStr(domain, json, "domain", CONFIG_OPENSHOCK_API_DOMAIN, TAG) || !Parse::JsonStr(authToken, json, "authToken", "", TAG)) {
+    return false;
+  }
+  if (!authToken.empty() && (!json["domain"].valid() || domain.empty())) {
+    OS_LOGE(TAG, "A backend token requires an explicit domain");
+    return false;
+  }
+  return true;
 }
 
 void BackendConfig::ToJSON(json_gen_str_t* gen, const char* name, bool withSensitiveData) const
