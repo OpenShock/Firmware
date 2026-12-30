@@ -42,6 +42,7 @@ namespace OpenShock::CaptivePortal {
     bool sendMessageBIN(uint8_t socketId, std::span<const uint8_t> data);
     bool broadcastMessageTXT(std::string_view data);
     bool broadcastMessageBIN(std::span<const uint8_t> data);
+    bool broadcastLedStatus(uint64_t noticeId, std::span<const uint8_t> data);
     /// @brief Whether a client is connected, not counting one that a send failed for and that is being closed.
     bool hasClients();
 
@@ -52,6 +53,7 @@ namespace OpenShock::CaptivePortal {
       bool closeQueued;                // httpd has accepted the close; only meaningful while dead
       int fd;
       uint32_t session;                // Unique to this connection: fds and slots are reused, this is not. Never 0.
+      uint64_t ledNoticeAtConnect;
       bool reasmActive;                // a fragmented message is in progress
       WebSocketMessageType reasmType;  // opcode of an in-progress fragmented message
       std::vector<uint8_t> reasm;      // reassembly buffer for continuation frames
@@ -73,7 +75,7 @@ namespace OpenShock::CaptivePortal {
     int idForFd(int fd);                      // -1 if not found
     bool isFull();
 
-    bool queueSend(uint32_t session, bool binary, std::span<const uint8_t> data);
+    bool queueSend(uint32_t session, bool binary, std::span<const uint8_t> data, uint64_t ledNoticeId = 0);
     static void wsDrainWork(void* arg);
     void scheduleDrain();
     void drainSends();
@@ -96,6 +98,7 @@ namespace OpenShock::CaptivePortal {
       uint32_t session;                                            // kBroadcast for every client
       bool binary;
       uint32_t delivered[CONFIG_OPENSHOCK_PORTAL_MAX_CLIENTS] {};  // Last session served in each reusable slot
+      uint64_t ledNoticeId;                                        // Zero for ordinary messages
       std::vector<uint8_t> data;
     };
     static constexpr uint32_t kBroadcast = 0;

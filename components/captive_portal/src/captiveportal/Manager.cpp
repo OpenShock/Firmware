@@ -472,7 +472,9 @@ static void handleLedConfigChanged(void*, esp_event_base_t, int32_t, void*)
 static void handleLedStatusChanged(void*, esp_event_base_t, int32_t, void* eventData)
 {
   const auto& notice = *static_cast<const VisualStateManager::LedStatusNotice*>(eventData);
-  Serialization::Local::SerializeLedStatusEvent(notice, CaptivePortal::BroadcastMessageBIN);
+  auto instance      = GetInstance();
+  if (instance == nullptr) return;
+  Serialization::Local::SerializeLedStatusEvent(notice, [&](std::span<const uint8_t> data) { return instance->broadcastLedStatus(notice.noticeId, data); });
 }
 
 // esp_timer callback (runs on the esp_timer task, 3.5KB stack). Must stay trivial:

@@ -93,7 +93,11 @@ namespace OpenShock::VisualStateManager {
     LedRequestError error;
     uint8_t owner;
     uint16_t seq;
+    uint64_t noticeId = 0;  // Internal ordering across reconnects, independent of the client request sequence
   };
+
+  /// Last notice issued, including any still waiting for room on the event loop.
+  [[nodiscard]] uint64_t LastLedNoticeId();
 
   /// @brief Brightness for each LED, 16-bit (0-65535); unset for an LED the draft leaves at its saved values.
   struct LedDraftBrightness {

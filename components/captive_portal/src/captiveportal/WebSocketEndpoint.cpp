@@ -142,6 +142,9 @@ bool CaptivePortal::WebSocketEndpoint::isFull()
 
 uint8_t CaptivePortal::WebSocketEndpoint::onWsOpen(int fd)
 {
+  // Ready includes the current LED state. Older notices belong to earlier connections,
+  // even if they reach the event loop or the send queue after this handshake.
+  const auto ledNoticeAtConnect = VisualStateManager::LastLedNoticeId();
   ScopedLock lock__(&m_clientsMutex);
 
   // Idempotent: an fd already tracked keeps its id.
@@ -156,13 +159,14 @@ uint8_t CaptivePortal::WebSocketEndpoint::onWsOpen(int fd)
       if (++m_lastSession == kBroadcast) {
         ++m_lastSession;
       }
-      m_clients[i].used        = true;
-      m_clients[i].dead        = false;
-      m_clients[i].closeQueued = false;
-      m_clients[i].session     = m_lastSession;
-      m_clients[i].fd          = fd;
-      m_clients[i].reasmActive = false;
-      m_clients[i].reasmType   = WebSocketMessageType::Binary;
+      m_clients[i].used               = true;
+      m_clients[i].dead               = false;
+      m_clients[i].closeQueued        = false;
+      m_clients[i].session            = m_lastSession;
+      m_clients[i].ledNoticeAtConnect = ledNoticeAtConnect;
+      m_clients[i].fd                 = fd;
+      m_clients[i].reasmActive        = false;
+      m_clients[i].reasmType          = WebSocketMessageType::Binary;
       m_clients[i].reasm.clear();
       return i;
     }
@@ -439,7 +443,7 @@ void CaptivePortal::WebSocketEndpoint::handleWebSocketClientDisconnected(uint8_t
 // Public WS send API (called from arbitrary tasks -> must copy + queue)
 // ---------------------------------------------------------------------------
 
-bool CaptivePortal::WebSocketEndpoint::queueSend(uint32_t session, bool binary, std::span<const uint8_t> data)
+bool CaptivePortal::WebSocketEndpoint::queueSend(uint32_t session, bool binary, std::span<const uint8_t> data, uint64_t ledNoticeId)
 {
   if (m_server == nullptr || m_stopping.load()) {
     return false;
@@ -451,7 +455,7 @@ bool CaptivePortal::WebSocketEndpoint::queueSend(uint32_t session, bool binary, 
       OS_LOGW(TAG, "WebSocket send queue full, dropping message");
       return false;
     }
-    m_sendQueue.push_back(WsSend {.session = session, .binary = binary, .data = std::vector<uint8_t>(data.begin(), data.end())});
+    m_sendQueue.push_back(WsSend {.session = session, .binary = binary, .ledNoticeId = ledNoticeId, .data = std::vector<uint8_t>(data.begin(), data.end())});
   }
 
   scheduleDrain();
@@ -571,6 +575,9 @@ bool CaptivePortal::WebSocketEndpoint::deliver(WsSend& send, TickType_t start)
       if (!client.used || client.dead || send.delivered[i] == client.session || (send.session != kBroadcast && client.session != send.session)) {
         continue;
       }
+      if (send.ledNoticeId != 0 && send.ledNoticeId <= client.ledNoticeAtConnect) {
+        continue;
+      }
       fd      = client.fd;
       session = client.session;
     }
@@ -631,6 +638,11 @@ bool CaptivePortal::WebSocketEndpoint::sendMessageBIN(uint8_t socketId, std::spa
 bool CaptivePortal::WebSocketEndpoint::broadcastMessageTXT(std::string_view data)
 {
   return queueSend(kBroadcast, false, {reinterpret_cast<const uint8_t*>(data.data()), data.size()});
+}
+
+bool CaptivePortal::WebSocketEndpoint::broadcastLedStatus(uint64_t noticeId, std::span<const uint8_t> data)
+{
+  return queueSend(kBroadcast, true, data, noticeId);
 }
 
 bool CaptivePortal::WebSocketEndpoint::broadcastMessageBIN(std::span<const uint8_t> data)
