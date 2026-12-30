@@ -148,6 +148,29 @@ TEST_CASE("A settings change the event queue had no room for is posted later", "
   TEST_ASSERT_TRUE(VisualStateManager::SetLedMode(LedMode::All));
 }
 
+TEST_CASE("LED notice IDs are assigned before retries and survive reuse of the request sequence", "[led][visual]")
+{
+  init();
+  VisualStateManager::SetLedDraft(1, 1, draft(9000));
+  Fake.posts.clear();
+  Fake.failPosts = true;
+  VisualStateManager::ReportLedRequestFailed(1, 1, LedRequestError::InvalidValue);
+  const auto failedId = VisualStateManager::LastLedNoticeId();
+  VisualStateManager::ReleaseLedOverrides(1);
+  const auto cutoff = VisualStateManager::LastLedNoticeId();
+  TEST_ASSERT_TRUE(failedId != 0 && failedId < cutoff);
+
+  // A replacement connection issues its own request with the same slot and sequence.
+  Fake.failPosts = false;
+  VisualStateManager::ReportLedRequestFailed(1, 1, LedRequestError::NotHeld);
+  auto failed  = takeNotice();
+  auto ended   = takeNotice();
+  auto current = takeNotice();
+  TEST_ASSERT_TRUE(failed && failed->kind == Notice::Kind::Failed && failed->noticeId == failedId);
+  TEST_ASSERT_TRUE(ended && ended->kind == Notice::Kind::Ended && ended->noticeId == cutoff);
+  TEST_ASSERT_TRUE(current && current->kind == Notice::Kind::Failed && current->noticeId > cutoff);
+}
+
 TEST_CASE("A full notice backlog drains before a recovered queue receives the completion", "[led][visual]")
 {
   init();

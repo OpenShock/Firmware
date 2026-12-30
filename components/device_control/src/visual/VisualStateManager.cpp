@@ -537,6 +537,15 @@ static void rearmOverrideTimerLocked()
   }
 }
 
+// The counter lives across portal restarts. Assign IDs before the first queue, never on retries.
+static uint64_t s_lastLedNoticeId = 0;
+
+uint64_t VisualStateManager::LastLedNoticeId()
+{
+  OpenShock::ScopedLock lock__(&s_applyMutex);
+  return s_lastLedNoticeId;
+}
+
 namespace {
   // Collect notices in transition order. Posting under s_applyMutex is nonblocking.
   struct PendingNotices {
@@ -554,7 +563,8 @@ namespace {
     void add(const VisualStateManager::LedStatusNotice& notice)
     {
       if (count < items.size()) {
-        items[count++] = notice;
+        items[count]            = notice;
+        items[count++].noticeId = ++s_lastLedNoticeId;
       }
     }
   };

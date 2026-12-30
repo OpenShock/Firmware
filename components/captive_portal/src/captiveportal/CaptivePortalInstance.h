@@ -31,6 +31,7 @@ namespace OpenShock::CaptivePortal {
     inline bool sendMessageTXT(uint8_t socketId, std::string_view data) { return m_webSocket.sendMessageTXT(socketId, data); }
     inline bool sendMessageBIN(uint8_t socketId, std::span<const uint8_t> data) { return m_webSocket.sendMessageBIN(socketId, data); }
     inline bool broadcastMessageTXT(std::string_view data) { return m_webSocket.broadcastMessageTXT(data); }
+    inline bool broadcastLedStatus(uint64_t noticeId, std::span<const uint8_t> data) { return m_webSocket.broadcastLedStatus(noticeId, data); }
     inline bool broadcastMessageBIN(std::span<const uint8_t> data) { return m_webSocket.broadcastMessageBIN(data); }
     inline bool hasClients() { return m_webSocket.hasClients(); }
 

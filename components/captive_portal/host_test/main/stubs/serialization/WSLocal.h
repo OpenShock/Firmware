@@ -17,7 +17,7 @@ namespace OpenShock::Serialization::Local {
   using Callback = Util::FunctionRef<bool(std::span<const uint8_t>)>;
 
   // One recognizable byte each: 'R'eady and 'N'etworks
-  inline bool SerializeReadyMessage(const WiFiNetwork*, bool, Callback send)
+  inline bool SerializeReadyMessage(const WiFiNetwork*, bool, uint8_t, Callback send)
   {
     const uint8_t data[] = {'R'};
     return send(data);

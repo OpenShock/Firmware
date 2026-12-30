@@ -2,6 +2,7 @@
 
 #include "captiveportal/WebSocketEndpoint.h"
 #include "fake_httpd.h"
+#include "visual/VisualStateManager.h"
 
 #include <freertos/task.h>
 #include <sys/socket.h>
@@ -165,6 +166,7 @@ TEST_CASE("A close httpd had no room for is retried, and the client is not sent 
   FakeHttpd::WorkCapacity = 8;
   endpoint->retryDrain();
   FakeHttpd::RunAllWork();
+  TEST_ASSERT_EQUAL(1, FakeHttpd::Released.size());
   TEST_ASSERT_EQUAL(0, FakeHttpd::Sessions.size());
   endpoint->retryDrain();
   TEST_ASSERT_EQUAL(0, FakeHttpd::PendingWork());
@@ -210,6 +212,46 @@ TEST_CASE("A client that can't be greeted is closed and gives its slot back", "[
   auto endpoint = makeEndpoint();
   TEST_ASSERT_FALSE(FakeHttpd::Connect(10, true));
   TEST_ASSERT_FALSE(endpoint->hasClients());
+  TEST_ASSERT_EQUAL(1, FakeHttpd::Released.size());
+}
+
+TEST_CASE("LED notices from before Ready skip a reused slot but reach existing observers", "[portal][ws]")
+{
+  auto endpoint = makeEndpoint();
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(10));
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(11));
+  const uint8_t failed[]  = {'F'};
+  const uint8_t ended[]   = {'E'};
+  const uint8_t current[] = {'C'};
+
+  // One notice has reached the send queue. Another is still waiting on the event loop.
+  TEST_ASSERT_TRUE(endpoint->broadcastLedStatus(++VisualStateManager::lastNoticeId, failed));
+  const auto delayed = ++VisualStateManager::lastNoticeId;
+  FakeHttpd::Close(10);
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(10));
+  TEST_ASSERT_TRUE(endpoint->broadcastLedStatus(delayed, ended));
+  TEST_ASSERT_TRUE(endpoint->broadcastLedStatus(++VisualStateManager::lastNoticeId, current));
+  FakeHttpd::RunAllWork();
+
+  TEST_ASSERT_EQUAL_STRING("RNC", FakeHttpd::Sessions[10].sent.c_str());
+  TEST_ASSERT_EQUAL_STRING("RNFEC", FakeHttpd::Sessions[11].sent.c_str());
+}
+
+TEST_CASE("Resuming a stalled LED broadcast skips clients that joined during the retry", "[portal][ws]")
+{
+  auto endpoint = makeEndpoint();
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(9));
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(10));
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(11));
+  FakeHttpd::Sessions[9].stalled = true;
+  const uint8_t ended[]          = {'E'};
+  TEST_ASSERT_TRUE(endpoint->broadcastLedStatus(++VisualStateManager::lastNoticeId, ended));
+  TEST_ASSERT_TRUE(FakeHttpd::RunWork());
+  FakeHttpd::Close(10);
+  TEST_ASSERT_TRUE(FakeHttpd::Connect(10));
+  FakeHttpd::RunAllWork();
+  TEST_ASSERT_EQUAL_STRING("RN", FakeHttpd::Sessions[10].sent.c_str());
+  TEST_ASSERT_EQUAL_STRING("RNE", FakeHttpd::Sessions[11].sent.c_str());
 }
 
 TEST_CASE("A queued reply does not reach the next client on the same fd and slot", "[portal][ws]")
