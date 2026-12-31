@@ -4,6 +4,9 @@
 
 const char* const TAG = "EStopManager";
 
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+#include "cc1101/CC1101Driver.h"
+#endif
 #include "Chipset.h"
 #include "estop/EStopConfig.h"
 #include "estop/EStopStateMachine.h"
@@ -126,9 +129,7 @@ static bool estopmgr_configurePin(gpio_num_t pin)
   }
 
 #ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
-  if (pin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_SCK_GPIO) || pin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MISO_GPIO) || pin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MOSI_GPIO)
-      || pin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_CS_GPIO))
-  {
+  if (CC1101Driver::IsSpiPin(pin)) {
     OS_LOGE(TAG, "EStop pin %hhi conflicts with CC1101 SPI pins", static_cast<int8_t>(pin));
     return false;
   }

@@ -13,6 +13,9 @@ const char* const TAG = "RFTransmitter";
 
 #include <esp_err.h>
 #include <soc/soc_caps.h>
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+#include <driver/gpio.h>
+#endif
 
 #include <freertos/queue.h>
 
@@ -24,9 +27,12 @@ const int32_t kRmtTimeoutMs = 100;
 // After this many transmit failures in a row the RMT channel is presumed broken and the pending sequences are dropped
 const uint32_t kMaxConsecutiveFailures = 20;
 const uint32_t kMaxFailureBackoffMs    = 100;
-const uint8_t kFlagOverwrite           = 1 << 0;
-const uint8_t kFlagDeleteTask          = 1 << 1;
-const uint8_t kFlagStop                = 1 << 2;
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+const uint32_t kMaxIdleRetries = 3;
+#endif
+const uint8_t kFlagOverwrite  = 1 << 0;
+const uint8_t kFlagDeleteTask = 1 << 1;
+const uint8_t kFlagStop       = 1 << 2;
 // A Stop waits longer for a slot than other commands: the queue only stays full while the task is mid-frame
 const TickType_t kStopQueueWait = pdMS_TO_TICKS(100);
 
@@ -47,21 +53,6 @@ static uint32_t shockerKey(ShockerModelType model, uint16_t shockerId)
   return (static_cast<uint32_t>(model) << 16) | shockerId;
 }
 
-#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
-static CC1101Driver::Config defaultCc1101Config()
-{
-  return CC1101Driver::Config {
-    .sckPin      = static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_SCK_GPIO),
-    .misoPin     = static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MISO_GPIO),
-    .mosiPin     = static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MOSI_GPIO),
-    .csPin       = static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_CS_GPIO),
-    .frequencyHz = static_cast<uint32_t>(CONFIG_OPENSHOCK_CC1101_FREQ_HZ),
-    .paPower     = static_cast<uint8_t>(CONFIG_OPENSHOCK_CC1101_PA_POWER),
-    .spiClockHz  = CONFIG_OPENSHOCK_CC1101_SPI_CLOCK_HZ,
-  };
-}
-#endif
-
 RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
   : m_txPin(gpioPin)
   , m_queueHandle(nullptr)
@@ -73,49 +64,33 @@ RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
   OS_LOGD(TAG, "[pin-%hhi] Creating RFTransmitter", m_txPin);
 
 #ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
-  const CC1101Driver::Config ccConfig = defaultCc1101Config();
-  if (m_txPin == ccConfig.sckPin || m_txPin == ccConfig.misoPin || m_txPin == ccConfig.mosiPin || m_txPin == ccConfig.csPin) {
+  if (m_txPin == GPIO_NUM_NC) {
+    OS_LOGE(TAG, "RF TX (GDO0) pin is not set");
+    destroy();
+    return;
+  }
+  if (CC1101Driver::IsSpiPin(m_txPin)) {
     OS_LOGE(TAG, "[pin-%hhi] RF TX (GDO0) pin conflicts with CC1101 SPI pins", m_txPin);
     destroy();
     return;
   }
-#endif
 
-  // 1 MHz resolution => 1 us tick (RF protocol timings are in microseconds).
-  rmt_tx_channel_config_t channelConfig = {
-    .gpio_num          = gpioPin,
-    .clk_src           = RMT_CLK_SRC_DEFAULT,
-    .resolution_hz     = 1'000'000,
-    .mem_block_symbols = SOC_RMT_MEM_WORDS_PER_CHANNEL,  // exactly 1 memory block
-    .trans_queue_depth = 4,
-  };
-  esp_err_t err = rmt_new_tx_channel(&channelConfig, &m_rmtChannel);
-  if (err != ESP_OK) {
-    OS_LOGE(TAG, "[pin-%hhi] Failed to create RMT TX channel: %s", m_txPin, esp_err_to_name(err));
-    destroy();
-    return;
-  }
-
-  rmt_copy_encoder_config_t encoderConfig = {};
-  err                                     = rmt_new_copy_encoder(&encoderConfig, &m_rmtEncoder);
-  if (err != ESP_OK) {
-    OS_LOGE(TAG, "[pin-%hhi] Failed to create RMT copy encoder: %s", m_txPin, esp_err_to_name(err));
-    destroy();
-    return;
-  }
-
-  err = rmt_enable(m_rmtChannel);
-  if (err != ESP_OK) {
-    OS_LOGE(TAG, "[pin-%hhi] Failed to enable RMT channel: %s", m_txPin, esp_err_to_name(err));
-    destroy();
-    return;
-  }
-
-#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
-  if (!m_cc1101.Init(ccConfig)) {
+  // Keep GDO0 high-Z while CC1101 resets: on reset, GDO0 outputs CLK_XOSC/192 until IOCFG0=0x2E is written.
+  gpio_reset_pin(m_txPin);
+  if (m_cc1101.Init(CC1101Driver::DefaultConfig())) {
+    if (!attachRmtChannel()) {
+      destroy();
+      return;
+    }
+  } else {
     // Keep the transmitter alive so the hub still boots into the captive portal / serial console;
-    // TransmitTask will retry initialization before sending commands.
+    // RMT remains detached until TransmitTask retries initialization and configures GDO0 high-Z.
     OS_LOGE(TAG, "[pin-%hhi] CC1101 initialization failed - check wiring; will retry before transmitting", m_txPin);
+  }
+#else
+  if (!attachRmtChannel()) {
+    destroy();
+    return;
   }
 #endif
 
@@ -200,6 +175,66 @@ void RFTransmitter::ClearPendingCommands()
   }
 }
 
+bool RFTransmitter::attachRmtChannel()
+{
+  if (m_rmtChannel != nullptr && m_rmtEncoder != nullptr) {
+    return true;
+  }
+
+  detachRmtChannel();
+
+  // 1 MHz resolution => 1 us tick (RF protocol timings are in microseconds).
+  rmt_tx_channel_config_t channelConfig = {
+    .gpio_num          = m_txPin,
+    .clk_src           = RMT_CLK_SRC_DEFAULT,
+    .resolution_hz     = 1'000'000,
+    .mem_block_symbols = SOC_RMT_MEM_WORDS_PER_CHANNEL,  // exactly 1 memory block
+    .trans_queue_depth = 4,
+  };
+  esp_err_t err = rmt_new_tx_channel(&channelConfig, &m_rmtChannel);
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "[pin-%hhi] Failed to create RMT TX channel: %s", m_txPin, esp_err_to_name(err));
+    detachRmtChannel();
+    return false;
+  }
+
+  rmt_copy_encoder_config_t encoderConfig = {};
+  err                                     = rmt_new_copy_encoder(&encoderConfig, &m_rmtEncoder);
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "[pin-%hhi] Failed to create RMT copy encoder: %s", m_txPin, esp_err_to_name(err));
+    detachRmtChannel();
+    return false;
+  }
+
+  err = rmt_enable(m_rmtChannel);
+  if (err != ESP_OK) {
+    OS_LOGE(TAG, "[pin-%hhi] Failed to enable RMT channel: %s", m_txPin, esp_err_to_name(err));
+    detachRmtChannel();
+    return false;
+  }
+
+  return true;
+}
+
+void RFTransmitter::detachRmtChannel()
+{
+  if (m_rmtChannel != nullptr) {
+    rmt_disable(m_rmtChannel);
+    rmt_del_channel(m_rmtChannel);
+    m_rmtChannel = nullptr;
+  }
+  if (m_rmtEncoder != nullptr) {
+    rmt_del_encoder(m_rmtEncoder);
+    m_rmtEncoder = nullptr;
+  }
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+  if (m_txPin != GPIO_NUM_NC) {
+    // Keep GDO0 high-Z whenever RMT is detached so CC1101 resets never contend with an ESP32 output.
+    gpio_reset_pin(m_txPin);
+  }
+#endif
+}
+
 void RFTransmitter::destroy()
 {
   if (m_task.running()) {
@@ -222,21 +257,14 @@ void RFTransmitter::destroy()
     // Clear the queue
     ClearPendingCommands();
   }
+  // Detach RMT before CC1101 Deinit so a fallback SRES cannot contend with RMT output on GDO0.
+  detachRmtChannel();
 #ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
   m_cc1101.Deinit();
 #endif
   if (m_queueHandle != nullptr) {
     vQueueDelete(m_queueHandle);
     m_queueHandle = nullptr;
-  }
-  if (m_rmtChannel != nullptr) {
-    rmt_disable(m_rmtChannel);
-    rmt_del_channel(m_rmtChannel);
-    m_rmtChannel = nullptr;
-  }
-  if (m_rmtEncoder != nullptr) {
-    rmt_del_encoder(m_rmtEncoder);
-    m_rmtEncoder = nullptr;
   }
 }
 
@@ -351,10 +379,38 @@ static void writeNextFrame(rmt_channel_handle_t channel, rmt_encoder_handle_t en
 }
 
 #ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
-bool RFTransmitter::ensureCc1101Tx(uint32_t& failures)
+void RFTransmitter::ensureCc1101Idle()
 {
   if (!m_cc1101.IsInitialized()) {
-    if (!m_cc1101.Init(defaultCc1101Config())) {
+    return;
+  }
+
+  for (uint32_t attempt = 0; attempt < kMaxIdleRetries; ++attempt) {
+    if (m_cc1101.EnterIdle()) {
+      return;
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+
+  // Bounded recovery: if SIDLE still did not confirm IDLE, detach RMT from GDO0 and Deinit()
+  // (which issues a fallback SRES to force the PA off and clears m_initialized for clean re-init).
+  OS_LOGE(TAG, "[pin-%hhi] CC1101 failed to enter IDLE after %lu attempts; detaching RMT and resetting radio", m_txPin, static_cast<unsigned long>(kMaxIdleRetries));
+  detachRmtChannel();
+  m_cc1101.Deinit();
+}
+
+bool RFTransmitter::ensureCc1101Tx(uint32_t& failures)
+{
+  const bool needsInit = !m_cc1101.IsInitialized() || !m_cc1101.VerifyConfig();
+  if (needsInit) {
+    // Always disconnect RMT before resetting/reinitializing CC1101 so ESP32 output never contends with reset-default GDO0.
+    detachRmtChannel();
+    if (m_cc1101.IsInitialized()) {
+      OS_LOGW(TAG, "[pin-%hhi] CC1101 configuration lost; reinitializing radio", m_txPin);
+      m_cc1101.Deinit();
+    }
+
+    if (!m_cc1101.Init(CC1101Driver::DefaultConfig())) {
       if (failures++ % 10 == 0) {
         OS_LOGE(TAG, "[pin-%hhi] CC1101 not ready (%lu failures in a row)", m_txPin, static_cast<unsigned long>(failures));
       }
@@ -363,10 +419,22 @@ bool RFTransmitter::ensureCc1101Tx(uint32_t& failures)
     }
   }
 
+  if (!attachRmtChannel()) {
+    if (failures++ % 10 == 0) {
+      OS_LOGE(TAG, "[pin-%hhi] Failed to attach RMT channel after CC1101 init (%lu failures in a row)", m_txPin, static_cast<unsigned long>(failures));
+    }
+    ensureCc1101Idle();
+    vTaskDelay(pdMS_TO_TICKS(std::min<uint32_t>(1U << std::min<uint32_t>(failures, 7), kMaxFailureBackoffMs)));
+    return false;
+  }
+
   if (!m_cc1101.EnterTx()) {
     if (failures++ % 10 == 0) {
       OS_LOGE(TAG, "[pin-%hhi] CC1101 failed to enter TX (%lu failures in a row)", m_txPin, static_cast<unsigned long>(failures));
     }
+    // Detach RMT and clear cached state so the next retry performs a clean full re-initialization.
+    detachRmtChannel();
+    m_cc1101.Deinit();
     vTaskDelay(pdMS_TO_TICKS(std::min<uint32_t>(1U << std::min<uint32_t>(failures, 7), kMaxFailureBackoffMs)));
     return false;
   }
@@ -392,7 +460,7 @@ void RFTransmitter::TransmitTask()
     if (sequences.empty()) {
       watchdog.unsubscribe();
 #ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
-      m_cc1101.EnterIdle();
+      ensureCc1101Idle();
 #endif
     }
 
@@ -403,7 +471,7 @@ void RFTransmitter::TransmitTask()
       // Destroy task if we receive destroy command
       if ((cmd.flags & kFlagDeleteTask) != 0) {
 #ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
-        m_cc1101.EnterIdle();
+        ensureCc1101Idle();
 #endif
         return;
       }
@@ -479,8 +547,13 @@ void RFTransmitter::TransmitTask()
           sequences.clear();
           rmtFailures = 0;
           cursor      = 0;
-          m_cc1101.EnterIdle();
+          ensureCc1101Idle();
         }
+        continue;
+      }
+      // Recheck shutdown after radio init/calibration so no new frame starts once stop() is requested.
+      if (m_task.stopRequested()) {
+        ensureCc1101Idle();
         continue;
       }
 #endif

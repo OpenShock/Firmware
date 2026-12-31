@@ -5,7 +5,7 @@
 #include "OpenShock.h"
 #include "util/ManagedTask.h"
 #ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
-#include "radio/CC1101Driver.h"
+#include "cc1101/CC1101Driver.h"
 #endif
 
 #include <driver/rmt_encoder.h>
@@ -34,10 +34,13 @@ namespace OpenShock {
     void ClearPendingCommands();
 
   private:
+    bool attachRmtChannel();
+    void detachRmtChannel();
     void destroy();
     void TransmitTask();
 #ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
     bool ensureCc1101Tx(uint32_t& failures);
+    void ensureCc1101Idle();
 #endif
 
     struct Command;

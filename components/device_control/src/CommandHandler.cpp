@@ -5,6 +5,9 @@
 const char* const TAG = "CommandHandler";
 
 #include "BoardDescriptor.h"
+#ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
+#include "cc1101/CC1101Driver.h"
+#endif
 #include "Chipset.h"
 #include "estop/EStopConfig.h"
 #include "estop/EStopManager.h"
@@ -294,9 +297,7 @@ SetGPIOResultCode CommandHandler::SetRfTxPin(gpio_num_t txPin)
   }
 
 #ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
-  if (txPin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_SCK_GPIO) || txPin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MISO_GPIO) || txPin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_MOSI_GPIO)
-      || txPin == static_cast<gpio_num_t>(CONFIG_OPENSHOCK_CC1101_SPI_CS_GPIO))
-  {
+  if (CC1101Driver::IsSpiPin(txPin)) {
     return SetGPIOResultCode::PinInUse;
   }
 #endif
