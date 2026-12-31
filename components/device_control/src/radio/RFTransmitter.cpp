@@ -75,8 +75,10 @@ RFTransmitter::RFTransmitter(gpio_num_t gpioPin)
     return;
   }
 
-  // Keep GDO0 high-Z while CC1101 resets: on reset, GDO0 outputs CLK_XOSC/192 until IOCFG0=0x2E is written.
+  // Keep ESP32 output disabled with a weak pull-down on GDO0 while CC1101 resets: on reset GDO0 outputs
+  // CLK_XOSC/192 until IOCFG0=0x2E is written, and a pull-down keeps the OOK carrier off instead of keyed on.
   gpio_reset_pin(m_txPin);
+  gpio_set_pull_mode(m_txPin, GPIO_PULLDOWN_ONLY);
   if (m_cc1101.Init(CC1101Driver::DefaultConfig())) {
     if (!attachRmtChannel()) {
       destroy();
@@ -229,8 +231,10 @@ void RFTransmitter::detachRmtChannel()
   }
 #ifdef CONFIG_OPENSHOCK_CC1101_ENABLE
   if (m_txPin != GPIO_NUM_NC) {
-    // Keep GDO0 high-Z whenever RMT is detached so CC1101 resets never contend with an ESP32 output.
+    // Keep ESP32 output disabled with a weak pull-down on GDO0 whenever RMT is detached: avoids contention during
+    // CC1101 resets and holds the OOK carrier off (instead of gpio_reset_pin's pull-up keying it on) if SPI fails mid-TX.
     gpio_reset_pin(m_txPin);
+    gpio_set_pull_mode(m_txPin, GPIO_PULLDOWN_ONLY);
   }
 #endif
 }
