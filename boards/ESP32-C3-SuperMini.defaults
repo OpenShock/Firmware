@@ -7,6 +7,10 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 # serial console reads commands from the port the host actually sees.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
+# Some of these boards have a poorly matched antenna, and at the default 20 dBm their WiFi network can't be seen even
+# up close. 10 dBm is the lowest ESP-IDF allows here.
+CONFIG_ESP_PHY_MAX_WIFI_TX_POWER=10
+
 # Hardware pins. Not Kconfig: bare OPENSHOCK_* lines, stripped from the sdkconfig fragment by
 # scripts/build.py and stamped into the app image after linking by scripts/stamp_board.py,
 # so every board on a chip compiles identical objects and one image can serve them all.
